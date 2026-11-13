@@ -124,14 +124,17 @@ test("share prints, saves, or lists connection URLs; connect takes a shared URL"
 
 test("share new/devices/approve/allow/deny/rotate/renew/revoke/rm route to share handlers", async () => {
   expect(await run(["share", "new", "a@x.com", "Profile 5", "--name", "alice", "--via", "webrtc", "--via", "lan", "--expires", "7d", "--devices", "2", "--approve", "--invite-ttl", "1h"]))
-    .toEqual([["shareNew", ["a@x.com", "Profile 5"], { name: "alice", via: ["webrtc", "lan"], signal: undefined, expires: "7d", inviteTtl: "1h", devices: 2, approve: true, reusable: undefined }]]);
+    .toEqual([["shareNew", ["a@x.com", "Profile 5"], { name: "alice", via: ["webrtc", "lan"], signal: undefined, expires: "7d", inviteTtl: "1h", devices: 2, approve: true, reusable: undefined, eval: undefined }]]);
   expect(await run(["share", "new", "qa", "--signal", "https://sig.example/"]))
-    .toEqual([["shareNew", ["qa"], { name: undefined, via: undefined, signal: "https://sig.example/", expires: undefined, inviteTtl: undefined, devices: undefined, approve: undefined, reusable: undefined }]]);
+    .toEqual([["shareNew", ["qa"], { name: undefined, via: undefined, signal: "https://sig.example/", expires: undefined, inviteTtl: undefined, devices: undefined, approve: undefined, reusable: undefined, eval: undefined }]]);
   expect(await run(["share", "devices", "alice"])).toEqual([["shareDevices", "alice", undefined]]);
   expect(await run(["share", "devices", "alice", "--rm", "abc"])).toEqual([["shareDevices", "alice", "abc"]]);
   expect(await run(["share", "approve", "alice"])).toEqual([["shareEdit", "approve", "alice", [], { expires: undefined }]]);
   expect(await run(["share", "allow", "alice", "b@x.com"])).toEqual([["shareEdit", "allow", "alice", ["b@x.com"], { expires: undefined }]]);
   expect(await run(["share", "renew", "alice", "--expires", "30d"])).toEqual([["shareEdit", "renew", "alice", [], { expires: "30d" }]]);
+  expect((await run(["share", "Profile 1", "--webrtc", "--allow-eval"]))[0][2].eval).toBe(true);
+  expect((await run(["share", "new", "Profile 1", "--webrtc", "--eval"]))[0][2].eval).toBe(true);
+  expect(await run(["share", "eval", "alice", "on"])).toEqual([["shareEdit", "eval", "alice", ["on"], { expires: undefined }]]);
   for (const action of ["deny", "rotate", "revoke", "rm"]) expect((await run(["share", action, "alice"]))[0].slice(0, 3)).toEqual(["shareEdit", action, "alice"]);
   await expect(run(["share", "revoke"])).rejects.toThrow(/Which share/);
 });
@@ -155,6 +158,8 @@ test("listener port, allow, deny, rotate-key and set", async () => {
   expect(await run(["listener", "rotate-key", "share"])).toEqual([["rotateKey", "share"]]);
   expect(await run(["listener", "set", "share", "--public-url", "https://h.ts.net/rechrome/"])).toEqual([["setListener", "share", { publicUrl: "https://h.ts.net/rechrome/", clearPublicUrl: undefined }]]);
   expect(await run(["listener", "set", "share", "--clear-public-url"])).toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: true }]]);
+  expect((await run(["listener", "set", "share", "--allow-eval"]))[0][2].evalCode).toBe(true);
+  expect((await run(["listener", "set", "share", "--no-allow-eval"]))[0][2].evalCode).toBe(false);
   await expect(run(["listener", "set", "share"])).rejects.toThrow(/public-url/);
   expect(await run(["listener", "set", "share", "--uploads"])).toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: undefined, uploads: true }]]);
   expect(await run(["listener", "set", "share", "--no-uploads"])).toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: undefined, uploads: false }]]);

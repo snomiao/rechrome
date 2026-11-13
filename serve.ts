@@ -1122,7 +1122,9 @@ export async function serve() {
             if (typeof body.env?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY === "string")
               body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY = resolveAllowedProfile(body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY, allowed, registry, chromeNames);
           }
-          const authorized = authorizeProfileCommand(listener, body);
+          // Page eval comes from the listener (every client on it) or from a share (just that
+          // share's devices, even when the listener itself does not allow eval).
+          const authorized = authorizeProfileCommand(listener, body, { eval: listener.eval === true || (cred?.kind === "device" && cred.share.eval === true) });
           scopedProfile = authorized.profile;
           body.args = authorized.args;
           const entry = registry[scopedProfile];

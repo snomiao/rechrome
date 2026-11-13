@@ -262,10 +262,12 @@ rech status                                    # transport, share, device, expir
 | `--webrtc` · `--webrtc=<signal-url>` | WebRTC via `webrtc-default` (`rechrome.pages.dev`, best effort) or your own [signal server](docs/signal-selfhost.md) (`--signal` / `RECH_SIGNAL` sets default) |
 | `--lan` · `--tailscale` · `--via <listener,…>` | Direct HTTP on LAN · tailnet · existing listeners (`rech listener ls`); combine for multiple links |
 | `--devices <n>` · `--reusable` · `--approve` | Limit redeemed devices (default `1`) · reusable invite (`7d`, `100` devices) · hold new devices for `rech share approve` |
+| `--allow-eval` (`--eval`) | Off by default. Let this share's devices run `rech eval` (page JavaScript) in tabs of its profiles, even when the listener has no eval (`eval` under `LEVEL` in `rech share ls`). See the tradeoff under [Remote access](#remote-access) |
 | `--expires <dur>` · `--invite-ttl <dur>` (`--ttl`) | Share lifetime (`30d` default on WebRTC, `never` on HTTP) · invite lifetime (`24h`, `7d` with `--reusable`) |
 | `rech share ls` · `rech share devices <share> [--rm <id>]` | List shares, devices, legacy links · inspect or drop one device |
 | `rech share approve <share> [device..]` | Approve pending devices (all pending if none named) |
 | `rech share allow\|deny <share> <profile..>` | Change allowed profiles without changing the invite or devices |
+| `rech share eval <share> on\|off` | Turn page eval on or off for an existing share (devices see it on their next command) |
 | `rech share rotate <share>` | Mint a fresh invite; the old invite stops working |
 | `rech share renew <share> [--expires 30d]` · `revoke` · `rm` | Extend expiry · revoke (closes sessions) · delete share |
 | `rech listener allow\|deny <name> <profile..>` | Add or remove profiles on a scoped HTTP listener |
@@ -305,7 +307,9 @@ Scoped HTTP listeners (`rech listener add`) allow navigation (`http://`, `https:
 
 Opt-in widening flags on `rech listener set <name>`:
 
-- `--eval` / `--no-eval` — allow `rech eval` in browser pages (`page-eval` in `rech listener ls`). Can read page data and act as signed-in accounts, bypassing snapshot masking; does not enable `run-code`, raw CDP, or non-HTTP navigation.
+- `--eval` / `--no-eval` (alias `--allow-eval`) — allow `rech eval` in browser pages for every client of the listener (`page-eval` in `rech listener ls`). Can read page data and act as signed-in accounts, bypassing snapshot masking; does not enable `run-code`, raw CDP, or non-HTTP navigation.
+
+  To grant eval to one share only, not the whole listener: `rech share new "Profile 1" --webrtc --allow-eval` (or `rech share eval <share> on|off` later). Use it for a trusted agent that runs test code in pages, e.g. checking an extension's form filler on a real site. **Tradeoff**: eval code runs as the signed-in user of every site open in that profile. It can read what snapshots mask (including filled passwords), copy page data out (copies survive a revoke), and act as the accounts; give it only to clients you would trust with the profile itself, prefer a dedicated test profile, and turn it off when done. It stays inside tabs of the shared profiles: `run-code`, raw CDP, files, shell and other profiles remain refused. Each `eval` is recorded in the audit trail with its share and device.
 - `--read-secrets` / `--no-read-secrets` — allow `rech read-secret` and `rech read-storage` (`read-secrets` in `rech listener ls`). Caller chooses `--allow-domain`, so any reachable field or storage value (including saved passwords) can be piped out.
 - `--read-cookies` / `--no-read-cookies` — allow `rech read-cookie` (can extract `HttpOnly` session cookies).
 - `--read-headers` / `--no-read-headers` — allow `rech read-headers`.
