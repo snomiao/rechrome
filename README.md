@@ -94,6 +94,12 @@ name/id containing "pass", which covers a "show password" toggle) and masks them
 any textbox whose name reads like a password field (password, PIN, パスワード…). If that check can't
 be completed, the snapshot is withheld (inline and as a file) instead of passed through.
 
+New provider-shaped tokens are also scrubbed server-side using the secret scanner, even before
+a secret read, and token/API-key-labelled snapshot textboxes are masked, including YAML blocks.
+This applies to command output, served text artifacts and the post-command on-disk scrub even
+when client-side `RECH_REDACT=0` is set. Unknown opaque secrets in neutral text, encoded values and
+screenshot pixels are not guaranteed to be detected.
+
 Limits: the masking stops accidental echoes, not someone who can run `eval`/`run-code` on the
 session and deliberately reads the field back encoded. A snapshot file is scrubbed right after the
 browser writes it, not before (downloads wait for the scrub). The check reads the page right after
@@ -103,21 +109,34 @@ between can slip past; closing that needs redaction inside playwright's snapshot
 #### Copying a secret out of a page: `read-secret`
 
 The reverse of `fill-secret`, for moving a secret that a page shows (an app's signing
-secret, an API key) into a vault without it appearing anywhere:
+secret, an API key) into a trusted vault command without putting its raw value in Rechrome
+output, arguments or environment:
 
 ```bash
-rech read-secret e12 --allow-domain api.example.com | vault-put my-app/signing-secret
+rech read-secret e12 --allow-domain api.example.com --exec vault-put my-app/signing-secret
 ```
 
 - `--allow-domain` is required. The field's own page host must match it.
-- The value goes back in its own response field. It is never in a log line, a file or
-  another command's output, and is masked in every later output.
-- stdout must be a pipe: a terminal or a file redirect is refused before the host is asked.
+- The value goes back in its own response field and is masked in later Rechrome output.
+  The authorized sink receives it on stdin and must be trusted with the secret.
+- `--exec` starts the command directly (no shell) only after the read succeeds with a nonempty
+  value. The value goes only to stdin; Rechrome transport URLs and extension-token variables
+  are stripped from its environment (sink credentials such as `GH_TOKEN` remain available).
+  Child exit status is preserved and accidental echoes of the value are masked. Child options
+  belong after `--exec`; read options must precede it. Child output is buffered
+  up to 1 MiB per stream and 60 seconds, then reported as a failure; an intentionally malicious child
+  can still encode or send the secret elsewhere, so choose a trusted sink. Once a command has
+  started, failure/timeout cannot undo its writes: inspect the destination before retrying,
+  and never automatically retry an indeterminate write.
+- Without `--exec`, legacy raw stdout must be a pipe: a terminal or file redirect is refused.
+  Do not pipe it directly into a destructive secret writer: the writer starts even when the read
+  fails. `pipefail` does not prevent that. Prefer `--exec`, or capture and validate success plus a
+  nonempty value before starting the writer.
 - A label ref means its input, as with `fill`. A non-field element gives its text.
-- On a shared (scoped) listener it is off until the host runs
-  `rech listener set <listener> --read-secrets`. Each read is logged without the value.
-  Turn it on only for links you trust with every account in their profiles: the caller picks
-  `--allow-domain`, so the link can read any field it can reach, saved passwords included.
+- On a shared (scoped) listener raw secret reads remain off unless the host explicitly grants
+  listener-wide secret access. Do not enable that broad grant merely to work around a failed
+  transfer. The caller chooses `--allow-domain`, so that grant can read any reachable field,
+  including saved passwords. Each read is logged without the value; `--exec` does not bypass it.
 
 #### Copying a cookie out of the browser: `read-cookie`
 

@@ -10,7 +10,7 @@ import { file } from "bun";
 import yargs from "yargs";
 import { readExtensionTokenFromProfile } from "./extension-token.ts";
 import { redact } from "./redact.ts";
-import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
+import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, runSecretSink, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
@@ -2284,27 +2284,37 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     process.exit(0);
   }
   if (args[cmdIdx] === "read-secret") {
-    if (args.some(a => a === "--help" || a === "-h")) { console.log(READ_SECRET_USAGE); process.exit(0); }
-    let wire: string[];
+    if (args.slice(cmdIdx + 1, args.indexOf("--exec") < 0 ? undefined : args.indexOf("--exec")).some(a => a === "--help" || a === "-h")) { console.log(READ_SECRET_USAGE); process.exit(0); }
+    let request: ReturnType<typeof parseReadSecretArgs>;
     try {
-      // Only a pipe: a terminal would show the secret, and a file would keep it. Checked before
-      // asking the host for it.
-      const out = fstatSync(1);
-      if (!out.isFIFO() && !out.isSocket()) throw new Error("read-secret writes the secret to stdout, which must be a pipe into the program that stores it (not a terminal or a file)");
-      wire = readSecretWireArgs(parseReadSecretArgs(args.slice(cmdIdx)));
+      request = parseReadSecretArgs(args.slice(cmdIdx));
+      if (!request.exec) {
+        const out = fstatSync(1);
+        if (!out.isFIFO() && !out.isSocket()) throw new Error("read-secret raw output must be a pipe; prefer --exec for a fail-safe secret sink");
+      }
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${READ_SECRET_USAGE}`);
       process.exit(2);
     }
-    const res = await callServe(url, [...args.filter(a => a.startsWith("-s=")), ...wire], overrideEnv, identity);
-    if (res.status !== 0 || typeof res.secretOut !== "string") {
-      process.stderr.write(res.stderr || (res.status === 0 ? "[rech] read-secret: this daemon is older than the client (no value returned)\n" : ""));
-      process.exit(res.status || 1);
-    }
-    // Wait until the pipe has taken all of it before exiting.
-    await new Promise<void>((done, fail) => process.stdout.write(res.secretOut!, e => e ? fail(e) : done()));
-    console.error(`[rech] read-secret: wrote ${res.secretOut.length} characters to stdout`);
-    process.exit(0);
+    const read = async () => {
+      const res = await callServe(url, [...args.slice(0, args.indexOf("--exec") < 0 ? undefined : args.indexOf("--exec")).filter(a => a.startsWith("-s=")), ...readSecretWireArgs(request)], overrideEnv, identity);
+      if (res.status !== 0 || typeof res.secretOut !== "string" || !res.secretOut.trim()) {
+        throw new Error(redact(res.stderr || "read-secret: read failed or returned no value; command was not started").text);
+      }
+      return res.secretOut;
+    };
+    try {
+      if (request.exec) {
+        const result = await runSecretSink(read, request.exec);
+        process.stdout.write(result.stdout); process.stderr.write(result.stderr);
+        process.exitCode = result.status;
+      } else {
+        const value = await read();
+        await new Promise<void>((done, fail) => process.stdout.write(value, e => e ? fail(e) : done()));
+        console.error(`[rech] read-secret: wrote ${value.length} characters to stdout`);
+      }
+    } catch (error) { console.error(`[rech] ${error instanceof Error ? error.message : "read-secret failed"}`); process.exitCode = 1; }
+    return;
   }
   if (args[cmdIdx] === "read-headers") {
     // read-headers writes a JSON evidence file (no bodies, credential header values redacted), so it
@@ -4998,7 +5008,7 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
                      commands (same tabs, same page) until \`rech session close <n>\`
   rech fill-secret <ref> --from-env VAR | --totp-from-env VAR [--env-file f] [--allow-domain '*.example.com']
                      type a password / TOTP code without it reaching argv, logs or output
-  rech read-secret <ref> --allow-domain <host> | <vault command>
+  rech read-secret <ref> --allow-domain <host> --exec <vault command>
                      copy a field's value (e.g. an API secret) into a pipe, never shown or logged
   rech read-cookie <name> <domain> --allow-domain <domain> | <command>
                      copy a cookie (incl. HttpOnly) into a pipe, never shown or logged
