@@ -17,6 +17,7 @@ describe("forms arg/wire parsing", () => {
     expect(parseFormsArgs(["forms"])).toEqual({});
     expect(parseFormsArgs(["forms", "--help"])).toEqual({});
     expect(() => parseFormsArgs(["forms", "oops"])).toThrow("takes no arguments");
+    expect(parseFormsArgs(["forms", "-s=iso_crawl"])).toEqual({}); // --isolate appends a session flag
   });
   test("wire round-trips to exactly [forms]", () => {
     expect(formsWireArgs()).toEqual(["forms"]);
@@ -110,6 +111,8 @@ describe("trial arg/wire parsing", () => {
     expect(parseTrialArgs(["trial"])).toEqual({ action: "status" });
     expect(() => parseTrialArgs(["trial", "maybe"])).toThrow("unknown action");
     expect(() => parseTrialArgs(["trial", "on", "off"])).toThrow("one of");
+    expect(parseTrialArgs(["trial", "on", "-s=iso_crawl"])).toEqual({ action: "on" }); // --isolate appends a session flag
+    expect(parseTrialArgs(["trial", "-s=iso_crawl"])).toEqual({ action: "status" });
   });
   test("wire round-trips", () => {
     expect(trialWireArgs({ action: "on" })).toEqual(["trial", "on"]);

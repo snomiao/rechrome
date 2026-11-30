@@ -74,7 +74,7 @@ It never types, clicks, navigates or submits, and never returns field values.`;
 
 /** Validate the client-side `forms` argv (after the -s= session flags are removed). */
 export function parseFormsArgs(args: string[]): Record<string, never> {
-  const rest = args.slice(1).filter(a => a !== "--help" && a !== "-h");
+  const rest = args.slice(1).filter(a => a !== "--help" && a !== "-h" && !a.startsWith("-s="));
   if (rest.length) throw new Error(`forms takes no arguments (got ${JSON.stringify(rest[0])}); it reports the current page's forms`);
   return {};
 }
@@ -300,7 +300,7 @@ Scope it to a named session so other sessions are unaffected:
 
 /** Validate the client-side `trial` argv (after -s= flags are removed). */
 export function parseTrialArgs(args: string[]): { action: TrialAction } {
-  const rest = args.slice(1).filter(a => a !== "--help" && a !== "-h");
+  const rest = args.slice(1).filter(a => a !== "--help" && a !== "-h" && !a.startsWith("-s="));
   const action = (rest[0] || "status").toLowerCase();
   if (rest.length > 1) throw new Error("trial takes one of: on, off, status");
   if (action !== "on" && action !== "off" && action !== "status") throw new Error(`trial: unknown action ${JSON.stringify(rest[0])}; use on, off or status`);
