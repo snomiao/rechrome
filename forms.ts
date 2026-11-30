@@ -279,7 +279,17 @@ export async function formsOnSession(opts: { socketRoot: string; session: string
 
 export type TrialAction = "on" | "off" | "status";
 
-export const TRIAL_USAGE = `Usage: rech [--isolate=<name>] trial <on|off|status>
+export const TRIAL_USAGE = `Usage: rech [--isolate=<name>] trial <on|off|status> [--offline]
+
+--offline (alias --block-network) is the stronger mode: load the page first, then
+'trial on --offline' holds the browser context offline and confirms it before the
+session is armed. While on, EVERY request fails at the network layer — navigations
+(link clicks, location changes), iframe loads, fetch, XHR, sendBeacon, WebSocket
+and form submits — so nothing leaves. Navigation commands are refused; fill/select/
+type stay usable (and are refused until isolation is confirmed). 'trial off'
+restores the network.
+
+Without --offline it is the lighter form-submit guard:
 
 Toggle a per-session "trial" guard, for crawling and filling forms without
 submitting them by accident. While it is on, this session refuses the actions that
@@ -299,30 +309,48 @@ Scope it to a named session so other sessions are unaffected:
   rech --isolate=crawl trial off`;
 
 /** Validate the client-side `trial` argv (after -s= flags are removed). */
-export function parseTrialArgs(args: string[]): { action: TrialAction } {
+export function parseTrialArgs(args: string[]): { action: TrialAction; offline: boolean } {
   const rest = args.slice(1).filter(a => a !== "--help" && a !== "-h" && !a.startsWith("-s="));
-  const action = (rest[0] || "status").toLowerCase();
-  if (rest.length > 1) throw new Error("trial takes one of: on, off, status");
-  if (action !== "on" && action !== "off" && action !== "status") throw new Error(`trial: unknown action ${JSON.stringify(rest[0])}; use on, off or status`);
-  return { action };
+  const offline = rest.some(a => a === "--offline" || a === "--block-network");
+  const positionals = rest.filter(a => a !== "--offline" && a !== "--block-network");
+  const action = (positionals[0] || (offline ? "on" : "status")).toLowerCase() as TrialAction;
+  if (positionals.length > 1) throw new Error("trial takes one of: on, off, status");
+  if (action !== "on" && action !== "off" && action !== "status") throw new Error(`trial: unknown action ${JSON.stringify(positionals[0])}; use on, off or status`);
+  if (offline && action !== "on") throw new Error("--offline / --block-network only applies to `trial on`");
+  return { action, offline };
 }
 
-export function trialWireArgs(req: { action: TrialAction }): string[] { return ["trial", req.action]; }
+export function trialWireArgs(req: { action: TrialAction; offline?: boolean }): string[] { return req.offline ? ["trial", "on", "--offline"] : ["trial", req.action]; }
 
-export function parseTrialWire(args: string[]): { action: TrialAction } {
-  if (args.length !== 2 || args[0] !== "trial" || (args[1] !== "on" && args[1] !== "off" && args[1] !== "status")) throw new Error("trial wire args must be [\"trial\", on|off|status]");
-  return { action: args[1] as TrialAction };
+export function parseTrialWire(args: string[]): { action: TrialAction; offline: boolean } {
+  const offline = args.includes("--offline");
+  const positionals = args.slice(1).filter(a => a !== "--offline");
+  const action = positionals[0];
+  if (args[0] !== "trial" || positionals.length !== 1 || (action !== "on" && action !== "off" && action !== "status") || (offline && action !== "on"))
+    throw new Error("trial wire args must be [\"trial\", on|off|status] with an optional --offline on `on`");
+  return { action: action as TrialAction, offline };
 }
+
+export type TrialState = { offline: boolean };
 
 /**
- * Apply a trial command to the set of sessions with the guard on, and describe the result. The set
+ * Apply a trial command to the map of sessions with the guard on, and describe the result. The map
  * lives in the daemon's memory (an ephemeral --isolate session dies with the daemon anyway), keyed
- * by the namespaced session id.
+ * by the namespaced session id. `offline` marks the stronger network-isolation mode.
  */
-export function applyTrialCommand(onSessions: Set<string>, session: string, action: TrialAction): { message: string } {
-  if (action === "on") { onSessions.add(session); return { message: "trial: ON — this session will refuse clicks on submit controls, Enter, and --submit until `trial off`" }; }
-  if (action === "off") { onSessions.delete(session); return { message: "trial: OFF — form submission is allowed again in this session" }; }
-  return { message: onSessions.has(session) ? "trial: ON" : "trial: OFF" };
+export function applyTrialCommand(sessions: Map<string, TrialState>, session: string, action: TrialAction, offline = false): { message: string; offline: boolean } {
+  if (action === "on") {
+    sessions.set(session, { offline });
+    return {
+      message: offline
+        ? "trial: ON + network isolation — the page is held offline; navigations, fetch/XHR/sendBeacon/WebSocket, iframe loads and form submits are blocked. fill/select/type stay usable. `trial off` restores the network."
+        : "trial: ON — this session will refuse clicks on submit controls, Enter, and --submit until `trial off`",
+      offline,
+    };
+  }
+  if (action === "off") { sessions.delete(session); return { message: "trial: OFF — form submission and the network are allowed again in this session", offline: false }; }
+  const st = sessions.get(session);
+  return { message: st ? (st.offline ? "trial: ON (network isolation)" : "trial: ON") : "trial: OFF", offline: !!st?.offline };
 }
 
 export type TrialDecision =
@@ -409,6 +437,45 @@ export async function installTrialBlocker(opts: { socketRoot: string; session: s
 /** Best-effort: disarm the submit-blocker when trial is turned off. */
 export async function uninstallTrialBlocker(opts: { socketRoot: string; session: string; cwd: string }): Promise<void> {
   try { await runCodeOnSession({ ...opts, code: buildTrialBlockerUninstallCode(), json: true, timeoutMs: 10_000 }); } catch { /* best-effort */ }
+}
+
+// ---------------- trial --offline (network isolation) ----------------
+//
+// The stronger mode holds the browser context offline (Playwright setOffline → CDP network-offline),
+// which fails EVERY request at the network layer regardless of page JS: navigations (link clicks,
+// location changes), iframe loads, fetch, XHR, sendBeacon, WebSocket and form submits. The daemon
+// turns it on only AFTER a page is loaded and CONFIRMS it (a probe fetch must reject) before the
+// session is marked isolated; input stays refused until that confirmation holds.
+
+// Navigation commands refused while network isolation is on (you load the page first, then isolate).
+export const NAVIGATION_COMMANDS = new Set(["open", "goto", "reload", "go-back", "go-forward", "tab-new"]);
+
+/** run-code: put the context offline, then confirm by proving a fetch now rejects. */
+export function buildOfflineEnableCode(): string {
+  return `async page => {
+  await page.context().setOffline(true);
+  let confirmed = false;
+  try { confirmed = await page.evaluate(() => fetch("/__rech_offline_probe__", { cache: "no-store" }).then(() => false, () => true)); } catch (e) { confirmed = false; }
+  return JSON.stringify({ confirmed });
+}`;
+}
+
+/** run-code: restore the context's network. */
+export function buildOfflineDisableCode(): string {
+  return `async page => { await page.context().setOffline(false); return "ok"; }`;
+}
+
+/** Enable network isolation on the session and confirm it (a fetch must reject). Returns confirmed. */
+export async function enableOffline(opts: { socketRoot: string; session: string; cwd: string }): Promise<boolean> {
+  const { isError, text } = await runCodeOnSession({ ...opts, code: buildOfflineEnableCode(), json: true, timeoutMs: 15_000 });
+  if (isError) return false;
+  const o = extractRunResult(text);
+  return !!(o && o.confirmed === true);
+}
+
+/** Restore the session's network when trial is turned off (best-effort). */
+export async function disableOffline(opts: { socketRoot: string; session: string; cwd: string }): Promise<void> {
+  try { await runCodeOnSession({ ...opts, code: buildOfflineDisableCode(), json: true, timeoutMs: 10_000 }); } catch { /* best-effort */ }
 }
 
 export type SubmitProbe = { tag?: string; type?: string | null; inForm?: boolean; formHasOneTextField?: boolean };
