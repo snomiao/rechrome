@@ -167,11 +167,13 @@ describe("trial offline (network isolation) code", () => {
     for (const c of ["open", "goto", "reload", "go-back", "go-forward", "tab-new"]) expect(NAVIGATION_COMMANDS.has(c)).toBe(true);
     for (const c of ["fill", "select", "type", "click", "forms", "trial"]) expect(NAVIGATION_COMMANDS.has(c)).toBe(false);
   });
-  test("offline arms only in a dedicated browser (own user-data-dir), never the shared real Chrome", () => {
-    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_USER_DATA_DIR: "/tmp/crawl-profile" })).toBe(true);
-    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_USER_DATA_DIR: "", PLAYWRIGHT_MCP_EXTENSION_TOKEN: "t", PLAYWRIGHT_MCP_EXTENSION_ID: "i" })).toBe(false); // real Chrome via extension
+  test("offline arms only in a managed/dedicated browser (loadExtension set), never the shared real Chrome", () => {
+    // managed/provisioned profile: daemon launches its own Chromium with --load-extension
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_LOAD_EXTENSION: "/home/u/.rechrome/extension", PLAYWRIGHT_MCP_USER_DATA_DIR: "/home/u/.rechrome/profiles/crawl" })).toBe(true);
+    // real Chrome via extension: user-data-dir IS set (real Chrome dir) but no loadExtension → refuse
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_USER_DATA_DIR: "/Users/x/Library/Application Support/Google/Chrome", PLAYWRIGHT_MCP_EXTENSION_TOKEN: "t", PLAYWRIGHT_MCP_EXTENSION_ID: "i" })).toBe(false);
     expect(offlineContextAllowed({})).toBe(false);
-    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_USER_DATA_DIR: "   " })).toBe(false);
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_LOAD_EXTENSION: "   " })).toBe(false);
   });
 });
 

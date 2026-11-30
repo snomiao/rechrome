@@ -452,14 +452,19 @@ export const NAVIGATION_COMMANDS = new Set(["open", "goto", "reload", "go-back",
 
 /**
  * `--offline` holds the whole browser CONTEXT offline, so it must only ever run in a DEDICATED
- * browser — one with its own user-data-dir that the daemon launches itself — never when the session
- * drives the user's shared real Chrome (extension mode), where it would take their other tabs
- * offline too. A set user-data-dir means the daemon runs a separate browser process for this
- * session, so the offline switch can't reach the user's Chrome. (A client that spoofs the dir only
- * makes the daemon launch a separate browser — still isolated — so this can't be used to bypass.)
+ * browser the daemon launches itself (a managed / provisioned profile) — never when the session
+ * drives the user's shared real Chrome via the extension, where it would take their other tabs
+ * offline too.
+ *
+ * The reliable signal is `loadExtension`: the daemon only sets it for a managed launch (it re-adds
+ * --load-extension and forces a fresh Chromium with its own user-data-dir). The user's real Chrome
+ * already has the extension installed, so its profiles never carry loadExtension — and note that a
+ * real-Chrome profile's user-data-dir IS set (to the real Chrome dir), so user-data-dir alone does
+ * NOT distinguish the two. A set loadExtension means a separate browser process this session owns,
+ * so the offline switch cannot reach the user's Chrome.
  */
 export function offlineContextAllowed(env: Record<string, string | undefined>): boolean {
-  return !!env.PLAYWRIGHT_MCP_USER_DATA_DIR && env.PLAYWRIGHT_MCP_USER_DATA_DIR.trim() !== "";
+  return !!env.PLAYWRIGHT_MCP_LOAD_EXTENSION && env.PLAYWRIGHT_MCP_LOAD_EXTENSION.trim() !== "";
 }
 
 /**
