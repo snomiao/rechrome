@@ -153,6 +153,8 @@ describe("trial offline (network isolation) code", () => {
     const code = buildOfflineEnableCode();
     expect(() => new Function("return (" + code + ")")).not.toThrow();
     expect(code).toContain("setOffline(true)");
+    expect(code).toContain('page.route("**/*"');
+    expect(code).toContain("route.abort()");
     expect(code).toContain("confirmed");
     expect(code).toContain("fetch(");
   });

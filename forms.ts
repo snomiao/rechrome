@@ -450,19 +450,27 @@ export async function uninstallTrialBlocker(opts: { socketRoot: string; session:
 // Navigation commands refused while network isolation is on (you load the page first, then isolate).
 export const NAVIGATION_COMMANDS = new Set(["open", "goto", "reload", "go-back", "go-forward", "tab-new"]);
 
-/** run-code: put the context offline, then confirm by proving a fetch now rejects. */
+/**
+ * run-code: isolate the page from the network two ways, then confirm by proving a fetch now rejects.
+ *  - context.setOffline(true): CDP network-offline — reliably kills WebSocket and existing-frame traffic.
+ *  - page.route("**\/*", abort): intercepts every HTTP(S) request from the page AND its subframes,
+ *    which also stops a dynamically-added iframe's load that setOffline alone can miss.
+ * Both are re-applied idempotently (unroute first), so re-confirming before each input is safe.
+ */
 export function buildOfflineEnableCode(): string {
   return `async page => {
   await page.context().setOffline(true);
+  try { await page.unroute("**/*"); } catch (e) {}
+  await page.route("**/*", route => { try { route.abort(); } catch (e) {} });
   let confirmed = false;
   try { confirmed = await page.evaluate(() => fetch("/__rech_offline_probe__", { cache: "no-store" }).then(() => false, () => true)); } catch (e) { confirmed = false; }
   return JSON.stringify({ confirmed });
 }`;
 }
 
-/** run-code: restore the context's network. */
+/** run-code: restore the page/context network (remove the route, go back online). */
 export function buildOfflineDisableCode(): string {
-  return `async page => { await page.context().setOffline(false); return "ok"; }`;
+  return `async page => { try { await page.unroute("**/*"); } catch (e) {} await page.context().setOffline(false); return "ok"; }`;
 }
 
 /** Enable network isolation on the session and confirm it (a fetch must reject). Returns confirmed. */
