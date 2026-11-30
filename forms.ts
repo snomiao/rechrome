@@ -287,7 +287,10 @@ can submit a form:
   - click / dblclick on a submit control (a submit button, input[type=submit|image])
   - press Enter (or Return) — it submits a single-field form
   - the --submit flag of 'type' and 'fill-secret' (it presses Enter)
-form.submit()/requestSubmit() need eval, which profile-scoped listeners already deny.
+It also arms an in-page blocker, so page JS calling form.submit()/requestSubmit()
+(e.g. from a custom button or a change handler) and native submits are neutralized
+too. It cannot stop a handler that sends a raw fetch()/XHR — that is not a form
+submission; keep production trial-filling off where that is a concern.
 
 Scope it to a named session so other sessions are unaffected:
   rech --isolate=crawl trial on
@@ -351,6 +354,61 @@ export function trialDecision(on: boolean, args: string[]): TrialDecision {
     return { kind: "allow" };
   }
   return { kind: "allow" };
+}
+
+// Commands that interact with the page and could therefore trigger a form submission (directly or
+// via a page event handler). Before any of these runs while trial is on, the submit-blocker is
+// (re)installed on the session's page, so page JS calling form.submit()/requestSubmit() — or a
+// native submit from an allowed click — is neutralized, not just the CLI action itself.
+export const TRIAL_ACTION_COMMANDS = new Set(["click", "dblclick", "press", "keydown", "keyup", "type", "fill", "fill-secret", "select", "check", "uncheck", "hover"]);
+
+// The page function installed on each frame. Idempotent: it adds a capturing submit listener and
+// overrides HTMLFormElement.prototype.submit/requestSubmit ONCE, both gated on a live flag so
+// `trial off` re-enables submission without a reload. It blocks every form-submission API:
+//   - native submit (submit-button click, Enter) and requestSubmit() fire a cancelable submit event
+//     → preventDefault + stopImmediatePropagation,
+//   - form.submit() fires no event → the prototype override returns early.
+// It cannot block a handler that issues a raw fetch()/XHR (that is not a form submission) — that is
+// the documented residual gap.
+const TRIAL_BLOCKER_FN = `function () {
+  try {
+    window.__rechTrialSubmitGuard = true;
+    if (!window.__rechTrialGuardInstalled) {
+      window.__rechTrialGuardInstalled = true;
+      window.addEventListener("submit", function (e) { if (window.__rechTrialSubmitGuard) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+      var P = HTMLFormElement.prototype;
+      var origSubmit = P.submit, origRequest = P.requestSubmit;
+      P.submit = function () { if (window.__rechTrialSubmitGuard) return; return origSubmit.apply(this, arguments); };
+      if (origRequest) P.requestSubmit = function () { if (window.__rechTrialSubmitGuard) return; return origRequest.apply(this, arguments); };
+    }
+    return true;
+  } catch (e) { return false; }
+}`;
+
+/** run-code that (re)installs the submit-blocker on every frame of the session's page. */
+export function buildTrialBlockerInstallCode(): string {
+  return `async page => {
+  for (const f of page.frames()) { try { await f.evaluate(${TRIAL_BLOCKER_FN}); } catch (e) {} }
+  return "ok";
+}`;
+}
+
+/** run-code that disarms the submit-blocker (flips the live flag off) on every frame. */
+export function buildTrialBlockerUninstallCode(): string {
+  return `async page => {
+  for (const f of page.frames()) { try { await f.evaluate(() => { window.__rechTrialSubmitGuard = false; return true; }); } catch (e) {} }
+  return "ok";
+}`;
+}
+
+/** Best-effort: arm the submit-blocker on the session's page before an action runs. */
+export async function installTrialBlocker(opts: { socketRoot: string; session: string; cwd: string }): Promise<void> {
+  try { await runCodeOnSession({ ...opts, code: buildTrialBlockerInstallCode(), json: true, timeoutMs: 10_000 }); } catch { /* no page yet / can't reach: nothing to submit */ }
+}
+
+/** Best-effort: disarm the submit-blocker when trial is turned off. */
+export async function uninstallTrialBlocker(opts: { socketRoot: string; session: string; cwd: string }): Promise<void> {
+  try { await runCodeOnSession({ ...opts, code: buildTrialBlockerUninstallCode(), json: true, timeoutMs: 10_000 }); } catch { /* best-effort */ }
 }
 
 export type SubmitProbe = { tag?: string; type?: string | null; inForm?: boolean; formHasOneTextField?: boolean };

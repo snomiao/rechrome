@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   parseFormsArgs, formsWireArgs, parseFormsWire, parseAriaRefs, attachAriaRefs, buildFormsCode, extractRunResult,
   parseTrialArgs, trialWireArgs, parseTrialWire, applyTrialCommand, trialDecision, classifySubmitControl, buildSubmitProbeCode,
+  buildTrialBlockerInstallCode, buildTrialBlockerUninstallCode, TRIAL_ACTION_COMMANDS,
   type FormField, type FormsReport,
 } from "./forms.ts";
 import { authorizeProfileRequest } from "./listeners.ts";
@@ -182,6 +183,29 @@ describe("buildSubmitProbeCode", () => {
     expect(byRef).toContain('"aria-ref=e5"');
     expect(buildSubmitProbeCode("#go")).toContain('page.locator("#go")');
     expect(buildSubmitProbeCode("f1e2")).toContain('"aria-ref=f1e2"');
+  });
+});
+
+describe("trial submit-blocker code", () => {
+  test("install code is valid JS, runs on every frame, overrides submit APIs behind a live flag", () => {
+    const code = buildTrialBlockerInstallCode();
+    expect(() => new Function("return (" + code + ")")).not.toThrow();
+    expect(code).toContain("page.frames()");
+    expect(code).toContain("__rechTrialSubmitGuard");
+    expect(code).toContain("HTMLFormElement.prototype");
+    expect(code).toContain('addEventListener("submit"');
+    expect(code).toContain("requestSubmit");
+    expect(code).toContain("preventDefault");
+  });
+  test("uninstall code is valid JS and flips the guard flag off on every frame", () => {
+    const code = buildTrialBlockerUninstallCode();
+    expect(() => new Function("return (" + code + ")")).not.toThrow();
+    expect(code).toContain("page.frames()");
+    expect(code).toContain("__rechTrialSubmitGuard = false");
+  });
+  test("the action commands that arm the blocker include the click/key/fill family", () => {
+    for (const c of ["click", "dblclick", "press", "type", "fill", "fill-secret", "select", "check", "uncheck", "hover"]) expect(TRIAL_ACTION_COMMANDS.has(c)).toBe(true);
+    for (const c of ["forms", "trial", "open", "screenshot", "snapshot"]) expect(TRIAL_ACTION_COMMANDS.has(c)).toBe(false);
   });
 });
 
