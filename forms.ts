@@ -451,6 +451,18 @@ export async function uninstallTrialBlocker(opts: { socketRoot: string; session:
 export const NAVIGATION_COMMANDS = new Set(["open", "goto", "reload", "go-back", "go-forward", "tab-new"]);
 
 /**
+ * `--offline` holds the whole browser CONTEXT offline, so it must only ever run in a DEDICATED
+ * browser — one with its own user-data-dir that the daemon launches itself — never when the session
+ * drives the user's shared real Chrome (extension mode), where it would take their other tabs
+ * offline too. A set user-data-dir means the daemon runs a separate browser process for this
+ * session, so the offline switch can't reach the user's Chrome. (A client that spoofs the dir only
+ * makes the daemon launch a separate browser — still isolated — so this can't be used to bypass.)
+ */
+export function offlineContextAllowed(env: Record<string, string | undefined>): boolean {
+  return !!env.PLAYWRIGHT_MCP_USER_DATA_DIR && env.PLAYWRIGHT_MCP_USER_DATA_DIR.trim() !== "";
+}
+
+/**
  * run-code: isolate the page from the network two ways, then confirm by proving a fetch now rejects.
  *  - context.setOffline(true): CDP network-offline — reliably kills WebSocket and existing-frame traffic.
  *  - page.route("**\/*", abort): intercepts every HTTP(S) request from the page AND its subframes,

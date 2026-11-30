@@ -30,7 +30,7 @@ import {
 } from "./rechrome.ts";
 import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
-import { parseFormsWire, formsOnSession, parseTrialWire, applyTrialCommand, trialDecision, probeSubmitControl, installTrialBlocker, uninstallTrialBlocker, TRIAL_ACTION_COMMANDS, NAVIGATION_COMMANDS, enableOffline, disableOffline, type TrialState } from "./forms.ts";
+import { parseFormsWire, formsOnSession, parseTrialWire, applyTrialCommand, trialDecision, probeSubmitControl, installTrialBlocker, uninstallTrialBlocker, TRIAL_ACTION_COMMANDS, NAVIGATION_COMMANDS, enableOffline, disableOffline, offlineContextAllowed, type TrialState } from "./forms.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -1046,6 +1046,10 @@ export async function serve() {
         try {
           const sockOpts = { socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir };
           const { action, offline } = parseTrialWire(filteredArgs);
+          if (action === "on" && offline && !offlineContextAllowed({ ...profileEnv, ...clientEnv })) {
+            log(`exit: 1 | trial --offline refused: not a dedicated context (session=${namespacedSession})`);
+            return Response.json({ status: 1, stdout: "", stderr: `[rech] trial --offline needs a dedicated browser context (one with its own profile/user-data-dir). Refused here because this session drives the shared real Chrome — holding it offline would take its other tabs offline too. Use the dedicated crawl session/profile.\n`, files: [] });
+          }
           if (action === "on" && offline) {
             const confirmed = await enableOffline(sockOpts).catch(() => false);
             if (!confirmed) {

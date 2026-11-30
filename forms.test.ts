@@ -3,7 +3,7 @@ import {
   parseFormsArgs, formsWireArgs, parseFormsWire, parseAriaRefs, attachAriaRefs, buildFormsCode, extractRunResult,
   parseTrialArgs, trialWireArgs, parseTrialWire, applyTrialCommand, trialDecision, classifySubmitControl, buildSubmitProbeCode,
   buildTrialBlockerInstallCode, buildTrialBlockerUninstallCode, TRIAL_ACTION_COMMANDS,
-  buildOfflineEnableCode, buildOfflineDisableCode, NAVIGATION_COMMANDS,
+  buildOfflineEnableCode, buildOfflineDisableCode, NAVIGATION_COMMANDS, offlineContextAllowed,
   type FormField, type FormsReport,
 } from "./forms.ts";
 import { authorizeProfileRequest } from "./listeners.ts";
@@ -166,6 +166,12 @@ describe("trial offline (network isolation) code", () => {
   test("navigation commands are the ones refused while isolated", () => {
     for (const c of ["open", "goto", "reload", "go-back", "go-forward", "tab-new"]) expect(NAVIGATION_COMMANDS.has(c)).toBe(true);
     for (const c of ["fill", "select", "type", "click", "forms", "trial"]) expect(NAVIGATION_COMMANDS.has(c)).toBe(false);
+  });
+  test("offline arms only in a dedicated browser (own user-data-dir), never the shared real Chrome", () => {
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_USER_DATA_DIR: "/tmp/crawl-profile" })).toBe(true);
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_USER_DATA_DIR: "", PLAYWRIGHT_MCP_EXTENSION_TOKEN: "t", PLAYWRIGHT_MCP_EXTENSION_ID: "i" })).toBe(false); // real Chrome via extension
+    expect(offlineContextAllowed({})).toBe(false);
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_USER_DATA_DIR: "   " })).toBe(false);
   });
 });
 
