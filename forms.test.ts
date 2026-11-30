@@ -1,0 +1,200 @@
+import { describe, expect, test } from "bun:test";
+import {
+  parseFormsArgs, formsWireArgs, parseFormsWire, parseAriaRefs, attachAriaRefs, buildFormsCode, extractRunResult,
+  parseTrialArgs, trialWireArgs, parseTrialWire, applyTrialCommand, trialDecision, classifySubmitControl, buildSubmitProbeCode,
+  type FormField, type FormsReport,
+} from "./forms.ts";
+import { authorizeProfileRequest } from "./listeners.ts";
+
+const field = (over: Partial<FormField> = {}): FormField => ({
+  tag: "input", type: "text", name: null, id: null, label: null, placeholder: null, required: false,
+  disabled: false, autocomplete: null, valueLength: 0, selector: "#x", role: "textbox", accessibleName: "", ref: null, ...over,
+});
+
+describe("forms arg/wire parsing", () => {
+  test("parseFormsArgs accepts no args and strips --help, rejects extras", () => {
+    expect(parseFormsArgs(["forms"])).toEqual({});
+    expect(parseFormsArgs(["forms", "--help"])).toEqual({});
+    expect(() => parseFormsArgs(["forms", "oops"])).toThrow("takes no arguments");
+  });
+  test("wire round-trips to exactly [forms]", () => {
+    expect(formsWireArgs()).toEqual(["forms"]);
+    expect(() => parseFormsWire(["forms"])).not.toThrow();
+    expect(() => parseFormsWire(["forms", "x"])).toThrow();
+    expect(() => parseFormsWire(["other"])).toThrow();
+  });
+});
+
+describe("parseAriaRefs", () => {
+  test("extracts role, accessible name and ref from AI-snapshot lines", () => {
+    const yaml = [
+      "- generic:",
+      '  - textbox "Email" [ref=e5]',
+      '  - textbox "Password" [active] [ref=e7]: hunter2',
+      '  - button "Sign in" [ref=e9]',
+      '  - checkbox "Remember me" [ref=e11]',
+      "  - text: not a control",
+    ].join("\n");
+    expect(parseAriaRefs(yaml)).toEqual([
+      { role: "textbox", name: "Email", ref: "e5" },
+      { role: "textbox", name: "Password", ref: "e7" },
+      { role: "button", name: "Sign in", ref: "e9" },
+      { role: "checkbox", name: "Remember me", ref: "e11" },
+    ]);
+  });
+  test("handles frame-prefixed refs and escaped quotes, tolerates empty input", () => {
+    expect(parseAriaRefs('- textbox "a \\"b\\"" [ref=f1e3]')).toEqual([{ role: "textbox", name: 'a "b"', ref: "f1e3" }]);
+    expect(parseAriaRefs("")).toEqual([]);
+    expect(parseAriaRefs(null)).toEqual([]);
+  });
+});
+
+describe("attachAriaRefs", () => {
+  test("matches each field to a ref by role + name, consuming each once, keeping the selector", () => {
+    const report: FormsReport = {
+      forms: [{
+        index: 0, id: null, name: null, action: null, method: "post",
+        fields: [field({ role: "textbox", accessibleName: "Email", selector: "#email" }), field({ role: "textbox", accessibleName: "Password", selector: "#pw" })],
+        submits: [{ tag: "button", type: "submit", label: "Sign in", submits: true, selector: "#go", ref: null }],
+      }],
+      standalone: [],
+    };
+    attachAriaRefs(report, parseAriaRefs(['- textbox "Email" [ref=e5]', '- textbox "Password" [ref=e7]', '- button "Sign in" [ref=e9]'].join("\n")));
+    expect(report.forms[0].fields.map(f => f.ref)).toEqual(["e5", "e7"]);
+    expect(report.forms[0].fields.map(f => f.selector)).toEqual(["#email", "#pw"]); // selector untouched
+    expect(report.forms[0].submits[0].ref).toBe("e9");
+  });
+  test("two same-role same-name fields consume two distinct refs in order", () => {
+    const report: FormsReport = { forms: [{ index: 0, id: null, name: null, action: null, method: "get", fields: [field({ role: "textbox", accessibleName: "Item" }), field({ role: "textbox", accessibleName: "Item" })], submits: [] }], standalone: [] };
+    attachAriaRefs(report, parseAriaRefs(['- textbox "Item" [ref=e1]', '- textbox "Item" [ref=e2]'].join("\n")));
+    expect(report.forms[0].fields.map(f => f.ref)).toEqual(["e1", "e2"]);
+  });
+  test("an unmatched field keeps ref=null", () => {
+    const report: FormsReport = { forms: [], standalone: [field({ role: "textbox", accessibleName: "Nowhere" })] };
+    attachAriaRefs(report, parseAriaRefs('- button "Other" [ref=e1]'));
+    expect(report.standalone[0].ref).toBeNull();
+  });
+});
+
+describe("buildFormsCode", () => {
+  const code = buildFormsCode();
+  test("is syntactically valid JavaScript", () => {
+    expect(() => new Function("return (" + code + ")")).not.toThrow();
+  });
+  test("takes an AI-mode aria snapshot and reads document.forms", () => {
+    expect(code).toContain('ariaSnapshot({ mode: "ai" })');
+    expect(code).toContain("document.forms");
+    expect(code).toContain("page.evaluate(");
+  });
+  test("reports only the value LENGTH, never the value", () => {
+    expect(code).toContain("valueLength");
+    expect(code).not.toContain("value: el.value");
+    expect(code).not.toMatch(/\bvalue:\s*el\.value\b/);
+  });
+});
+
+describe("extractRunResult", () => {
+  test("unwraps the daemon's JSON envelope and a stringified result", () => {
+    const inner = JSON.stringify({ forms: [], standalone: [] });
+    expect(extractRunResult(JSON.stringify({ result: inner }))).toEqual({ forms: [], standalone: [] });
+    expect(extractRunResult(`### Result\n${inner}\n### Ran`)).toEqual({ forms: [], standalone: [] });
+    expect(extractRunResult("garbage")).toBeUndefined();
+  });
+});
+
+describe("trial arg/wire parsing", () => {
+  test("parseTrialArgs reads the action, defaults to status, rejects junk", () => {
+    expect(parseTrialArgs(["trial", "on"])).toEqual({ action: "on" });
+    expect(parseTrialArgs(["trial", "OFF"])).toEqual({ action: "off" });
+    expect(parseTrialArgs(["trial"])).toEqual({ action: "status" });
+    expect(() => parseTrialArgs(["trial", "maybe"])).toThrow("unknown action");
+    expect(() => parseTrialArgs(["trial", "on", "off"])).toThrow("one of");
+  });
+  test("wire round-trips", () => {
+    expect(trialWireArgs({ action: "on" })).toEqual(["trial", "on"]);
+    expect(parseTrialWire(["trial", "off"])).toEqual({ action: "off" });
+    expect(() => parseTrialWire(["trial", "bogus"])).toThrow();
+    expect(() => parseTrialWire(["trial"])).toThrow();
+  });
+});
+
+describe("applyTrialCommand", () => {
+  test("on adds, off removes, status reports", () => {
+    const set = new Set<string>();
+    expect(applyTrialCommand(set, "s1", "on").message).toContain("ON");
+    expect(set.has("s1")).toBe(true);
+    expect(applyTrialCommand(set, "s1", "status").message).toContain("ON");
+    expect(applyTrialCommand(set, "s2", "status").message).toContain("OFF");
+    expect(applyTrialCommand(set, "s1", "off").message).toContain("OFF");
+    expect(set.has("s1")).toBe(false);
+  });
+});
+
+describe("trialDecision", () => {
+  test("off: everything is allowed", () => {
+    expect(trialDecision(false, ["click", "e5"])).toEqual({ kind: "allow" });
+    expect(trialDecision(false, ["press", "Enter"])).toEqual({ kind: "allow" });
+  });
+  test("refuses the Enter key but allows other keys", () => {
+    expect(trialDecision(true, ["press", "Enter"]).kind).toBe("refuse");
+    expect(trialDecision(true, ["press", "return"]).kind).toBe("refuse");
+    expect(trialDecision(true, ["keydown", "NumpadEnter"]).kind).toBe("refuse");
+    expect(trialDecision(true, ["press", "ArrowLeft"]).kind).toBe("allow");
+    expect(trialDecision(true, ["press", "a"]).kind).toBe("allow");
+  });
+  test("refuses the --submit flag of type and fill-secret", () => {
+    expect(trialDecision(true, ["type", "hello", "--submit"]).kind).toBe("refuse");
+    expect(trialDecision(true, ["fill-secret", "e5", "--submit"]).kind).toBe("refuse");
+    expect(trialDecision(true, ["type", "hello"]).kind).toBe("allow");
+    expect(trialDecision(true, ["fill-secret", "e5"]).kind).toBe("allow");
+  });
+  test("click/dblclick ask for a probe of the target", () => {
+    expect(trialDecision(true, ["click", "e5"])).toEqual({ kind: "probe", target: "e5" });
+    expect(trialDecision(true, ["dblclick", "#go"])).toEqual({ kind: "probe", target: "#go" });
+    expect(trialDecision(true, ["click"]).kind).toBe("allow"); // no target to inspect
+  });
+  test("fill and navigation are allowed (the point of a trial)", () => {
+    expect(trialDecision(true, ["fill", "#email", "a@b.com"]).kind).toBe("allow");
+    expect(trialDecision(true, ["open", "https://x.test"]).kind).toBe("allow");
+  });
+});
+
+describe("classifySubmitControl", () => {
+  test("submit-type inputs and in-form default buttons submit", () => {
+    expect(classifySubmitControl({ tag: "input", type: "submit" })).toBe(true);
+    expect(classifySubmitControl({ tag: "input", type: "image" })).toBe(true);
+    expect(classifySubmitControl({ tag: "button", type: null, inForm: true })).toBe(true);
+    expect(classifySubmitControl({ tag: "button", type: "submit", inForm: true })).toBe(true);
+  });
+  test("non-submit controls do not", () => {
+    expect(classifySubmitControl({ tag: "button", type: "button", inForm: true })).toBe(false);
+    expect(classifySubmitControl({ tag: "button", type: null, inForm: false })).toBe(false);
+    expect(classifySubmitControl({ tag: "input", type: "text" })).toBe(false);
+    expect(classifySubmitControl({ tag: "a" })).toBe(false);
+    expect(classifySubmitControl(null)).toBe(false);
+  });
+});
+
+describe("buildSubmitProbeCode", () => {
+  test("is valid JS and resolves aria-ref vs. a selector", () => {
+    const byRef = buildSubmitProbeCode("e5");
+    expect(() => new Function("return (" + byRef + ")")).not.toThrow();
+    expect(byRef).toContain('"aria-ref=e5"');
+    expect(buildSubmitProbeCode("#go")).toContain('page.locator("#go")');
+    expect(buildSubmitProbeCode("f1e2")).toContain('"aria-ref=f1e2"');
+  });
+});
+
+describe("profile-scoped listener allows forms and trial", () => {
+  const listener = { name: "s", host: "127.0.0.1", port: 1, key: "k".repeat(24), profiles: ["p"], prefix: "/" } as any;
+  const body = (args: string[]) => ({ identity: { key: "/w", profile: "p" }, args });
+  test("forms and trial on/off/status are scoped commands", () => {
+    expect(authorizeProfileRequest(listener, body(["forms"]))).toBe("p");
+    expect(authorizeProfileRequest(listener, body(["trial", "on"]))).toBe("p");
+    expect(authorizeProfileRequest(listener, body(["trial", "off"]))).toBe("p");
+    expect(authorizeProfileRequest(listener, body(["trial", "status"]))).toBe("p");
+  });
+  test("forms rejects option overrides, like the other scoped commands", () => {
+    expect(() => authorizeProfileRequest(listener, body(["forms", "--filename=/etc/passwd"]))).toThrow("option overrides");
+  });
+});

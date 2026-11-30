@@ -1,0 +1,389 @@
+// forms & trial: read-only form introspection and a per-session submit guard, for crawler form
+// trials on profile-scoped listeners (no eval/CDP).
+//
+// - `rech forms` returns JSON describing every <form> on the current page: its fields (tag, type,
+//   name, id, label, placeholder, required, value LENGTH only — never the value, select options, a
+//   selector/ref usable with fill/fill-secret/click) and its submit controls. It never types,
+//   clicks or submits. Field values are never returned, only their length.
+// - `rech --isolate=<name> trial on|off|status` toggles a per-session guard. While on, the session
+//   refuses the actions that can submit a form: click/dblclick on a submit control, press Enter (or
+//   Return) in a form field, and the --submit flag of type/fill-secret. form.submit()/requestSubmit
+//   need eval, which profile-scoped listeners already deny.
+//
+// Everything that can run without a browser (arg parsing, wire args, the aria-ref matcher, the
+// submit-control classifier, the trial decision) is a pure function, so it is unit-tested without a
+// real Chrome; the generated page code is verified end-to-end on a machine with a browser.
+
+import { runCodeOnSession } from "./fill-secret.ts";
+
+// ---------------- forms ----------------
+
+export type FormField = {
+  tag: string;
+  type: string | null;
+  name: string | null;
+  id: string | null;
+  label: string | null;
+  placeholder: string | null;
+  required: boolean;
+  disabled: boolean;
+  autocomplete: string | null;
+  valueLength: number;
+  checked?: boolean;
+  options?: { value: string; label: string; selected: boolean }[];
+  selector: string;
+  role: string;
+  accessibleName: string;
+  ref: string | null;
+};
+
+export type SubmitControl = {
+  tag: string;
+  type: string | null;
+  label: string | null;
+  submits: boolean;
+  selector: string;
+  ref: string | null;
+};
+
+export type FormInfo = {
+  index: number;
+  id: string | null;
+  name: string | null;
+  action: string | null;
+  method: string | null;
+  fields: FormField[];
+  submits: SubmitControl[];
+};
+
+export type FormsReport = { forms: FormInfo[]; standalone: FormField[] };
+
+export const FORMS_USAGE = `Usage: rech forms
+
+Read-only. Prints JSON describing every <form> on the current page and the form
+controls that belong to no form (under "standalone"):
+
+  - each field: tag, type, name, id, label, placeholder, required, disabled,
+    autocomplete, the current value's LENGTH only (never the value), select
+    options, a role, and a "selector" you can pass straight to fill / fill-secret
+    / click. When the field also appears in the page's accessibility snapshot, its
+    aria "ref" (the eNN id 'rech snapshot' shows) is filled in too.
+  - each form's submit controls, each flagged whether a click would submit.
+
+It never types, clicks, navigates or submits, and never returns field values.`;
+
+/** Validate the client-side `forms` argv (after the -s= session flags are removed). */
+export function parseFormsArgs(args: string[]): Record<string, never> {
+  const rest = args.slice(1).filter(a => a !== "--help" && a !== "-h");
+  if (rest.length) throw new Error(`forms takes no arguments (got ${JSON.stringify(rest[0])}); it reports the current page's forms`);
+  return {};
+}
+
+export function formsWireArgs(): string[] { return ["forms"]; }
+
+/** What the daemon received must be exactly ["forms"]. */
+export function parseFormsWire(args: string[]): void {
+  if (args.length !== 1 || args[0] !== "forms") throw new Error("forms takes no arguments");
+}
+
+/** Normalize an accessible name for comparison: collapse whitespace, lowercase. */
+const normName = (s: string | null | undefined): string => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * Parse the `[ref=eNN]` lines out of an AI-mode aria snapshot. Each interactive node is a line like
+ *   - textbox "Email" [ref=e5]
+ *   - button "Sign in" [active] [ref=e9]
+ *   - textbox "Password" [ref=e7]: secret        (value echoed; ignored here)
+ * We keep role, accessible name and ref, in document order.
+ */
+export function parseAriaRefs(yaml: string | undefined | null): { role: string; name: string; ref: string }[] {
+  const out: { role: string; name: string; ref: string }[] = [];
+  for (const line of (yaml || "").split(/\r?\n/)) {
+    const m = line.match(/^\s*-\s+([a-z][a-z-]*)(?:\s+"((?:[^"\\]|\\.)*)")?[^\n]*?\[ref=((?:f\d+)?e\d+)\]/i);
+    if (m) out.push({ role: m[1].toLowerCase(), name: (m[2] || "").replace(/\\(.)/g, "$1"), ref: m[3] });
+  }
+  return out;
+}
+
+/**
+ * Fill in each field's/submit's aria `ref` by matching it to a snapshot node of the same role and
+ * accessible name, consuming each ref at most once in document order. Best-effort: a field with no
+ * match keeps ref=null (its `selector` is always the reliable handle). Mutates and returns report.
+ */
+export function attachAriaRefs(report: FormsReport, refs: { role: string; name: string; ref: string }[]): FormsReport {
+  const pool = refs.map(r => ({ ...r, used: false }));
+  const take = (role: string, name: string): string | null => {
+    const n = normName(name);
+    let cand = n ? pool.find(r => !r.used && r.role === role && normName(r.name) === n) : undefined;
+    if (!cand) cand = pool.find(r => !r.used && r.role === role && !normName(r.name) && !n);
+    if (cand) { cand.used = true; return cand.ref; }
+    return null;
+  };
+  const applyField = (f: FormField) => { f.ref = take(f.role, f.accessibleName); };
+  for (const form of report.forms) {
+    form.fields.forEach(applyField);
+    form.submits.forEach(s => { s.ref = take("button", s.label || ""); });
+  }
+  report.standalone.forEach(applyField);
+  return report;
+}
+
+/**
+ * The run-code function the daemon evaluates on the session's live browser. It is read-only: it
+ * enumerates forms and their controls via the DOM and takes one AI-mode aria snapshot (which only
+ * reads the page). No template-literal/`${}` interpolation lives inside the page function, so the
+ * only escaping here is doubled backslashes in regexes.
+ */
+export function buildFormsCode(): string {
+  const pageFn = String.raw`() => {
+    var MAX_OPTIONS = 200;
+    var clip = function (s) { return String(s == null ? "" : s).replace(/\s+/g, " ").trim().slice(0, 300); };
+    var cssEscape = (window.CSS && CSS.escape) ? function (s) { return CSS.escape(s); } : function (s) { return String(s).replace(/[^a-zA-Z0-9_-]/g, function (c) { return "\\" + c; }); };
+    var uniqueSelector = function (el) {
+      try {
+        if (el.id && document.querySelectorAll("#" + cssEscape(el.id)).length === 1) return "#" + cssEscape(el.id);
+        var name = el.getAttribute && el.getAttribute("name");
+        if (name) { var byName = el.tagName.toLowerCase() + "[name=" + JSON.stringify(name) + "]"; if (document.querySelectorAll(byName).length === 1) return byName; }
+      } catch (e) {}
+      var parts = [];
+      var node = el;
+      while (node && node.nodeType === 1 && parts.length < 6) {
+        if (node.id) { parts.unshift("#" + cssEscape(node.id)); break; }
+        var part = node.tagName.toLowerCase();
+        var parent = node.parentElement;
+        if (parent) {
+          var same = Array.prototype.filter.call(parent.children, function (c) { return c.tagName === node.tagName; });
+          if (same.length > 1) part += ":nth-of-type(" + (same.indexOf(node) + 1) + ")";
+        }
+        parts.unshift(part);
+        node = node.parentElement;
+      }
+      return parts.join(" > ");
+    };
+    var labelFor = function (el) {
+      var label = "";
+      try { if (el.id) { var l = document.querySelector("label[for=" + JSON.stringify(el.id) + "]"); if (l) label = l.textContent; } } catch (e) {}
+      if (!label) { var wrap = el.closest ? el.closest("label") : null; if (wrap) label = wrap.textContent; }
+      if (!label && el.getAttribute) label = el.getAttribute("aria-label") || "";
+      if (!label && el.getAttribute && el.getAttribute("aria-labelledby")) {
+        label = el.getAttribute("aria-labelledby").split(/\s+/).map(function (id) { var n = document.getElementById(id); return n ? n.textContent : ""; }).join(" ");
+      }
+      return clip(label);
+    };
+    var attr = function (el, n) { return (el.getAttribute && el.getAttribute(n)) || null; };
+    var typeOf = function (el) { return (attr(el, "type") || "").toLowerCase(); };
+    var roleOf = function (el) {
+      var explicit = attr(el, "role"); if (explicit) return explicit.toLowerCase();
+      var tag = el.tagName.toLowerCase(), t = typeOf(el);
+      if (tag === "select") return el.multiple ? "listbox" : "combobox";
+      if (tag === "textarea") return "textbox";
+      if (tag === "button") return "button";
+      if (tag === "input") {
+        if (["submit", "button", "reset", "image"].indexOf(t) >= 0) return "button";
+        if (t === "checkbox") return "checkbox";
+        if (t === "radio") return "radio";
+        if (t === "range") return "slider";
+        if (t === "number") return "spinbutton";
+        return "textbox";
+      }
+      return tag;
+    };
+    var isSubmit = function (el) {
+      var tag = el.tagName.toLowerCase(), t = typeOf(el);
+      if (tag === "input") return t === "submit" || t === "image";
+      if (tag === "button") return t === "" || t === "submit";
+      return false;
+    };
+    var describeField = function (el) {
+      var tag = el.tagName.toLowerCase(), t = typeOf(el);
+      var info = {
+        tag: tag,
+        type: attr(el, "type"),
+        name: attr(el, "name"),
+        id: el.id || null,
+        label: labelFor(el) || null,
+        placeholder: attr(el, "placeholder"),
+        required: !!(el.required || attr(el, "aria-required") === "true"),
+        disabled: !!el.disabled,
+        autocomplete: attr(el, "autocomplete"),
+        valueLength: typeof el.value === "string" ? el.value.length : 0,
+        selector: uniqueSelector(el),
+        role: roleOf(el)
+      };
+      info.accessibleName = info.label || info.placeholder || info.name || "";
+      info.ref = null;
+      if (tag === "select" && el.options) info.options = Array.prototype.slice.call(el.options, 0, MAX_OPTIONS).map(function (o) { return { value: o.value, label: clip(o.textContent), selected: !!o.selected }; });
+      if (t === "checkbox" || t === "radio") info.checked = !!el.checked;
+      return info;
+    };
+    var describeSubmit = function (el) {
+      return { tag: el.tagName.toLowerCase(), type: attr(el, "type"), label: clip(el.value || el.textContent || attr(el, "aria-label") || "") || null, submits: isSubmit(el), selector: uniqueSelector(el), ref: null };
+    };
+    var isFieldTag = function (el) {
+      var tag = el.tagName.toLowerCase(), t = typeOf(el);
+      if (tag === "select" || tag === "textarea") return true;
+      if (tag === "input") return ["submit", "button", "reset", "image", "hidden"].indexOf(t) < 0;
+      return false;
+    };
+    var isSubmitTag = function (el) {
+      var tag = el.tagName.toLowerCase(), t = typeOf(el);
+      if (tag === "button") return true;
+      if (tag === "input") return ["submit", "image", "button", "reset"].indexOf(t) >= 0;
+      return false;
+    };
+    var seenField = new Set(), seenSubmit = new Set();
+    var forms = Array.prototype.map.call(document.forms, function (form, index) {
+      var controls = Array.prototype.slice.call(form.elements);
+      var fields = [], submits = [];
+      controls.forEach(function (el) {
+        if (isFieldTag(el)) { seenField.add(el); fields.push(describeField(el)); }
+        else if (isSubmitTag(el)) { seenSubmit.add(el); submits.push(describeSubmit(el)); }
+      });
+      return { index: index, id: form.id || null, name: attr(form, "name"), action: form.getAttribute ? form.getAttribute("action") : null, method: (attr(form, "method") || "get").toLowerCase(), fields: fields, submits: submits };
+    });
+    var standalone = [];
+    Array.prototype.forEach.call(document.querySelectorAll("input, select, textarea"), function (el) {
+      if (!seenField.has(el) && isFieldTag(el)) standalone.push(describeField(el));
+    });
+    return { forms: forms, standalone: standalone };
+  }`;
+  return `async page => {
+  let ariaYaml = "";
+  try { ariaYaml = await page.ariaSnapshot({ mode: "ai" }); } catch (e) {}
+  const report = await page.evaluate(${pageFn});
+  return JSON.stringify({ ariaYaml, forms: report });
+}`;
+}
+
+/** Extract a run-code result (json mode), unwrapping the daemon's JSON envelope up to twice. */
+export function extractRunResult(text: string): any {
+  let raw: unknown;
+  try { raw = JSON.parse(text).result; } catch { raw = text.match(/### Result\n([^\n]*)/)?.[1]; }
+  let o: any = raw;
+  for (let i = 0; i < 2 && typeof o === "string"; i++) { try { o = JSON.parse(o); } catch { break; } }
+  return o;
+}
+
+/** Run `forms` on the session's live browser and return the merged report. */
+export async function formsOnSession(opts: { socketRoot: string; session: string; cwd: string }): Promise<FormsReport> {
+  const { isError, text } = await runCodeOnSession({ ...opts, code: buildFormsCode(), json: true });
+  if (isError) throw new Error((text.match(/[^\n]*(?:refused|Error)[^\n]*/)?.[0] || text.trim().split("\n")[0] || "forms: could not read the page").slice(0, 300));
+  const o = extractRunResult(text);
+  if (!o || typeof o !== "object" || !Array.isArray(o.forms?.forms)) throw new Error("forms: the page returned no form data");
+  const report: FormsReport = { forms: o.forms.forms, standalone: Array.isArray(o.forms.standalone) ? o.forms.standalone : [] };
+  attachAriaRefs(report, parseAriaRefs(typeof o.ariaYaml === "string" ? o.ariaYaml : ""));
+  return report;
+}
+
+// ---------------- trial (per-session submit guard) ----------------
+
+export type TrialAction = "on" | "off" | "status";
+
+export const TRIAL_USAGE = `Usage: rech [--isolate=<name>] trial <on|off|status>
+
+Toggle a per-session "trial" guard, for crawling and filling forms without
+submitting them by accident. While it is on, this session refuses the actions that
+can submit a form:
+  - click / dblclick on a submit control (a submit button, input[type=submit|image])
+  - press Enter (or Return) — it submits a single-field form
+  - the --submit flag of 'type' and 'fill-secret' (it presses Enter)
+form.submit()/requestSubmit() need eval, which profile-scoped listeners already deny.
+
+Scope it to a named session so other sessions are unaffected:
+  rech --isolate=crawl trial on
+  rech --isolate=crawl fill '#email' ...       # allowed
+  rech --isolate=crawl click '#submit'         # refused while on
+  rech --isolate=crawl trial off`;
+
+/** Validate the client-side `trial` argv (after -s= flags are removed). */
+export function parseTrialArgs(args: string[]): { action: TrialAction } {
+  const rest = args.slice(1).filter(a => a !== "--help" && a !== "-h");
+  const action = (rest[0] || "status").toLowerCase();
+  if (rest.length > 1) throw new Error("trial takes one of: on, off, status");
+  if (action !== "on" && action !== "off" && action !== "status") throw new Error(`trial: unknown action ${JSON.stringify(rest[0])}; use on, off or status`);
+  return { action };
+}
+
+export function trialWireArgs(req: { action: TrialAction }): string[] { return ["trial", req.action]; }
+
+export function parseTrialWire(args: string[]): { action: TrialAction } {
+  if (args.length !== 2 || args[0] !== "trial" || (args[1] !== "on" && args[1] !== "off" && args[1] !== "status")) throw new Error("trial wire args must be [\"trial\", on|off|status]");
+  return { action: args[1] as TrialAction };
+}
+
+/**
+ * Apply a trial command to the set of sessions with the guard on, and describe the result. The set
+ * lives in the daemon's memory (an ephemeral --isolate session dies with the daemon anyway), keyed
+ * by the namespaced session id.
+ */
+export function applyTrialCommand(onSessions: Set<string>, session: string, action: TrialAction): { message: string } {
+  if (action === "on") { onSessions.add(session); return { message: "trial: ON — this session will refuse clicks on submit controls, Enter, and --submit until `trial off`" }; }
+  if (action === "off") { onSessions.delete(session); return { message: "trial: OFF — form submission is allowed again in this session" }; }
+  return { message: onSessions.has(session) ? "trial: ON" : "trial: OFF" };
+}
+
+export type TrialDecision =
+  | { kind: "allow" }
+  | { kind: "refuse"; reason: string }
+  | { kind: "probe"; target: string };
+
+const SUBMIT_KEY = /^(enter|return|numpadenter)$/i;
+const OFF_HINT = "Turn the guard off to allow it: rech trial off";
+
+/**
+ * Decide what the trial guard does with a command, from the args alone. Returns `allow`, an
+ * immediate `refuse`, or `probe` (click/dblclick — the target must be inspected in the browser to
+ * see whether it is a submit control). `args` is the wire args with -s= flags already removed.
+ */
+export function trialDecision(on: boolean, args: string[]): TrialDecision {
+  if (!on) return { kind: "allow" };
+  const cmd = args[0];
+  if (cmd === "press" || cmd === "keydown") {
+    if (SUBMIT_KEY.test(args[1] || "")) return { kind: "refuse", reason: `trial mode is on: refusing to press ${args[1]} (it can submit a form). ${OFF_HINT}` };
+    return { kind: "allow" };
+  }
+  if ((cmd === "type" || cmd === "fill-secret") && args.some(a => a === "--submit" || a === "--submit=true")) {
+    return { kind: "refuse", reason: `trial mode is on: refusing ${cmd} --submit (it presses Enter after typing, which can submit). Drop --submit. ${OFF_HINT}` };
+  }
+  if (cmd === "click" || cmd === "dblclick") {
+    const target = args.find((a, i) => i > 0 && !a.startsWith("-"));
+    if (target) return { kind: "probe", target };
+    return { kind: "allow" };
+  }
+  return { kind: "allow" };
+}
+
+export type SubmitProbe = { tag?: string; type?: string | null; inForm?: boolean; formHasOneTextField?: boolean };
+
+/** Would clicking this control submit a form? Pure classification of what the probe reads. */
+export function classifySubmitControl(info: SubmitProbe | null | undefined): boolean {
+  if (!info) return false;
+  const tag = (info.tag || "").toLowerCase();
+  const type = (info.type || "").toLowerCase();
+  if (tag === "input") return type === "submit" || type === "image";
+  if (tag === "button") return (type === "" || type === "submit") && !!info.inForm;
+  return false;
+}
+
+/** run-code that resolves a click target and reports what the guard needs to classify it. */
+export function buildSubmitProbeCode(target: string): string {
+  const locator = /^(f\d+)?e\d+$/.test(target) ? `page.locator(${JSON.stringify(`aria-ref=${target}`)})` : `page.locator(${JSON.stringify(target)})`;
+  return `async page => {
+  const el = await ${locator}.elementHandle({ timeout: 5000 });
+  if (!el) return JSON.stringify({ tag: null });
+  try {
+    return JSON.stringify(await el.evaluate(e => {
+      const form = e.form || (e.closest ? e.closest("form") : null);
+      return { tag: e.tagName ? e.tagName.toLowerCase() : null, type: (e.getAttribute && e.getAttribute("type")) || null, inForm: !!form };
+    }));
+  } finally { await el.dispose().catch(() => {}); }
+}`;
+}
+
+/** Inspect a click/dblclick target on the live session and decide whether the trial guard blocks it. */
+export async function probeSubmitControl(opts: { socketRoot: string; session: string; cwd: string }, target: string): Promise<{ submits: boolean; info: SubmitProbe | null }> {
+  const { isError, text } = await runCodeOnSession({ ...opts, code: buildSubmitProbeCode(target), json: true });
+  if (isError) return { submits: false, info: null }; // can't resolve the target: let the click itself fail
+  const info = extractRunResult(text) as SubmitProbe | null;
+  return { submits: classifySubmitControl(info), info };
+}
