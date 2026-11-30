@@ -10,6 +10,7 @@ import { file } from "bun";
 import yargs from "yargs";
 import { readExtensionTokenFromProfile } from "./extension-token.ts";
 import { redact } from "./redact.ts";
+import { FORMS_USAGE, parseFormsArgs, TRIAL_USAGE, parseTrialArgs, trialWireArgs } from "./forms.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
@@ -2316,6 +2317,26 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       args = [...args.filter(a => a.startsWith("-s=")), ...hwire];
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${READ_HEADERS_USAGE}`);
+      process.exit(2);
+    }
+  }
+  if (args[cmdIdx] === "forms") {
+    // Read-only; its JSON goes to stdout through the normal path. Validate here for an early error.
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(FORMS_USAGE); process.exit(0); }
+    try {
+      parseFormsArgs(args.slice(cmdIdx));
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${FORMS_USAGE}`);
+      process.exit(2);
+    }
+  }
+  if (args[cmdIdx] === "trial") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(TRIAL_USAGE); process.exit(0); }
+    try {
+      const wire = trialWireArgs(parseTrialArgs(args.slice(cmdIdx)));
+      args = [...args.filter(a => a.startsWith("-s=")), ...wire];
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${TRIAL_USAGE}`);
       process.exit(2);
     }
   }
@@ -5004,6 +5025,11 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
                      copy a cookie (incl. HttpOnly) into a pipe, never shown or logged
   rech read-storage <local|session> <key> [json-path] --allow-domain <host> [--goto <url>] | <command>
                      copy a localStorage/sessionStorage value into a pipe, never shown or logged
+  rech forms         read-only JSON of the current page's forms, fields and submit controls
+                     (no field values, only their length), each with a selector to fill/click
+  rech [--isolate=<n>] trial <on|off|status>
+                     guard a session: while on, refuse the actions that submit a form
+                     (click a submit control, press Enter, type/fill-secret --submit)
   rech read-headers --allow-domain <host> [--seconds N] [--goto <url>]
                      capture response status + headers (no bodies) to a JSON evidence file;
                      credential header values and URL query values are redacted
