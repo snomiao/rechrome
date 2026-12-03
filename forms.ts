@@ -14,6 +14,7 @@
 // submit-control classifier, the trial decision) is a pure function, so it is unit-tested without a
 // real Chrome; the generated page code is verified end-to-end on a machine with a browser.
 
+import { redact } from "./redact.ts";
 import { runCodeOnSession } from "./fill-secret.ts";
 
 // ---------------- forms ----------------
@@ -30,7 +31,7 @@ export type FormField = {
   autocomplete: string | null;
   valueLength: number;
   checked?: boolean;
-  options?: { value: string; label: string; selected: boolean }[];
+  options?: { index: number; label: string | null; selected: boolean }[];
   selector: string;
   role: string;
   accessibleName: string;
@@ -58,6 +59,11 @@ export type FormInfo = {
 
 export type FormsReport = { forms: FormInfo[]; standalone: FormField[] };
 
+/** Mask string values before JSON escaping so quotes and newlines in known values match. */
+export function formatFormsReport(report: FormsReport, mask: (text: string) => string): string {
+  return JSON.stringify(report, (_key, value) => typeof value === "string" ? redact(mask(value)).text : value, 2);
+}
+
 export const FORMS_USAGE = `Usage: rech forms
 
 Read-only. Prints JSON describing every <form> on the current page and the form
@@ -65,10 +71,10 @@ controls that belong to no form (under "standalone"):
 
   - each field: tag, type, name, id, label, placeholder, required, disabled,
     autocomplete, the current value's LENGTH only (never the value), select
-    options, a role, and a "selector" you can pass straight to fill / fill-secret
+    option indexes and distinct display labels, a role, and a "selector" you can pass straight to fill / fill-secret
     / click. When the field also appears in the page's accessibility snapshot, its
     aria "ref" (the eNN id 'rech snapshot' shows) is filled in too.
-  - each form's submit controls, each flagged whether a click would submit.
+  - each form's HTTP(S) action origin and submit controls, each flagged whether a click would submit.
 
 It never types, clicks, navigates or submits, and never returns field values.`;
 
@@ -85,9 +91,6 @@ export function formsWireArgs(): string[] { return ["forms"]; }
 export function parseFormsWire(args: string[]): void {
   if (args.length !== 1 || args[0] !== "forms") throw new Error("forms takes no arguments");
 }
-
-/** Normalize an accessible name for comparison: collapse whitespace, lowercase. */
-const normName = (s: string | null | undefined): string => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
 
 /**
  * Parse the `[ref=eNN]` lines out of an AI-mode aria snapshot. Each interactive node is a line like
@@ -111,6 +114,7 @@ export function parseAriaRefs(yaml: string | undefined | null): { role: string; 
  * match keeps ref=null (its `selector` is always the reliable handle). Mutates and returns report.
  */
 export function attachAriaRefs(report: FormsReport, refs: { role: string; name: string; ref: string }[]): FormsReport {
+  const normName = (s: string | null | undefined): string => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
   const pool = refs.map(r => ({ ...r, used: false }));
   const take = (role: string, name: string): string | null => {
     const n = normName(name);
@@ -160,13 +164,19 @@ export function buildFormsCode(): string {
       }
       return parts.join(" > ");
     };
+    var labelText = function (node) {
+      if (node.matches("input, select, textarea, button, script, style")) return "";
+      var copy = node.cloneNode(true);
+      copy.querySelectorAll("input, select, textarea, button, script, style").forEach(function (el) { el.remove(); });
+      return copy.textContent;
+    };
     var labelFor = function (el) {
       var label = "";
-      try { if (el.id) { var l = document.querySelector("label[for=" + JSON.stringify(el.id) + "]"); if (l) label = l.textContent; } } catch (e) {}
-      if (!label) { var wrap = el.closest ? el.closest("label") : null; if (wrap) label = wrap.textContent; }
+      try { if (el.id) { var l = document.querySelector("label[for=" + JSON.stringify(el.id) + "]"); if (l) label = labelText(l); } } catch (e) {}
+      if (!label) { var wrap = el.closest ? el.closest("label") : null; if (wrap) label = labelText(wrap); }
       if (!label && el.getAttribute) label = el.getAttribute("aria-label") || "";
       if (!label && el.getAttribute && el.getAttribute("aria-labelledby")) {
-        label = el.getAttribute("aria-labelledby").split(/\s+/).map(function (id) { var n = document.getElementById(id); return n ? n.textContent : ""; }).join(" ");
+        label = el.getAttribute("aria-labelledby").split(/\s+/).map(function (id) { var n = document.getElementById(id); return n ? labelText(n) : ""; }).join(" ");
       }
       return clip(label);
     };
@@ -212,12 +222,15 @@ export function buildFormsCode(): string {
       };
       info.accessibleName = info.label || info.placeholder || info.name || "";
       info.ref = null;
-      if (tag === "select" && el.options) info.options = Array.prototype.slice.call(el.options, 0, MAX_OPTIONS).map(function (o) { return { value: o.value, label: clip(o.textContent), selected: !!o.selected }; });
+      if (tag === "select" && el.options) info.options = Array.prototype.slice.call(el.options, 0, MAX_OPTIONS).map(function (o, index) {
+        var label = clip(o.label);
+        return { index: index, label: label && label !== clip(o.value) ? label : null, selected: !!o.selected };
+      });
       if (t === "checkbox" || t === "radio") info.checked = !!el.checked;
       return info;
     };
     var describeSubmit = function (el) {
-      return { tag: el.tagName.toLowerCase(), type: attr(el, "type"), label: clip(el.value || el.textContent || attr(el, "aria-label") || "") || null, submits: isSubmit(el), selector: uniqueSelector(el), ref: null };
+      return { tag: el.tagName.toLowerCase(), type: attr(el, "type"), label: clip(attr(el, "aria-label") || el.textContent || "") || null, submits: isSubmit(el), selector: uniqueSelector(el), ref: null };
     };
     var isFieldTag = function (el) {
       var tag = el.tagName.toLowerCase(), t = typeOf(el);
@@ -231,6 +244,10 @@ export function buildFormsCode(): string {
       if (tag === "input") return ["submit", "image", "button", "reset"].indexOf(t) >= 0;
       return false;
     };
+    var actionOrigin = function (form) {
+      if (!form.hasAttribute("action")) return null;
+      try { var u = new URL(form.action, document.baseURI); return /^https?:$/.test(u.protocol) ? u.origin : null; } catch (e) { return null; }
+    };
     var seenField = new Set(), seenSubmit = new Set();
     var forms = Array.prototype.map.call(document.forms, function (form, index) {
       var controls = Array.prototype.slice.call(form.elements);
@@ -239,7 +256,7 @@ export function buildFormsCode(): string {
         if (isFieldTag(el)) { seenField.add(el); fields.push(describeField(el)); }
         else if (isSubmitTag(el)) { seenSubmit.add(el); submits.push(describeSubmit(el)); }
       });
-      return { index: index, id: form.id || null, name: attr(form, "name"), action: form.getAttribute ? form.getAttribute("action") : null, method: (attr(form, "method") || "get").toLowerCase(), fields: fields, submits: submits };
+      return { index: index, id: form.id || null, name: attr(form, "name"), action: actionOrigin(form), method: (attr(form, "method") || "get").toLowerCase(), fields: fields, submits: submits };
     });
     var standalone = [];
     Array.prototype.forEach.call(document.querySelectorAll("input, select, textarea"), function (el) {
@@ -251,7 +268,8 @@ export function buildFormsCode(): string {
   let ariaYaml = "";
   try { ariaYaml = await page.ariaSnapshot({ mode: "ai" }); } catch (e) {}
   const report = await page.evaluate(${pageFn});
-  return JSON.stringify({ ariaYaml, forms: report });
+  const refs = (${parseAriaRefs.toString()})(ariaYaml);
+  return JSON.stringify((${attachAriaRefs.toString()})(report, refs));
 }`;
 }
 
@@ -267,15 +285,28 @@ export function extractRunResult(text: string): any {
 /** Run `forms` on the session's live browser and return the merged report. */
 export async function formsOnSession(opts: { socketRoot: string; session: string; cwd: string }): Promise<FormsReport> {
   const { isError, text } = await runCodeOnSession({ ...opts, code: buildFormsCode(), json: true });
-  if (isError) throw new Error((text.match(/[^\n]*(?:refused|Error)[^\n]*/)?.[0] || text.trim().split("\n")[0] || "forms: could not read the page").slice(0, 300));
-  const o = extractRunResult(text);
-  if (!o || typeof o !== "object" || !Array.isArray(o.forms?.forms)) throw new Error("forms: the page returned no form data");
-  const report: FormsReport = { forms: o.forms.forms, standalone: Array.isArray(o.forms.standalone) ? o.forms.standalone : [] };
-  attachAriaRefs(report, parseAriaRefs(typeof o.ariaYaml === "string" ? o.ariaYaml : ""));
+  if (isError) throw new Error("forms: could not read the page");
+  const report = extractRunResult(text);
+  if (!Array.isArray(report?.forms) || !Array.isArray(report.standalone)) throw new Error("forms: the page returned no form data");
   return report;
 }
 
 // ---------------- trial (per-session submit guard) ----------------
+
+/** Ordinary commands can overlap. Mode transitions and guarded commands need exclusive use
+ * of the session through the browser action, including its preflight and cleanup. */
+export class TrialActivity {
+  private active = new Map<string, { count: number; exclusive: boolean }>();
+
+  enter(session: string, exclusive: boolean): (() => void) | undefined {
+    const current = this.active.get(session);
+    if (current && (current.exclusive || exclusive)) return;
+    const entry = current ?? { count: 0, exclusive };
+    entry.count++;
+    this.active.set(session, entry);
+    return () => { if (--entry.count === 0) this.active.delete(session); };
+  }
+}
 
 export type TrialAction = "on" | "off" | "status";
 
@@ -287,10 +318,9 @@ can submit a form:
   - click / dblclick on a submit control (a submit button, input[type=submit|image])
   - press Enter (or Return) — it submits a single-field form
   - the --submit flag of 'type' and 'fill-secret' (it presses Enter)
-It also arms an in-page blocker, so page JS calling form.submit()/requestSubmit()
-(e.g. from a custom button or a change handler) and native submits are neutralized
-too. It cannot stop a handler that sends a raw fetch()/XHR — that is not a form
-submission; keep production trial-filling off where that is a concern.
+Before each guarded action, the current frames must confirm installation of the
+submit blocker. Page scripts and newly loaded documents are outside this guarantee.
+A form trial can still send network requests. Use synthetic inputs for online trials.
 
 Scope it to a named session so other sessions are unaffected:
   rech --isolate=crawl trial on
@@ -351,7 +381,7 @@ export function trialDecision(on: boolean, args: string[]): TrialDecision {
   if (cmd === "click" || cmd === "dblclick") {
     const target = args.find((a, i) => i > 0 && !a.startsWith("-"));
     if (target) return { kind: "probe", target };
-    return { kind: "allow" };
+    return { kind: "refuse", reason: "trial: a click needs an identifiable target" };
   }
   return { kind: "allow" };
 }
@@ -374,12 +404,12 @@ const TRIAL_BLOCKER_FN = `function () {
   try {
     window.__rechTrialSubmitGuard = true;
     if (!window.__rechTrialGuardInstalled) {
-      window.__rechTrialGuardInstalled = true;
       window.addEventListener("submit", function (e) { if (window.__rechTrialSubmitGuard) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
       var P = HTMLFormElement.prototype;
       var origSubmit = P.submit, origRequest = P.requestSubmit;
       P.submit = function () { if (window.__rechTrialSubmitGuard) return; return origSubmit.apply(this, arguments); };
       if (origRequest) P.requestSubmit = function () { if (window.__rechTrialSubmitGuard) return; return origRequest.apply(this, arguments); };
+      window.__rechTrialGuardInstalled = true;
     }
     return true;
   } catch (e) { return false; }
@@ -388,27 +418,33 @@ const TRIAL_BLOCKER_FN = `function () {
 /** run-code that (re)installs the submit-blocker on every frame of the session's page. */
 export function buildTrialBlockerInstallCode(): string {
   return `async page => {
-  for (const f of page.frames()) { try { await f.evaluate(${TRIAL_BLOCKER_FN}); } catch (e) {} }
-  return "ok";
+  const frames = page.frames();
+  for (const frame of frames) { if (!(await frame.evaluate(${TRIAL_BLOCKER_FN}))) return false; }
+  return frames.length > 0;
 }`;
 }
 
 /** run-code that disarms the submit-blocker (flips the live flag off) on every frame. */
 export function buildTrialBlockerUninstallCode(): string {
   return `async page => {
-  for (const f of page.frames()) { try { await f.evaluate(() => { window.__rechTrialSubmitGuard = false; return true; }); } catch (e) {} }
-  return "ok";
+  for (const frame of page.frames()) await frame.evaluate(() => { window.__rechTrialSubmitGuard = false; });
+  return true;
 }`;
 }
 
-/** Best-effort: arm the submit-blocker on the session's page before an action runs. */
-export async function installTrialBlocker(opts: { socketRoot: string; session: string; cwd: string }): Promise<void> {
-  try { await runCodeOnSession({ ...opts, code: buildTrialBlockerInstallCode(), json: true, timeoutMs: 10_000 }); } catch { /* no page yet / can't reach: nothing to submit */ }
+type SessionSocket = { socketRoot: string; session: string; cwd: string };
+
+async function setTrialBlocker(opts: SessionSocket, code: string): Promise<void> {
+  const reply = await runCodeOnSession({ ...opts, code, json: true, timeoutMs: 10_000 });
+  if (reply.isError || extractRunResult(reply.text) !== true) throw new Error("trial: could not confirm form guard state");
 }
 
-/** Best-effort: disarm the submit-blocker when trial is turned off. */
-export async function uninstallTrialBlocker(opts: { socketRoot: string; session: string; cwd: string }): Promise<void> {
-  try { await runCodeOnSession({ ...opts, code: buildTrialBlockerUninstallCode(), json: true, timeoutMs: 10_000 }); } catch { /* best-effort */ }
+export function installTrialBlocker(opts: SessionSocket): Promise<void> {
+  return setTrialBlocker(opts, buildTrialBlockerInstallCode());
+}
+
+export function uninstallTrialBlocker(opts: SessionSocket): Promise<void> {
+  return setTrialBlocker(opts, buildTrialBlockerUninstallCode());
 }
 
 export type SubmitProbe = { tag?: string; type?: string | null; inForm?: boolean; formHasOneTextField?: boolean };
@@ -431,8 +467,8 @@ export function buildSubmitProbeCode(target: string): string {
   if (!el) return JSON.stringify({ tag: null });
   try {
     return JSON.stringify(await el.evaluate(e => {
-      const form = e.form || (e.closest ? e.closest("form") : null);
-      return { tag: e.tagName ? e.tagName.toLowerCase() : null, type: (e.getAttribute && e.getAttribute("type")) || null, inForm: !!form };
+      const control = e.closest("button, input") || e;
+      return { tag: control.tagName.toLowerCase(), type: control.type || null, inForm: !!control.form };
     }));
   } finally { await el.dispose().catch(() => {}); }
 }`;
@@ -441,7 +477,8 @@ export function buildSubmitProbeCode(target: string): string {
 /** Inspect a click/dblclick target on the live session and decide whether the trial guard blocks it. */
 export async function probeSubmitControl(opts: { socketRoot: string; session: string; cwd: string }, target: string): Promise<{ submits: boolean; info: SubmitProbe | null }> {
   const { isError, text } = await runCodeOnSession({ ...opts, code: buildSubmitProbeCode(target), json: true });
-  if (isError) return { submits: false, info: null }; // can't resolve the target: let the click itself fail
+  if (isError) throw new Error("trial: could not inspect the click target");
   const info = extractRunResult(text) as SubmitProbe | null;
+  if (!info?.tag) throw new Error("trial: could not identify the click target");
   return { submits: classifySubmitControl(info), info };
 }

@@ -1,6 +1,7 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, test } from "bun:test";
 import {
-  parseFormsArgs, formsWireArgs, parseFormsWire, parseAriaRefs, attachAriaRefs, buildFormsCode, extractRunResult,
+  parseFormsArgs, formatFormsReport, TrialActivity, formsWireArgs, parseFormsWire, parseAriaRefs, attachAriaRefs, buildFormsCode, extractRunResult,
   parseTrialArgs, trialWireArgs, parseTrialWire, applyTrialCommand, trialDecision, classifySubmitControl, buildSubmitProbeCode,
   buildTrialBlockerInstallCode, buildTrialBlockerUninstallCode, TRIAL_ACTION_COMMANDS,
   type FormField, type FormsReport,
@@ -95,6 +96,66 @@ describe("buildFormsCode", () => {
   });
 });
 
+test("form metadata is scrubbed before serializing string values", () => {
+  const synthetic = 'example-"private"\nmetadata';
+  const report: FormsReport = { forms: [], standalone: [field({ label: synthetic })] };
+  expect(JSON.parse(formatFormsReport(report, text => text.replaceAll(synthetic, "***"))).standalone[0].label).toBe("***");
+});
+
+test("form projection omits select values, submit values and private URL components", async () => {
+  const control = (tagName: string, type: string, value: string) => ({
+    tagName, value, closest: () => null, getAttribute: (name: string) => name === "type" ? type : null,
+  });
+  const select = { ...control("SELECT", "", "synthetic-id"), options: [
+    { value: "synthetic-id", label: "Display label", selected: true },
+    { value: "synthetic-implicit", label: "synthetic-implicit", selected: false },
+  ] };
+  const form = {
+    elements: [select, control("INPUT", "submit", "synthetic-submit")],
+    hasAttribute: (name: string) => name === "action",
+    action: "https://fixture.invalid/submit?field=synthetic-parameter",
+    getAttribute: () => null,
+  };
+  const document = { forms: [form], querySelectorAll: () => [] };
+  const page = { evaluate: (fn: Function) => runInNewContext(`(${fn})()`, { document, window: {}, URL }) };
+  const read = new Function("return (" + buildFormsCode() + ")")();
+  const output = await read(page);
+  expect(output).not.toContain("synthetic-");
+  const report = JSON.parse(output).forms[0];
+  expect(report.action).toBe("https://fixture.invalid");
+  expect(report.fields[0].valueLength).toBe(select.value.length);
+  expect(report.fields[0].options).toEqual([
+    { index: 0, label: "Display label", selected: true },
+    { index: 1, label: null, selected: false },
+  ]);
+});
+
+test("forms returns the matched report without shipping the raw accessibility snapshot", async () => {
+  const read = new Function("return (" + buildFormsCode() + ")")();
+  const page = {
+    ariaSnapshot: async () => '- textbox "Field" [ref=e2]: synthetic-contents',
+    evaluate: async () => ({ forms: [], standalone: [field({ role: "textbox", accessibleName: "Field" })] }),
+  };
+  const output = await read(page);
+  expect(JSON.parse(output).standalone[0].ref).toBe("e2");
+  expect(output).not.toContain("synthetic-contents");
+});
+
+test("a trial transition cannot interleave with another command in its session", () => {
+  const activity = new TrialActivity();
+  const first = activity.enter("one", false)!;
+  const second = activity.enter("one", false)!;
+  expect(activity.enter("one", true)).toBeUndefined();
+  first();
+  expect(activity.enter("one", true)).toBeUndefined();
+  second();
+  const transition = activity.enter("one", true)!;
+  expect(activity.enter("one", false)).toBeUndefined();
+  activity.enter("other", true)!();
+  transition();
+  activity.enter("one", false)!();
+});
+
 describe("extractRunResult", () => {
   test("unwraps the daemon's JSON envelope and a stringified result", () => {
     const inner = JSON.stringify({ forms: [], standalone: [] });
@@ -155,7 +216,7 @@ describe("trialDecision", () => {
   test("click/dblclick ask for a probe of the target", () => {
     expect(trialDecision(true, ["click", "e5"])).toEqual({ kind: "probe", target: "e5" });
     expect(trialDecision(true, ["dblclick", "#go"])).toEqual({ kind: "probe", target: "#go" });
-    expect(trialDecision(true, ["click"]).kind).toBe("allow"); // no target to inspect
+    expect(trialDecision(true, ["click"]).kind).toBe("refuse"); // no target to inspect
   });
   test("fill and navigation are allowed (the point of a trial)", () => {
     expect(trialDecision(true, ["fill", "#email", "a@b.com"]).kind).toBe("allow");
@@ -199,6 +260,14 @@ describe("trial submit-blocker code", () => {
     expect(code).toContain('addEventListener("submit"');
     expect(code).toContain("requestSubmit");
     expect(code).toContain("preventDefault");
+  });
+  test("arming requires acknowledgement from every current frame", async () => {
+    const install = new Function("return (" + buildTrialBlockerInstallCode() + ")")();
+    const page = (...answers: boolean[]) => ({ frames: () => answers.map(value => ({ evaluate: async () => value })) });
+    expect(await install(page(true, true))).toBe(true);
+    expect(await install(page(true, false))).toBe(false);
+    expect(await install(page())).toBe(false);
+    await expect(install({ frames: () => [{ evaluate: async () => { throw new Error("detached"); } }] })).rejects.toThrow("detached");
   });
   test("uninstall code is valid JS and flips the guard flag off on every frame", () => {
     const code = buildTrialBlockerUninstallCode();

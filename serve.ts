@@ -30,7 +30,7 @@ import {
 } from "./rechrome.ts";
 import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
-import { parseFormsWire, formsOnSession, parseTrialWire, applyTrialCommand, trialDecision, probeSubmitControl, installTrialBlocker, uninstallTrialBlocker, TRIAL_ACTION_COMMANDS } from "./forms.ts";
+import { parseFormsWire, formsOnSession, formatFormsReport, TrialActivity, parseTrialWire, applyTrialCommand, trialDecision, probeSubmitControl, installTrialBlocker, uninstallTrialBlocker, TRIAL_ACTION_COMMANDS } from "./forms.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -121,6 +121,7 @@ const audioHandler = createAudioHandler();
 // Namespaced sessions with the per-session "trial" submit guard on (rech trial on). In-memory: an
 // --isolate session dies with the daemon, so the guard that outlives it buys nothing. See forms.ts.
 const trialSessions = new Set<string>();
+const trialActivity = new TrialActivity();
 
 /** Rename a finished recording to its final name and hand it to the client like a download. */
 function deliverRecording(entry: RecordingEntry, s: RecordingSummary, filename: string | undefined): { stdout: string; files: string[] } {
@@ -914,6 +915,7 @@ export async function serve() {
       const denied = authCheck(req, key);
       if (denied) return denied;
       markActivity(); // a real command: this serve is not idle
+      let leaveTrialActivity: (() => void) | undefined;
       let runDone = () => {};
       const running = new Promise<void>((r) => { runDone = r; });
       runsInFlight.set(running, undefined); // dir not known yet: holds every text download
@@ -1014,6 +1016,8 @@ export async function serve() {
         return true;
       });
       const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
+      leaveTrialActivity = trialActivity.enter(namespacedSession, filteredArgs[0] === "trial" || trialSessions.has(namespacedSession));
+      if (!leaveTrialActivity) return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: session busy; retry after the current command finishes\n", files: [] });
       // Track --isolate sessions so the idle-TTL reaper can close them later.
       const nowMs = Date.now();
       sessionOwners.set(namespacedSession, { owner, label: cred ? `${cred.share.label}/${(cred as any).device?.name ?? ""}` : clientName, profile: scopedProfile ?? (body as any)?.identity?.profile, name: clientSession || "default", lastUsed: nowMs });
@@ -1044,9 +1048,13 @@ export async function serve() {
       if (filteredArgs[0] === "trial") {
         try {
           const { action } = parseTrialWire(filteredArgs);
+          const socket = { socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir };
+          if (action === "on") {
+            trialSessions.add(namespacedSession); // off can clean up a partially installed blocker
+            await installTrialBlocker(socket);
+          }
+          if (action === "off" && trialSessions.has(namespacedSession)) await uninstallTrialBlocker(socket);
           const { message } = applyTrialCommand(trialSessions, namespacedSession, action);
-          // Disarm the in-page submit-blocker so form submission works again without a reload.
-          if (action === "off") await uninstallTrialBlocker({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir });
           log(`exit: 0 | ${message.split("\n")[0]} (session=${namespacedSession})`);
           return Response.json({ status: 0, stdout: message + "\n", stderr: "", files: [] });
         } catch (error) {
@@ -1071,11 +1079,14 @@ export async function serve() {
               log(`exit: 1 | trial guard refused ${filteredArgs[0]} ${decision.target} (submit control, session=${namespacedSession})`);
               return Response.json({ status: 1, stdout: "", stderr: `[rech] ${reason}\n`, files: [] });
             }
-          } catch { /* can't resolve the target: let the click itself report the failure */ }
+          } catch { return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: could not verify the click target\n", files: [] }); }
         }
         // Arm the in-page submit-blocker before any action that could trigger a submit (directly or
         // via a page handler), so JS form.submit()/requestSubmit() and native submits are blocked too.
-        if (TRIAL_ACTION_COMMANDS.has(filteredArgs[0])) await installTrialBlocker({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir });
+        if (TRIAL_ACTION_COMMANDS.has(filteredArgs[0])) {
+          try { await installTrialBlocker({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
+          catch { return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: could not confirm the form guard\n", files: [] }); }
+        }
       }
 
       // forms: read-only JSON of the current page's forms, fields and submit controls. Never types,
@@ -1086,9 +1097,9 @@ export async function serve() {
           const report = await formsOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir });
           const total = report.forms.reduce((n, f) => n + f.fields.length, 0) + report.standalone.length;
           log(`exit: 0 | forms (${report.forms.length} forms, ${total} fields)`);
-          return Response.json({ status: 0, stdout: JSON.stringify(report, null, 2) + "\n", stderr: "", files: [] });
+          return Response.json({ status: 0, stdout: formatFormsReport(report, text => secretMasker.mask(text)) + "\n", stderr: "", files: [] });
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
+          const message = "Could not read the form report";
           log(`exit: 1 | forms: ${message.split("\n")[0]}`);
           return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
         }
@@ -1559,7 +1570,7 @@ export async function serve() {
         // a cross-OS daemon↔client (e.g. Windows daemon serving a Linux container client).
         files: outputFiles.map((p) => (outputPrefix + p).replaceAll("\\", "/")),
       });
-      })(); } finally { runsInFlight.delete(running); runDone(); }
+      })(); } finally { leaveTrialActivity?.(); runsInFlight.delete(running); runDone(); }
   };
 
   // WebRTC: the same handler, reached over an encrypted DataChannel. Each request carries the
