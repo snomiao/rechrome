@@ -302,10 +302,17 @@ export async function openSetupGuide(profileDir: string, setupHtmlPath: string):
     return "guide not found"
   end run`;
   try {
-    const proc = Bun.spawn(["osascript", "-e", script, guideUrl.toString()], { stdout: "pipe", stderr: "ignore" });
-    const output = await new Response(proc.stdout).text();
-    return await proc.exited === 0 && output.trim() === "opened";
-  } catch { return false; }
+    const proc = Bun.spawn(["osascript", "-e", script, guideUrl.toString()], { stdout: "pipe", stderr: "pipe" });
+    const [output, error, code] = await Promise.all([
+      new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+    ]);
+    const opened = code === 0 && output.trim() === "opened";
+    if (!opened) console.error(`[rech] Could not open Chrome Extensions: ${error.trim() || output.trim() || `osascript exited ${code}`}`);
+    return opened;
+  } catch (error) {
+    console.error(`[rech] Could not open Chrome Extensions: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
 }
 
 export function log(msg: string) {
