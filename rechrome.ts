@@ -3875,7 +3875,7 @@ type ConnectedShare = { share?: string; device?: { id: string; name: string; app
 /** The first non-empty, trimmed line of a blob — a share link never contains spaces or newlines, so
  *  this tolerates a trailing newline (echo/pbpaste) or a file that also holds a comment line. */
 export function firstLink(raw: string): string {
-  return raw.split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? "";
+  return raw.split(/\r?\n/).map(s => s.trim()).find(line => line && !line.startsWith("#")) ?? "";
 }
 
 /** Env vars `rech connect` reads the link from, in order, when no argument/--file is given. */

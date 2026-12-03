@@ -236,18 +236,52 @@ test("an unconfigured client is told both ways to connect, without a help dump",
   expect(message.split("\n")).toHaveLength(3);
 });
 
-async function runRech(args: string[], env: Record<string, string | undefined>) {
+async function runRech(args: string[], env: Record<string, string | undefined>, stdin?: string) {
   const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, ...args], {
-    cwd: "/", env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe",
+    cwd: "/", env: { ...process.env, ...env }, stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe",
   });
   const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { code, stdout, stderr };
 }
 
+test("connect routes stdin, file and environment through the CLI", async () => {
+  const requests: string[] = [];
+  const host = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    requests.push(new URL(request.url).pathname);
+    return new Response("fixture", { status: 409 }); // finish at ping, before saving anything
+  } });
+  const home = mkdtempSync(join(tmpdir(), "rech-connect-cli-"));
+  const url = (source: string) => `http://127.0.0.1:${host.port}/${source}/#key=fixture-connect-key`;
+  const env = { HOME: home, RECHROME_URL: "", RECH_CONNECT_URL: url("env") };
+  try {
+    const file = join(home, "link.txt");
+    writeFileSync(file, `# fixture comment\n${url("file")}\n`, { mode: 0o600 });
+    for (const [args, source] of [
+      [["-"], "stdin"], [["--global", "-"], "stdin"], [["-", "--project"], "stdin"],
+      [["--file", file, "--project"], "file"],
+      [["--from-env"], "env"], [[], "env"],
+    ] as [string[], string][]) {
+      const result = await runRech(["connect", ...args], env, url("stdin"));
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("409");
+      expect(requests.splice(0)).toEqual([`/${source}/ping`]);
+    }
+    const empty = await runRech(["connect", "-"], env, "");
+    expect(empty.code).toBe(1);
+    expect(empty.stderr).toContain("No link on stdin");
+    const conflict = await runRech(["connect", "-", "--file", file], env, url("stdin"));
+    expect(conflict.code).toBe(1);
+    expect(requests).toEqual([]);
+  } finally {
+    host.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("rech --help is generated from the command tree and needs no daemon", async () => {
   const { code, stdout, stderr } = await runRech(["--help"], { RECHROME_URL: "http://unused-key-0123456789@127.0.0.1:1" });
   expect(code).toBe(0);
-  for (const text of ["rech setup", "rech status", "rech share [profiles..]", "rech connect <url>", "rech listener", "Browser commands", "rech pw <args>", "RECHROME_URL"])
+  for (const text of ["rech setup", "rech status", "rech share [profiles..]", "rech connect [url]", "rech listener", "Browser commands", "rech pw <args>", "RECHROME_URL"])
     expect(stdout).toContain(text);
   expect(stderr).not.toContain("connecting to");
 });
@@ -313,16 +347,18 @@ test("-h shows a command's help, and a parse error shows it too, above the error
   const env = { RECHROME_URL: "http://unused-key-0123456789@127.0.0.1:1" };
   const help = await runRech(["connect", "-h"], env);
   expect(help.code).toBe(0);
-  expect(help.stdout).toContain("rech connect <url>");
+  expect(help.stdout).toContain("rech connect [url]");
   expect(help.stdout).toContain("rech share");
   expect(help.stdout).toContain("rech1_");
-  const missing = await runRech(["connect"], env);
+  const missing = await runRech(["connect"], { RECHROME_URL: "", RECH_CONNECT_URL: "", HOME: "/nonexistent-home" });
   expect(missing.code).toBe(1);
-  expect(missing.stderr).toContain("rech connect <url>");
-  expect(missing.stderr.indexOf("rech connect <url>")).toBeLessThan(missing.stderr.lastIndexOf("rech:"));
+  expect(missing.stderr).toContain("Which link?");
+  expect(missing.stderr).toContain("rech connect --file");
+  expect(missing.stderr).toContain("rech connect -");
   const nested = await runRech(["listener", "allow", "share"], env);
   expect(nested.code).toBe(1);
   expect(nested.stderr).toContain("rech listener allow <name> <profiles..>");
+  expect(nested.stderr.indexOf("rech listener allow")).toBeLessThan(nested.stderr.lastIndexOf("rech:"));
 });
 
 const L = (name: string, profiles: string[] | "*", publicUrl?: string) =>
