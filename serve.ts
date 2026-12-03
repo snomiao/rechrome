@@ -30,7 +30,7 @@ import {
 } from "./rechrome.ts";
 import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
-import { parseFormsWire, formsOnSession, formatFormsReport, TrialActivity, parseTrialWire, applyTrialCommand, trialDecision, probeSubmitControl, installTrialBlocker, uninstallTrialBlocker, TRIAL_ACTION_COMMANDS } from "./forms.ts";
+import { parseFormsWire, formsOnSession, formatFormsReport, TrialActivity, parseTrialWire, applyTrialCommand, restoreTrial, trialDecision, probeSubmitControl, installTrialBlocker, uninstallTrialBlocker, TRIAL_ACTION_COMMANDS, NAVIGATION_COMMANDS, enableOffline, disableOffline, offlineContextAllowed, type TrialState } from "./forms.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -120,7 +120,7 @@ const recordings = new Map<string, RecordingEntry>();
 const audioHandler = createAudioHandler();
 // Namespaced sessions with the per-session "trial" submit guard on (rech trial on). In-memory: an
 // --isolate session dies with the daemon, so the guard that outlives it buys nothing. See forms.ts.
-const trialSessions = new Set<string>();
+const trialSessions = new Map<string, TrialState>();
 const trialActivity = new TrialActivity();
 
 /** Rename a finished recording to its final name and hand it to the client like a download. */
@@ -1045,16 +1045,30 @@ export async function serve() {
       log(`run: rech ${filteredArgs.join(" ")} (session=${namespacedSession})`);
 
       // trial: toggle the per-session submit guard (in-memory, keyed by the namespaced session).
+      // `on --offline` first holds the page offline and CONFIRMS it before marking the session on.
       if (filteredArgs[0] === "trial") {
         try {
-          const { action } = parseTrialWire(filteredArgs);
-          const socket = { socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir };
-          if (action === "on") {
-            trialSessions.add(namespacedSession); // off can clean up a partially installed blocker
-            await installTrialBlocker(socket);
+          const sockOpts = { socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir };
+          const { action, offline } = parseTrialWire(filteredArgs);
+          const previous = trialSessions.get(namespacedSession);
+          if (action === "on" && !offline && previous?.offline) throw new Error("trial: turn the offline trial off before switching modes");
+          if (action === "on" && offline && !offlineContextAllowed(profileEnv)) {
+            log(`exit: 1 | trial --offline refused: not a dedicated context (session=${namespacedSession})`);
+            return Response.json({ status: 1, stdout: "", stderr: `[rech] trial --offline requires a server-registered managed profile on a scoped listener.\n`, files: [] });
           }
-          if (action === "off" && trialSessions.has(namespacedSession)) await uninstallTrialBlocker(socket);
-          const { message } = applyTrialCommand(trialSessions, namespacedSession, action);
+          if (action === "on" && offline) {
+            const result = await enableOffline(sockOpts).catch(() => "unconfirmed");
+            if (result === "refused") throw new Error("trial: the current page does not have exclusive use of the context");
+            // Record ownership before any further await, so off can clean up a partial setup.
+            trialSessions.set(namespacedSession, { offline: true, pending: true });
+            if (result !== "confirmed") throw new Error("trial: network isolation unconfirmed; run trial off to clean up before retrying");
+          }
+          if (action === "on") {
+            if (!offline) trialSessions.set(namespacedSession, { offline: false });
+            await installTrialBlocker(sockOpts);
+          }
+          if (action === "off") await restoreTrial(previous, () => uninstallTrialBlocker(sockOpts), () => disableOffline(sockOpts));
+          const { message } = applyTrialCommand(trialSessions, namespacedSession, action, offline);
           log(`exit: 0 | ${message.split("\n")[0]} (session=${namespacedSession})`);
           return Response.json({ status: 0, stdout: message + "\n", stderr: "", files: [] });
         } catch (error) {
@@ -1063,29 +1077,39 @@ export async function serve() {
         }
       }
 
-      // The trial guard refuses the actions that can submit a form while this session has it on.
-      // Arg-visible refusals are immediate; click/dblclick need the target inspected in the browser.
-      if (trialSessions.has(namespacedSession)) {
-        const decision = trialDecision(true, filteredArgs);
-        if (decision.kind === "refuse") {
-          log(`exit: 1 | trial guard refused ${filteredArgs[0]} (session=${namespacedSession})`);
-          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${decision.reason}\n`, files: [] });
-        }
-        if (decision.kind === "probe") {
-          try {
-            const { submits } = await probeSubmitControl({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, decision.target);
-            if (submits) {
-              const reason = `trial mode is on: refusing ${filteredArgs[0]} on ${decision.target} — it is a submit control and would submit the form. Turn the guard off to allow it: rech trial off`;
-              log(`exit: 1 | trial guard refused ${filteredArgs[0]} ${decision.target} (submit control, session=${namespacedSession})`);
-              return Response.json({ status: 1, stdout: "", stderr: `[rech] ${reason}\n`, files: [] });
-            }
-          } catch { return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: could not verify the click target\n", files: [] }); }
-        }
-        // Arm the in-page submit-blocker before any action that could trigger a submit (directly or
-        // via a page handler), so JS form.submit()/requestSubmit() and native submits are blocked too.
-        if (TRIAL_ACTION_COMMANDS.has(filteredArgs[0])) {
-          try { await installTrialBlocker({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
-          catch { return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: could not confirm the form guard\n", files: [] }); }
+      // The trial guard, while this session has it on. Two modes:
+      //   offline  — refuse navigation and require a failing current-page fetch probe before input.
+      //              Exclusive context ownership and browser-wide egress containment remain unverified.
+      //   default  — form-submit guard: refuse the CLI actions that submit, arm the in-page blocker.
+      const trialState = trialSessions.get(namespacedSession);
+      if (trialState) {
+        const sockOpts = { socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir };
+        const refuse = (reason: string) => { log(`exit: 1 | trial refused ${filteredArgs[0]} (session=${namespacedSession})`); return Response.json({ status: 1, stdout: "", stderr: `[rech] ${reason}\n`, files: [] }); };
+        if (trialState.pending) return refuse("offline setup was not confirmed; run trial off before continuing");
+        if (trialState.offline) {
+          if (NAVIGATION_COMMANDS.has(filteredArgs[0])) return refuse(`trial network isolation is on: refusing ${filteredArgs[0]} — navigation is blocked while isolated. Turn it off to navigate: rech trial off`);
+          if (TRIAL_ACTION_COMMANDS.has(filteredArgs[0])) {
+            // Re-confirm isolation holds before allowing input; refuse the input if it cannot.
+            const confirmation = await enableOffline(sockOpts).catch(() => "unconfirmed");
+            if (confirmation !== "confirmed") return refuse(`trial network isolation not confirmed: refusing ${filteredArgs[0]} until the page is held offline. Re-run rech trial on --offline on the loaded page.`);
+            try { await installTrialBlocker(sockOpts); }
+            catch { return refuse("trial: could not confirm the form guard"); }
+          }
+        } else {
+          const decision = trialDecision(true, filteredArgs);
+          if (decision.kind === "refuse") return refuse(decision.reason);
+          if (decision.kind === "probe") {
+            try {
+              const { submits } = await probeSubmitControl(sockOpts, decision.target);
+              if (submits) return refuse(`trial mode is on: refusing ${filteredArgs[0]} on ${decision.target} — it is a submit control and would submit the form. Turn the guard off to allow it: rech trial off`);
+            } catch { return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: could not verify the click target\n", files: [] }); }
+          }
+          // Arm the in-page submit-blocker before any action that could trigger a submit (directly or
+          // via a page handler), so JS form.submit()/requestSubmit() and native submits are blocked too.
+          if (TRIAL_ACTION_COMMANDS.has(filteredArgs[0])) {
+            try { await installTrialBlocker(sockOpts); }
+            catch { return refuse("trial: could not confirm the form guard"); }
+          }
         }
       }
 
