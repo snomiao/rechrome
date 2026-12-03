@@ -30,6 +30,7 @@ import {
 } from "./rechrome.ts";
 import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
+import { parseFormsWire, formsOnSession, formatFormsReport, TrialActivity, parseTrialWire, applyTrialCommand, trialDecision, probeSubmitControl, installTrialBlocker, uninstallTrialBlocker, TRIAL_ACTION_COMMANDS } from "./forms.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -117,6 +118,10 @@ export const RUN_IDLE_SECONDS = 70 + RECORD_MAX_SECONDS + 20;
 type RecordingEntry = { rec: Recording; dir: string; outputPrefix: string; listener: string; keep: boolean; done?: RecordingSummary; expire?: ReturnType<typeof setTimeout> };
 const recordings = new Map<string, RecordingEntry>();
 const audioHandler = createAudioHandler();
+// Namespaced sessions with the per-session "trial" submit guard on (rech trial on). In-memory: an
+// --isolate session dies with the daemon, so the guard that outlives it buys nothing. See forms.ts.
+const trialSessions = new Set<string>();
+const trialActivity = new TrialActivity();
 
 /** Rename a finished recording to its final name and hand it to the client like a download. */
 function deliverRecording(entry: RecordingEntry, s: RecordingSummary, filename: string | undefined): { stdout: string; files: string[] } {
@@ -910,6 +915,7 @@ export async function serve() {
       const denied = authCheck(req, key);
       if (denied) return denied;
       markActivity(); // a real command: this serve is not idle
+      let leaveTrialActivity: (() => void) | undefined;
       let runDone = () => {};
       const running = new Promise<void>((r) => { runDone = r; });
       runsInFlight.set(running, undefined); // dir not known yet: holds every text download
@@ -1010,6 +1016,8 @@ export async function serve() {
         return true;
       });
       const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
+      leaveTrialActivity = trialActivity.enter(namespacedSession, filteredArgs[0] === "trial" || trialSessions.has(namespacedSession));
+      if (!leaveTrialActivity) return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: session busy; retry after the current command finishes\n", files: [] });
       // Track --isolate sessions so the idle-TTL reaper can close them later.
       const nowMs = Date.now();
       sessionOwners.set(namespacedSession, { owner, label: cred ? `${cred.share.label}/${(cred as any).device?.name ?? ""}` : clientName, profile: scopedProfile ?? (body as any)?.identity?.profile, name: clientSession || "default", lastUsed: nowMs });
@@ -1035,6 +1043,67 @@ export async function serve() {
         return Response.json(reply);
       }
       log(`run: rech ${filteredArgs.join(" ")} (session=${namespacedSession})`);
+
+      // trial: toggle the per-session submit guard (in-memory, keyed by the namespaced session).
+      if (filteredArgs[0] === "trial") {
+        try {
+          const { action } = parseTrialWire(filteredArgs);
+          const socket = { socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir };
+          if (action === "on") {
+            trialSessions.add(namespacedSession); // off can clean up a partially installed blocker
+            await installTrialBlocker(socket);
+          }
+          if (action === "off" && trialSessions.has(namespacedSession)) await uninstallTrialBlocker(socket);
+          const { message } = applyTrialCommand(trialSessions, namespacedSession, action);
+          log(`exit: 0 | ${message.split("\n")[0]} (session=${namespacedSession})`);
+          return Response.json({ status: 0, stdout: message + "\n", stderr: "", files: [] });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+        }
+      }
+
+      // The trial guard refuses the actions that can submit a form while this session has it on.
+      // Arg-visible refusals are immediate; click/dblclick need the target inspected in the browser.
+      if (trialSessions.has(namespacedSession)) {
+        const decision = trialDecision(true, filteredArgs);
+        if (decision.kind === "refuse") {
+          log(`exit: 1 | trial guard refused ${filteredArgs[0]} (session=${namespacedSession})`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${decision.reason}\n`, files: [] });
+        }
+        if (decision.kind === "probe") {
+          try {
+            const { submits } = await probeSubmitControl({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, decision.target);
+            if (submits) {
+              const reason = `trial mode is on: refusing ${filteredArgs[0]} on ${decision.target} — it is a submit control and would submit the form. Turn the guard off to allow it: rech trial off`;
+              log(`exit: 1 | trial guard refused ${filteredArgs[0]} ${decision.target} (submit control, session=${namespacedSession})`);
+              return Response.json({ status: 1, stdout: "", stderr: `[rech] ${reason}\n`, files: [] });
+            }
+          } catch { return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: could not verify the click target\n", files: [] }); }
+        }
+        // Arm the in-page submit-blocker before any action that could trigger a submit (directly or
+        // via a page handler), so JS form.submit()/requestSubmit() and native submits are blocked too.
+        if (TRIAL_ACTION_COMMANDS.has(filteredArgs[0])) {
+          try { await installTrialBlocker({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
+          catch { return Response.json({ status: 1, stdout: "", stderr: "[rech] trial: could not confirm the form guard\n", files: [] }); }
+        }
+      }
+
+      // forms: read-only JSON of the current page's forms, fields and submit controls. Never types,
+      // clicks, navigates or submits, and never returns field values (only their length). See forms.ts.
+      if (filteredArgs[0] === "forms") {
+        try {
+          parseFormsWire(filteredArgs);
+          const report = await formsOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir });
+          const total = report.forms.reduce((n, f) => n + f.fields.length, 0) + report.standalone.length;
+          log(`exit: 0 | forms (${report.forms.length} forms, ${total} fields)`);
+          return Response.json({ status: 0, stdout: formatFormsReport(report, text => secretMasker.mask(text)) + "\n", stderr: "", files: [] });
+        } catch (error) {
+          const message = "Could not read the form report";
+          log(`exit: 1 | forms: ${message.split("\n")[0]}`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+        }
+      }
 
       // fill-secret: the value arrives in body.secret, never in args; it is handed to the live
       // session over its socket (no child argv) and never logged. See fill-secret.ts.
@@ -1501,7 +1570,7 @@ export async function serve() {
         // a cross-OS daemon↔client (e.g. Windows daemon serving a Linux container client).
         files: outputFiles.map((p) => (outputPrefix + p).replaceAll("\\", "/")),
       });
-      })(); } finally { runsInFlight.delete(running); runDone(); }
+      })(); } finally { leaveTrialActivity?.(); runsInFlight.delete(running); runDone(); }
   };
 
   // WebRTC: the same handler, reached over an encrypted DataChannel. Each request carries the
