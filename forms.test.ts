@@ -4,6 +4,7 @@ import {
   parseFormsArgs, formatFormsReport, TrialActivity, formsWireArgs, parseFormsWire, parseAriaRefs, attachAriaRefs, buildFormsCode, extractRunResult,
   parseTrialArgs, trialWireArgs, parseTrialWire, applyTrialCommand, trialDecision, classifySubmitControl, buildSubmitProbeCode,
   buildTrialBlockerInstallCode, buildTrialBlockerUninstallCode, TRIAL_ACTION_COMMANDS,
+  buildOfflineEnableCode, buildOfflineDisableCode, restoreTrial, NAVIGATION_COMMANDS, offlineContextAllowed,
   type FormField, type FormsReport,
 } from "./forms.ts";
 import { authorizeProfileRequest } from "./listeners.ts";
@@ -167,31 +168,105 @@ describe("extractRunResult", () => {
 
 describe("trial arg/wire parsing", () => {
   test("parseTrialArgs reads the action, defaults to status, rejects junk", () => {
-    expect(parseTrialArgs(["trial", "on"])).toEqual({ action: "on" });
-    expect(parseTrialArgs(["trial", "OFF"])).toEqual({ action: "off" });
-    expect(parseTrialArgs(["trial"])).toEqual({ action: "status" });
+    expect(parseTrialArgs(["trial", "on"])).toEqual({ action: "on", offline: false });
+    expect(parseTrialArgs(["trial", "OFF"])).toEqual({ action: "off", offline: false });
+    expect(parseTrialArgs(["trial"])).toEqual({ action: "status", offline: false });
     expect(() => parseTrialArgs(["trial", "maybe"])).toThrow("unknown action");
     expect(() => parseTrialArgs(["trial", "on", "off"])).toThrow("one of");
-    expect(parseTrialArgs(["trial", "on", "-s=iso_crawl"])).toEqual({ action: "on" }); // --isolate appends a session flag
-    expect(parseTrialArgs(["trial", "-s=iso_crawl"])).toEqual({ action: "status" });
+    expect(parseTrialArgs(["trial", "on", "-s=iso_crawl"])).toEqual({ action: "on", offline: false }); // --isolate appends a session flag
+    expect(parseTrialArgs(["trial", "-s=iso_crawl"])).toEqual({ action: "status", offline: false });
   });
-  test("wire round-trips", () => {
+  test("--offline / --block-network imply `on` and only apply to `on`", () => {
+    expect(parseTrialArgs(["trial", "on", "--offline"])).toEqual({ action: "on", offline: true });
+    expect(parseTrialArgs(["trial", "--block-network"])).toEqual({ action: "on", offline: true });
+    expect(parseTrialArgs(["trial", "on", "--offline", "-s=iso_x"])).toEqual({ action: "on", offline: true });
+    expect(() => parseTrialArgs(["trial", "off", "--offline"])).toThrow("only applies to");
+  });
+  test("wire round-trips, carrying --offline", () => {
     expect(trialWireArgs({ action: "on" })).toEqual(["trial", "on"]);
-    expect(parseTrialWire(["trial", "off"])).toEqual({ action: "off" });
+    expect(trialWireArgs({ action: "on", offline: true })).toEqual(["trial", "on", "--offline"]);
+    expect(parseTrialWire(["trial", "off"])).toEqual({ action: "off", offline: false });
+    expect(parseTrialWire(["trial", "on", "--offline"])).toEqual({ action: "on", offline: true });
     expect(() => parseTrialWire(["trial", "bogus"])).toThrow();
     expect(() => parseTrialWire(["trial"])).toThrow();
+    expect(() => parseTrialWire(["trial", "off", "--offline"])).toThrow();
   });
 });
 
 describe("applyTrialCommand", () => {
-  test("on adds, off removes, status reports", () => {
-    const set = new Set<string>();
-    expect(applyTrialCommand(set, "s1", "on").message).toContain("ON");
-    expect(set.has("s1")).toBe(true);
-    expect(applyTrialCommand(set, "s1", "status").message).toContain("ON");
-    expect(applyTrialCommand(set, "s2", "status").message).toContain("OFF");
-    expect(applyTrialCommand(set, "s1", "off").message).toContain("OFF");
-    expect(set.has("s1")).toBe(false);
+  test("on adds, off removes, status reports; offline flag tracked", () => {
+    const m = new Map<string, { offline: boolean }>();
+    expect(applyTrialCommand(m, "s1", "on").message).toContain("ON");
+    expect(m.get("s1")).toEqual({ offline: false });
+    expect(applyTrialCommand(m, "s1", "status").message).toContain("ON");
+    expect(applyTrialCommand(m, "s2", "status").message).toContain("OFF");
+    const on = applyTrialCommand(m, "s3", "on", true);
+    expect(on.offline).toBe(true);
+    expect(m.get("s3")).toEqual({ offline: true });
+    expect(on.message).toMatch(/network isolation/i);
+    expect(applyTrialCommand(m, "s1", "off").message).toContain("OFF");
+    expect(m.has("s1")).toBe(false);
+  });
+});
+
+describe("trial offline (network isolation) code", () => {
+  test("enable code is valid JS, sets the context offline and confirms with a probe fetch", () => {
+    const code = buildOfflineEnableCode("fixture");
+    expect(() => new Function("return (" + code + ")")).not.toThrow();
+    expect(code).toContain("setOffline(true)");
+    expect(code).toContain('page.route("**/*"');
+    expect(code).toContain("route.abort()");
+    expect(code).toContain("confirmed");
+    expect(code).toContain("fetch(");
+  });
+  test("trial off restores only protections owned by this session and reports cleanup errors", async () => {
+    const calls: string[] = [];
+    const blocker = async () => { calls.push("form"); };
+    const network = async () => { calls.push("network"); };
+    await restoreTrial(undefined, blocker, network);
+    expect(calls).toEqual([]);
+    await restoreTrial({ offline: false }, blocker, network);
+    expect(calls.splice(0)).toEqual(["form"]);
+    await restoreTrial({ offline: true }, blocker, network);
+    expect(calls.splice(0)).toEqual(["form", "network"]);
+    await expect(restoreTrial({ offline: true }, blocker, async () => { throw new Error("offline"); })).rejects.toThrow("offline");
+  });
+  test("disable code is valid JS and restores the network", () => {
+    const code = buildOfflineDisableCode("fixture");
+    expect(() => new Function("return (" + code + ")")).not.toThrow();
+    expect(code).toContain("setOffline(false)");
+  });
+  test("repeat arming preserves unrelated routes, and only the owner can restore the context", async () => {
+    const routes = new Set([() => {}]);
+    const foreign = [...routes][0];
+    const changes: boolean[] = [];
+    const context = { pages: () => [page], setOffline: async (on: boolean) => { changes.push(on); } };
+    const page = {
+      context: () => context, evaluate: async () => true,
+      route: async (_: string, fn: () => void) => { routes.add(fn); },
+      unroute: async (_: string, fn: () => void) => { routes.delete(fn); },
+    };
+    const run = (code: string) => new Function("return (" + code + ")")()(page);
+    await run(buildOfflineEnableCode("first"));
+    await run(buildOfflineEnableCode("first"));
+    expect(routes.size).toBe(2);
+    expect(await run(buildOfflineDisableCode("second"))).toBe(false);
+    expect(changes).not.toContain(false);
+    expect(await run(buildOfflineDisableCode("first"))).toBe(true);
+    expect([...routes]).toEqual([foreign]);
+    expect(changes.at(-1)).toBe(false);
+  });
+  test("navigation commands are the ones refused while isolated", () => {
+    for (const c of ["open", "goto", "reload", "go-back", "go-forward", "tab-new"]) expect(NAVIGATION_COMMANDS.has(c)).toBe(true);
+    for (const c of ["fill", "select", "type", "click", "forms", "trial"]) expect(NAVIGATION_COMMANDS.has(c)).toBe(false);
+  });
+  test("offline arms only in a managed/dedicated browser (loadExtension set), never the shared real Chrome", () => {
+    // managed/provisioned profile: daemon launches its own Chromium with --load-extension
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_LOAD_EXTENSION: "/home/u/.rechrome/extension", PLAYWRIGHT_MCP_USER_DATA_DIR: "/home/u/.rechrome/profiles/crawl" })).toBe(true);
+    // real Chrome via extension: user-data-dir IS set (real Chrome dir) but no loadExtension → refuse
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_USER_DATA_DIR: "/Users/x/Library/Application Support/Google/Chrome", PLAYWRIGHT_MCP_EXTENSION_TOKEN: "t", PLAYWRIGHT_MCP_EXTENSION_ID: "i" })).toBe(false);
+    expect(offlineContextAllowed({})).toBe(false);
+    expect(offlineContextAllowed({ PLAYWRIGHT_MCP_LOAD_EXTENSION: "   " })).toBe(false);
   });
 });
 
