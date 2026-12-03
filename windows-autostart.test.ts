@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isPm2Resurrect, isServeCommandLine, legacyPm2LogonCommand, pm2LogonCommand, pm2LogonLauncher, pm2LogonScript, pm2WindowsAutostart, setupBridgeCanRetry } from "./rechrome.ts";
+import { isPm2Resurrect, legacyPm2LogonCommand, pm2LogonCommand, pm2LogonLauncher, pm2LogonScript, pm2WindowsAutostart, setupBridgeCanRetry } from "./rechrome.ts";
 
 const bin = String.raw`C:\Program Files\pm2\pm2.cmd`;
 test("matches equivalent direct commands, not substrings or other installations", () => {
@@ -32,15 +32,7 @@ test("logon starts pm2 through wscript, and a legacy console entry is upgraded i
   expect(writes).toEqual(["RechromePm2"]); // same value name: replaced, not duplicated
   expect(value).toBe(pm2LogonCommand());
 });
-test("serve process matching: this install's serve only", () => {
-  const script = "C:\\Users\\me\\ws\\rechrome\\rechrome.ts";
-  expect(isServeCommandLine('"C:\\Users\\me\\.bun\\bin\\bun.exe" C:\\Users\\me\\ws\\rechrome\\rechrome.ts serve', script)).toBe(true);
-  expect(isServeCommandLine('"C:\\bun.exe" "C:/Users/me/ws/rechrome/rechrome.ts" serve ', script)).toBe(true);
-  expect(isServeCommandLine("bun C:\\Users\\me\\ws\\rechrome\\rechrome.ts status", script)).toBe(false);
-  expect(isServeCommandLine("bun C:\\Users\\me\\ws\\rechrome\\rechrome.ts serve --x", script)).toBe(false);
-  expect(isServeCommandLine("bun C:\\other\\rechrome.ts serve", script)).toBe(false);
-  expect(isServeCommandLine("bun C:\\Users\\me\\ws\\rechrome\\rechrome.tsx serve", script)).toBe(false);
-});
+
 test("installs once, verifies and reuses existing wiring", () => {
   let command = "";
   let writes = 0;

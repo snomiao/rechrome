@@ -21,7 +21,7 @@ import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
 import { isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, windowsInteractiveTaskName, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
-import { hiddenLaunchVbs, windowsTrayLauncherVbs, windowsTrayScript, wscriptCommand } from "./windows-tray.ts";
+import { hiddenLaunchVbs, windowsTrayLauncherVbs, windowsTrayScript, windowsTaskControlScript, wscriptCommand } from "./windows-tray.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
@@ -3249,25 +3249,6 @@ function windowsInteractiveTask(userSid?: string): string | undefined {
   return schtasks(["/Query", "/TN", name]) === 0 ? name : undefined;
 }
 
-/** Live `rech serve` processes started from this install (not clients, not other checkouts). */
-function windowsServePids(): number[] {
-  const script = `Get-CimInstance Win32_Process -Filter "Name='bun.exe'" | ForEach-Object { "$($_.ProcessId)\`t$($_.CommandLine)" }`;
-  try {
-    const out = Bun.spawnSync([system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script], { stdout: "pipe", stderr: "ignore", windowsHide: true, timeout: 20000 }).stdout?.toString() ?? "";
-    return out.split(/\r?\n/).flatMap(line => {
-      const [pid, command = ""] = line.split("\t");
-      return Number(pid) !== process.pid && isServeCommandLine(command, import.meta.filename) ? [Number(pid)] : [];
-    });
-  } catch { return []; }
-}
-
-/** Whether a Windows command line runs `<script> serve` (quoted or not, either slash style). */
-export function isServeCommandLine(command: string, script: string): boolean {
-  const norm = (s: string) => s.replaceAll('"', "").replaceAll("/", "\\").toLowerCase().trim();
-  const escaped = norm(script).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|\\s)${escaped}\\s+serve$`).test(norm(command));
-}
-
 // `rech daemon restart|stop` (the tray's Restart/Quit): control serve through whatever runs it —
 // the process manager when it registers `rechrome`, else the Windows interactive logon task.
 async function daemonCommand(action: "restart" | "stop"): Promise<void> {
@@ -3280,10 +3261,15 @@ async function daemonCommand(action: "restart" | "stop"): Promise<void> {
   }
   const task = windowsInteractiveTask();
   if (!task) throw new Error(`No ${PM_PROCESS_NAME} daemon registration found (process manager or Windows logon task); run \`rech setup\`.`);
-  // Ending the task terminates only its launcher; the serve it started survives as an orphan.
-  schtasks(["/End", "/TN", task]);
-  for (const pid of windowsServePids()) { try { process.kill(pid); } catch { /* already gone */ } }
-  if (action === "restart" && schtasks(["/Run", "/TN", task]) !== 0) throw new Error(`Cannot start the scheduled task ${task}.`);
+  const command = windowsTaskControlScript({
+    task, action, home: HOME, bun: process.execPath, script: import.meta.filename,
+    systemRoot: process.env.SystemRoot || "C:\\Windows",
+  });
+  const result = Bun.spawnSync([system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-NonInteractive",
+    "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")], {
+    stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 30000,
+  });
+  if (result.exitCode !== 0 || result.signalCode) throw new Error(`Could not ${action} ${task}. ${result.stdout.toString().trim() || "Task control failed."}`);
   console.log(`${action === "restart" ? "Restarted" : "Stopped"} ${PM_PROCESS_NAME} (${task}).`);
 }
 

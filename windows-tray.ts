@@ -72,6 +72,7 @@ function Invoke-Rech([string[]]$rechArgs, [bool]$capture) {
   $p=[System.Diagnostics.Process]::Start($psi)
   if (-not $capture) { return $p }
   $err=$p.StandardError.ReadToEndAsync(); $out=$p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+  if ($p.ExitCode -ne 0) { throw ("rech command failed (" + $p.ExitCode + "): " + $err.Result.Trim()) }
   (($out + $err.Result) -replace '\\x1b\\[[0-9;]*m', '').Trim()
 }
 function New-StateIcon([System.Drawing.Color]$color) {
@@ -103,17 +104,20 @@ function Update-State {
   if (Test-Serve) { $notify.Icon=$iconUp; $notify.Text=${psLiteral(TRAY_TOOLTIP_RUNNING)} }
   else { $notify.Icon=$iconDown; $notify.Text=${psLiteral(TRAY_TOOLTIP_DOWN)} }
 }
-$showStatus={ [void][System.Windows.Forms.MessageBox]::Show((Invoke-Rech @('status') $true), 'rechrome serve') }
+$showStatus={ try { [void][System.Windows.Forms.MessageBox]::Show((Invoke-Rech @('status') $true), 'rechrome serve') } catch { [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'rechrome serve') } }
 $status.add_Click($showStatus)
 $notify.add_DoubleClick($showStatus)
 $restart.add_Click({
-  [void](Invoke-Rech @('daemon', 'restart') $false)
-  $notify.ShowBalloonTip(3000, 'rechrome', 'Restarting rechrome serve...', [System.Windows.Forms.ToolTipIcon]::Info)
+  try {
+    [void](Invoke-Rech @('daemon', 'restart') $true)
+    $notify.ShowBalloonTip(3000, 'rechrome', 'Restart command completed.', [System.Windows.Forms.ToolTipIcon]::Info)
+  } catch { [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'rechrome serve') }
 })
 $quit.add_Click({
-  $p=Invoke-Rech @('daemon', 'stop') $false
-  [void]$p.WaitForExit(60000)
-  [System.Windows.Forms.Application]::Exit()
+  try {
+    [void](Invoke-Rech @('daemon', 'stop') $true)
+    [System.Windows.Forms.Application]::Exit()
+  } catch { [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'rechrome serve') }
 })
 # Windows 11 puts a new icon in the hidden overflow. Show it on the taskbar once, unless the
 # user already chose (IsPromoted 0 = hidden by the user): the icon exists to be seen.
@@ -165,4 +169,59 @@ export function shouldStartWindowsTray(opts: {
   if (opts.platform !== "win32" || !opts.managed || opts.env.RECH_TRAY === "0") return false;
   const s = opts.session;
   return !!s && s.sessionId !== 0 && s.desktopSessionIds.includes(s.sessionId);
+}
+
+/** Control only the live action of the selected scheduled task. Unsupported launcher layouts
+ * are refused before either process is stopped. The launcher waits for its single serve child. */
+export function windowsTaskControlScript(opts: {
+  task: string; action: "stop" | "restart"; home: string; bun: string; script: string; systemRoot: string;
+}): string {
+  const launcher = wscriptCommand(opts.systemRoot, opts.home + "\\.rechrome\\serve-interactive.vbs");
+  const expectedChild = [opts.bun, opts.script, "serve"].map(windowsArg).join(" ");
+  return `$ErrorActionPreference='Stop'
+try {
+  $service = New-Object -ComObject Schedule.Service
+  $service.Connect()
+  $task = $service.GetFolder('\\').GetTask(${psLiteral(opts.task)})
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $session = (Get-Process -Id $PID).SessionId
+  $actions = $task.Definition.Actions
+  if ($task.Definition.Principal.UserId -ne $sid -or $actions.Count -ne 1) { throw 'Unexpected task principal or actions.' }
+  $action = $actions.Item(1)
+  if ($action.Path -ne ${psLiteral(launcher.exe)} -or $action.Arguments -ne ${psLiteral(launcher.args)} -or $action.WorkingDirectory -ne ${psLiteral(opts.home)}) { throw 'Unexpected task launcher.' }
+  $instances = $task.GetInstances(0)
+  if ($instances.Count -ne 1) { throw 'Expected exactly one running task instance.' }
+  $instance = $instances.Item(1)
+  $engineId = [int]$instance.EnginePID
+  $launcher = Get-Process -Id $engineId
+  [void]$launcher.Handle
+  $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$engineId"
+  function Test-Owner($process) {
+    $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid
+    return ($owner.ReturnValue -eq 0 -and $owner.Sid -eq $sid -and $process.SessionId -eq $session)
+  }
+  $parentCommands = @(($action.Path + ' ' + $action.Arguments), ('"' + $action.Path + '" ' + $action.Arguments))
+  if ($parent.CommandLine -notin $parentCommands -or $parent.ExecutablePath -ne $action.Path -or !(Test-Owner $parent) -or $launcher.HasExited) { throw 'Cannot verify the task launcher in this desktop session.' }
+  $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$engineId" | Where-Object {
+    $_.ExecutablePath -eq ${psLiteral(opts.bun)} -and $_.CommandLine -eq ${psLiteral(expectedChild)} -and (Test-Owner $_)
+  })
+  if ($children.Count -ne 1) { throw 'Cannot identify a unique serve child of this task.' }
+  $child = Get-Process -Id $children[0].ProcessId
+  [void]$child.Handle
+  $current = Get-CimInstance Win32_Process -Filter "ProcessId=$($child.Id)"
+  $live = $task.GetInstances(0)
+  if ($live.Count -ne 1 -or $live.Item(1).InstanceGuid -ne $instance.InstanceGuid -or
+      $live.Item(1).EnginePID -ne $engineId -or $launcher.HasExited -or $child.HasExited -or
+      $current.ParentProcessId -ne $engineId -or $current.CreationDate -ne $children[0].CreationDate -or
+      $child.StartTime -lt $launcher.StartTime -or $current.CommandLine -ne ${psLiteral(expectedChild)} -or
+      $current.ExecutablePath -ne ${psLiteral(opts.bun)} -or !(Test-Owner $current)) { throw 'The task or child changed. Retry after checking its status.' }
+  $instance.Stop()
+  if (!$launcher.WaitForExit(5000)) { throw 'The launcher did not stop.' }
+  if (!$child.HasExited) { $child.Kill() }
+  if (!$child.WaitForExit(5000)) { throw 'The serve child did not stop.' }
+  ${opts.action === "restart" ? `$deadline = [DateTime]::UtcNow.AddSeconds(5)
+  while ($task.GetInstances(0).Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  if ($task.GetInstances(0).Count -ne 0) { throw 'The task is still running.' }
+  [void]$task.Run($null)` : ""}
+} catch { [Console]::WriteLine($_.Exception.Message); exit 1 }`;
 }

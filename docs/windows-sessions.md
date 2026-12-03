@@ -61,8 +61,9 @@ have already hidden it there. Set `RECH_TRAY=0` in the daemon's environment to s
 the tray. `rech tray show|hide` starts or removes it by hand.
 
 `rech daemon restart|stop` goes through the process manager when it registers
-`rechrome`; otherwise it ends the interactive task and the serve it started (ending a
-task does not stop that child by itself), then for a restart runs the task again.
+`rechrome`; otherwise it checks the running task instance, launcher and serve child against the current
+user and desktop session. If Windows cannot identify the launcher and its single matching
+child, the command exits with an error. Restart waits for both processes to exit.
 
 References: [Interactive task principals](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal)
 and [task settings](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset).
