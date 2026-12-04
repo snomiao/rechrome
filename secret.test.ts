@@ -24,7 +24,9 @@ test("token labels: covered by the checksum, never by the derivations; unlabeled
   // Relabeling (invite → reusable) reads as a damaged link, not as a different kind of access.
   expect(parseToken(invite.replace("_invite_", "_reusable_"))).toEqual({ ok: false, reason: "checksum" });
   expect(parseToken(invite.replace("_invite_", "_"))).toEqual({ ok: false, reason: "checksum" });
-  expect(parseToken(invite.replace("_invite_", "_admin_"))).toEqual({ ok: false, reason: "format" });
+  // Nor can an invite be relabeled into an admin key: same checksum rule.
+  expect(parseToken(invite.replace("_invite_", "_admin_"))).toEqual({ ok: false, reason: "checksum" });
+  expect(parseToken(invite.replace("_invite_", "_root_"))).toEqual({ ok: false, reason: "format" });
   // The same secret is the same room and bearer whatever its label: the host's records decide.
   expect(roomOf(invite)).toBe(roomOf(legacy));
   expect(bearerOf(device)).toBe(bearerOf(legacy));

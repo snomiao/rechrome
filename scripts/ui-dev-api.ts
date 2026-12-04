@@ -8,6 +8,7 @@
 //   bun scripts/ui-dev-api.ts                          # prints its port, then keeps running
 //   bun run ui:dev & RECH_UI_TARGET=http://127.0.0.1:<port> bun run ui:app   # the app window on it
 import { join } from "node:path";
+import { hostname } from "node:os";
 import {
   readTokenRegistry, writeTokenRegistry, readChromeProfileCache, detectListenChoices, chooseListenAddress,
   freeListenerPort, addRtcListenerTo, rechromeVersion, RECH_DIR,
@@ -25,6 +26,10 @@ const daemonFetch = (path: string, init: RequestInit = {}) => fetch(new URL(path
 if (!(await daemonFetch("ping").then(r => r.ok).catch(() => false))) { console.error(`The daemon at ${daemon} isn't answering; start it with rech serve daemon.`); process.exit(1); }
 
 const ctx: ManageCtx = {
+  caller: { kind: "local" },
+  hostname: hostname().replace(/\.local$/, ""),
+  reloadAdmin: async () => {}, // the daemon reloads admin.json on its own within a second
+  freeAdminPort: () => freeListenerPort(config!),
   version: `${rechromeVersion()} (dev API; daemon at ${daemon.host})`,
   readRegistry: () => readTokenRegistry(),
   writeRegistry: registry => writeTokenRegistry(registry),

@@ -1,8 +1,12 @@
-// Talks to the daemon's management API (manage-api.ts).
-// In the rechrome app (ui/src-tauri) every call goes through the app's `api` command: Rust adds
-// the management key, so this page never holds it. In a browser (development only, against a
-// throwaway daemon: scripts/ui-dev-daemon.ts) the key arrives once in the #fragment, is kept in
-// this tab's sessionStorage, and is removed from the address bar.
+// Talks to the daemon's management API (manage-api.ts), one of three ways:
+// - in the rechrome app (ui/src-tauri) every call goes through the app's `api` command: Rust adds
+//   the management key, so this page never holds it;
+// - as the hosted page (https://rechrome.pages.dev/admin/) through an admin connection
+//   (admin-client.ts: HTTP or WebRTC, with this browser's own admin key, see machines.ts);
+// - in development, against a throwaway daemon (scripts/ui-dev-daemon.ts): the management key
+//   arrives once in the #fragment (#key=…), is kept in this tab's sessionStorage, and is removed
+//   from the address bar.
+import type { AdminConnection } from "../../admin-client";
 
 export type Exposure = { level: number; label: string; detail: string };
 export type Profile = { key: string; dir: string; name: string; email: string; managed: boolean; registered: boolean };
@@ -21,9 +25,19 @@ export type Share = {
 };
 export type Session = { id: string; name: string; profile?: string; client: string; owner: string; lastUsed: number; live: boolean };
 export type Network = { kind: "local" | "lan" | "tailscale" | "other"; address: string; label: string };
+export type AdminGrant = {
+  id: string; label: string; createdAt: number; expiresAt: number | null; revokedAt: number | null;
+  inviteExpiresAt: number | null; inviteUsedAt: number | null;
+  browser: { name: string; addedAt: number; lastSeen: number | null } | null;
+  status: string; active: boolean; self: boolean;
+};
+export type AdminTransport = { name: string; kind: "http" | "webrtc"; base: string; address: string; publicUrl: string | null };
 export type State = {
   version: string; chromeAccessProblem: string | null; profiles: Profile[]; listeners: HttpListener[]; rtcListeners: RtcListener[];
   shares: Share[]; sessions: Session[]; networks: Network[]; levels: Exposure[];
+  // Daemons before admin links (1.53) don't send these.
+  host?: string; caller?: "local" | "admin";
+  admin?: { page: string; transports: AdminTransport[]; grants: AdminGrant[] };
 };
 export type Link = { via: string; link: string };
 
@@ -56,7 +70,21 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+let connection: AdminConnection | null = null;
+/** The hosted page's current machine; api() calls go to it. */
+export function setConnection(next: AdminConnection | null): void { connection = next; }
+
+/** A failure to reach the machine at all (as opposed to an answer saying no). */
+export const unreachable = (e: unknown) => e instanceof ApiError && e.status === 0;
+
 export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  if (connection) {
+    let reply;
+    try { reply = await connection.request(method, path, body ?? (method === "POST" ? {} : undefined)); }
+    catch (e) { throw new ApiError(0, e instanceof Error ? e.message : String(e)); }
+    if (reply.status < 200 || reply.status >= 300) throw new ApiError(reply.status, reply.data?.error ?? `The machine answered ${reply.status}.`);
+    return reply.data as T;
+  }
   if (tauri) {
     try { return await tauri.invoke("api", { method, path, body: body ?? null }) as T; }
     catch (e) {

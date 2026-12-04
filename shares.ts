@@ -74,6 +74,16 @@ export async function writeShares(config: ShareConfig, path = SHARES_FILE): Prom
  * use) and the CLI (allow, revoke, approve) can't drop each other's changes.
  */
 export async function updateShares<T>(fn: (config: ShareConfig) => T | Promise<T>, path = SHARES_FILE): Promise<T> {
+  return withFileLock(path, async () => {
+    const config = await readShares(path);
+    const result = await fn(config);
+    await writeShares(config, path);
+    return result;
+  });
+}
+
+/** Run `fn` holding `<path>.lock` (a directory: atomic to create on every platform). */
+export async function withFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
   const lock = `${path}.lock`;
   await mkdir(join(path, ".."), { recursive: true });
   for (;;) {
@@ -86,12 +96,8 @@ export async function updateShares<T>(fn: (config: ShareConfig) => T | Promise<T
     }
   }
   await writeFile(join(lock, "owner"), JSON.stringify({ pid: process.pid, at: Date.now() }));
-  try {
-    const config = await readShares(path);
-    const result = await fn(config);
-    await writeShares(config, path);
-    return result;
-  } finally { await rm(lock, { recursive: true, force: true }); }
+  try { return await fn(); }
+  finally { await rm(lock, { recursive: true, force: true }); }
 }
 
 async function staleLock(lock: string): Promise<boolean> {

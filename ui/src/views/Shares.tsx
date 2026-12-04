@@ -232,11 +232,11 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded }: SharePr
   );
 }
 
-function LinksPanel({ title, links, onClose }: { title: string; links: Link[]; onClose: () => void }) {
+export function LinksPanel({ title, links, onClose, hint }: { title: string; links: Link[]; onClose: () => void; hint?: string }) {
   return (
     <div className="card links-panel" role="dialog" aria-label={title}>
       <header><h3>{title}</h3><Button kind="ghost" onClick={onClose}>Hide</Button></header>
-      <p className="hint">Secret: anyone with a link can join until it is used or expires. Send it privately. The other machine opens it, or runs <code>rech connect '&lt;link&gt;'</code>.</p>
+      <p className="hint">{hint ?? <>Secret: anyone with a link can join until it is used or expires. Send it privately. The other machine opens it, or runs <code>rech connect '&lt;link&gt;'</code>.</>}</p>
       {links.map(l => (
         <div key={l.via} className="link-row">
           <span className="muted">{l.via}</span>

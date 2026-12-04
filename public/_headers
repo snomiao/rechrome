@@ -5,3 +5,14 @@
 /setup.ps1
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=300
+# The hosted settings page (ui/ built by `bun run build-admin-page`). It holds admin keys in this
+# origin's storage, so it runs no script but its own, can't be framed, and leaks no referrer.
+# connect-src stays open: each machine has its own address (http://127.0.0.1:…, a tailnet name, a
+# signal server).
+/admin/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src http: https: ws: wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+  Cache-Control: no-cache
