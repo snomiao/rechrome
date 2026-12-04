@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { formatToken, newToken } from "./secret.ts";
-import { rechCli, shareLinkParts, listenerNextSteps, unknownCommandHint, notConnectedMessage, chooseShareListener, matchProfileLoosely, preferManagementListener, promptChoice, type RechHandlers } from "./rechrome.ts";
+import { rechCli, localDaemonBase, shareLinkParts, listenerNextSteps, unknownCommandHint, notConnectedMessage, chooseShareListener, matchProfileLoosely, preferManagementListener, promptChoice, type RechHandlers } from "./rechrome.ts";
 import { applyIsolateArg, pickSessionName, rechSeparatorIndex as rechSep, isAudioInvocation, transportUrl } from "./rechrome.ts";
 import { isIsoSession } from "./serve.ts";
 
@@ -35,6 +35,31 @@ test("setup parses options in both --opt value and --opt=value forms, keeping nu
     .toEqual([["setup", { profile: "18", token: "t", listen: "tailscale", prefix: "rechrome", port: 13776, yes: false }]]);
   expect((await run(["setup", "--yes"]))[0][1]).toMatchObject({ yes: true });
   expect((await run(["setup", "-y"]))[0][1]).toMatchObject({ yes: true });
+});
+
+test("setup takes the profile as a positional too, and rejects two different ones", async () => {
+  expect((await run(["setup", "me@example.com"]))[0][1]).toMatchObject({ profile: "me@example.com" });
+  expect((await run(["setup", "Profile 5", "--yes"]))[0][1]).toMatchObject({ profile: "Profile 5", yes: true });
+  expect((await run(["setup", "18"]))[0][1]).toMatchObject({ profile: "18" });
+  expect((await run(["setup", "me@example.com", "--profile", "me@example.com"]))[0][1]).toMatchObject({ profile: "me@example.com" });
+  await expect(run(["setup", "me@example.com", "--profile", "other@example.com"])).rejects.toThrow(/Two profiles given/);
+  await expect(run(["setup", "a@example.com", "b@example.com"])).rejects.toThrow(/Unknown argument/);
+});
+
+test("setup takes the local daemon's scheme, port and key only from a loopback daemon URL", () => {
+  const device = newToken("device");
+  // A saved WebRTC device link is https, but it names the signal server, not this machine's daemon.
+  expect(localDaemonBase(`https://signal.example.com/?profile=me%40example.com#${device}&via=webrtc`, false))
+    .toEqual({ protocol: "http", port: 13775 });
+  expect(localDaemonBase(`https://signal.example.com/#${device}&via=webrtc`, true)).toEqual({ protocol: "https", port: 13775 });
+  // A share served from a loopback listener is still a share: its bearer is not the management key.
+  expect(localDaemonBase(`http://127.0.0.1:13777/rechrome-all/#${device}`, false)).toEqual({ protocol: "http", port: 13775 });
+  expect(localDaemonBase("https://fixture-key@remote.example.com/", false)).toEqual({ protocol: "http", port: 13775 });
+  expect(localDaemonBase("not a url", false)).toEqual({ protocol: "http", port: 13775 });
+  expect(localDaemonBase("http://fixture-key@127.0.0.1:14000/?profile=me%40example.com", false))
+    .toEqual({ protocol: "http", port: 14000, key: "fixture-key" });
+  expect(localDaemonBase("https://localhost:14001/#key=fixture-key", false)).toEqual({ protocol: "https", port: 14001, key: "fixture-key" });
+  expect(localDaemonBase("http://fixture-key@[::1]:14002/", false)).toEqual({ protocol: "http", port: 14002, key: "fixture-key" });
 });
 
 test("setup falls back to RECH_TOKEN and rejects a flag without a value or an unknown flag", async () => {

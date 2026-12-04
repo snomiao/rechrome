@@ -3984,6 +3984,23 @@ export function setupAgentGuidance(agent: "Codex" | "Claude Code", platform = pr
   ].join("\n");
 }
 
+/**
+ * What setup may take from the saved RECHROME_URL for this machine's own daemon. Only a loopback
+ * daemon URL describes it. A share link or another machine's URL (an https WebRTC link, say) does
+ * not: setup used to take its scheme and ping https://127.0.0.1 against the plain-HTTP daemon,
+ * reinstall the daemon and give up. On a first setup its port and bearer key would also have
+ * become the local listener's. serve speaks TLS only when RECH_TLS_CERT and RECH_TLS_KEY are readable.
+ */
+export function localDaemonBase(saved: string, tls: boolean): { protocol: "http" | "https"; port: number; key?: string } {
+  try {
+    if (!shareLinkParts(saved)) {
+      const { host, port, protocol, key } = parseUrl(saved);
+      if (isLoopback(host.replace(/^\[(.*)\]$/, "$1")) || host === "localhost") return { protocol, port, key: key || undefined };
+    }
+  } catch {}
+  return { protocol: tls ? "https" : "http", port: DEFAULT_PORT };
+}
+
 async function setup(opts: SetupOptions = {}): Promise<void> {
   const prefix = normalizePrefix(opts.prefix);
   if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) throw new Error("--port must be between 1 and 65535");
@@ -4025,12 +4042,12 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   const listenChoices = await detectListenChoices();
 
   // Defer persistence until daemon prerequisites have passed; daemonInstall saves the URL.
-  const currentUrl = await getOrCreateUrl(false);
-  const previous = parseUrl(currentUrl);
+  const tls = isReadable(process.env.RECH_TLS_CERT) && isReadable(process.env.RECH_TLS_KEY);
+  const previous = localDaemonBase(await getOrCreateUrl(false), tls);
   let config = await readListeners();
   if (!config) {
     const previousHost = process.env.RECH_HOST || "127.0.0.1";
-    const local: Listener = { name: "local", host: "127.0.0.1", port: previous.port, key: previous.key, profiles: "*" };
+    const local: Listener = { name: "local", host: "127.0.0.1", port: previous.port, key: previous.key ?? randomBytes(12).toString("base64url"), profiles: "*" };
     config = { version: 1, listeners: [local] };
     const registered = Object.keys(await readTokenRegistry());
     if (!isLoopback(previousHost) && registered.length && previousHost !== "0.0.0.0" && previousHost !== "::") {
@@ -4041,17 +4058,24 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   }
   const management = config.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
   if (!management) throw new Error("Setup requires a loopback management listener in ~/.rechrome/listeners.json");
-  const scheme = previous.protocol;
-  let url = `${scheme}://${management.key}@${listenerAddress(management)}${normalizePrefix(management.prefix)}`;
-  const { host, port, protocol, key: serveKey } = parseUrl(url);
+  const managementUrl = (scheme: string) => `${scheme}://${management.key}@${listenerAddress(management)}${normalizePrefix(management.prefix)}`;
   // Connect the profile locally first; who else may reach it is asked at the end (setupShareStep),
   // once the bridge works. --listen still picks the exposure up front, for scripts.
   let desiredBind = management.host;
   if (opts.listen) desiredBind = chooseListenAddress(listenChoices, opts.listen);
+  let url = "";
   const pingManagement = () => fetch(serviceUrl(url, "ping"), {
-    headers: { Authorization: `Bearer ${serveKey}` }, signal: AbortSignal.timeout(2000),
+    headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(2000),
   }).then(async r => r.ok && (await r.json()).multiListener === true).catch(() => false);
-  if (!await pingManagement()) {
+  // The running daemon decides the scheme; the saved URL's is only the first guess.
+  let running = false;
+  for (const scheme of new Set([previous.protocol, tls ? "https" : "http"])) {
+    url = managementUrl(scheme);
+    if ((running = await pingManagement())) break;
+  }
+  if (!running) {
+    // A reinstalled daemon speaks TLS only with the certificate in this environment.
+    url = managementUrl(tls ? "https" : "http");
     // A one-time source upgrade restarts only the daemon, never Chrome. Subsequent
     // listener changes are reloaded in place by the running daemon.
     try {
@@ -4076,6 +4100,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     if (mgr.id === "pm2" && !pm2WindowsAutostart(mgr.bin, true))
       throw new Error("Windows pm2 autostart verification failed.");
   }
+  const { port, protocol, key: serveKey } = parseUrl(url);
   console.log(`✓ [1/5] Local management daemon verified; requested profile access: ${desiredBind}`);
 
   const cache = await readChromeProfileCache();
@@ -5052,14 +5077,17 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     .wrap(Math.min(110, process.stdout.columns || 110))
     .parserConfiguration({ "parse-numbers": false, "parse-positional-numbers": false })
     // Set up and inspect this machine
-    .command("setup", "Set up this machine: daemon, Chrome extension, connection", y => y
+    .command("setup [name]", "Set up this machine: daemon, Chrome extension, connection", y => y
+      .positional("name", { type: "string", describe: "Chrome profile to set up, same as --profile" })
       .option("profile", { type: "string", requiresArg: true, describe: "Chrome profile: exact email, Chrome profile name, or folder (e.g. \"Profile 1\"); not menu numbers" })
+      .check(a => a.name === undefined || a.profile === undefined || a.name === a.profile
+        || `Two profiles given (${JSON.stringify(a.name)} and --profile ${JSON.stringify(a.profile)}); give one.`)
       .option("token", { type: "string", requiresArg: true, describe: "Extension token, for headless runs (default: read from the profile, or RECH_TOKEN)" })
       .option("listen", { type: "string", requiresArg: true, describe: "Who can reach this profile: local (default) | lan | tailscale | <detected IP>" })
       .option("prefix", { type: "string", requiresArg: true, describe: "URL path for a proxied listener, e.g. rechrome (port defaults to the management port + 1)" })
       .option("port", portOption)
       .option("yes", { alias: "y", type: "boolean", default: false, describe: "Approve installing a missing oxmgr without prompting" }),
-      a => handlers.setup({ profile: a.profile, token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
+      a => handlers.setup({ profile: a.name ?? a.profile, token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
     .command("status", "Is it working? The URL in use, the daemon, and the current profile", {}, () => handlers.status())
     .command(["profile [name] [target]", "profiles [name] [target]"], "List Chrome profiles; `profile rm <name>` removes one from rech", y => y
       .positional("name", { type: "string", describe: "ls/list lists all (the default); rm/remove <name> removes a profile" })
