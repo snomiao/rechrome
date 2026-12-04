@@ -12,7 +12,47 @@ Built on top of [playwright-multi-tab](https://github.com/snomiao/playwright-mul
 - **Session isolation** — each git worktree gets its own browser session (tab group) automatically
 - **Per-project files** — screenshots, downloads and tab recordings land in `<project>/.rechrome/output/`
 - **Share through any proxy** — Tailscale Serve, Caddy, nginx, cloudflared; one command on the client to connect
-- **Security** — per-listener keys and profile allowlists, scoped remote commands, path traversal protection
+- **Security** — per-listener keys and profile allowlists, scoped remote commands, path traversal protection ([read this first](#security))
+
+## Security
+
+> [!WARNING]
+> **rechrome is a developer tool, not for people without a technical background.** It hands control
+> of a real, signed-in Chrome profile to whoever holds one of its keys, and its admin access reaches
+> the whole computer. Don't install it unless you have a security model in mind: who gets which key,
+> what that key can reach, and how you take it back.
+>
+> **The risk is per Chrome profile.** Whoever drives a profile through rechrome (you, a script, an AI
+> agent, a teammate on a share link) acts as every account signed in to it. So the person who owns
+> that profile, whose mail, banking and cloud consoles are signed in there, should read this section
+> before the profile is connected or shared, even when someone or something else sets it up.
+
+**What a key reaches**
+
+- **A link to a profile is the whole profile**: every site it is signed in to, in every tab. One tab
+  isn't a boundary: once a link can click and type, it can navigate that tab anywhere. Chrome shows
+  "started debugging this browser" while a client is connected.
+- **Flags widen it.** `--eval` lets the link read page data and copy it out (copies survive a
+  revoke). `--read-secrets`, `--read-cookies` and `--read-headers` let credentials leave, so a
+  signed-in session can keep working after you revoke. Image uploads (`rech upload`) are on
+  unless the host runs `rech listener set <listener> --no-uploads`.
+- **Admin access and the local management listener reach the whole computer**: any code, any file,
+  every profile. They use their own keys and never go into a share link
+  ([details](#the-settings-window-or-the-settings-page)).
+- **Links and tokens are secrets**: whoever has one has its access. Send invites privately, prefer
+  single-use invites and expiry, and revoke what you no longer use: `rech share revoke <share>`,
+  `rech admin revoke <name>`. `rech share ls` and `rech admin ls` show what is out there.
+
+**Chrome's own prompts.** Tested through the extension bridge on Chromium:
+
+| Prompt | With rechrome |
+|---|---|
+| Page dialogs (`alert`, `confirm`, `prompt`) | Answered with `rech dialog-accept [text]` or `rech dialog-dismiss`; share links can answer them too |
+| Saved passwords | Chrome fills saved logins into the pages rechrome drives, as it does for you (with no fingerprint step if you turned that off). Snapshots mask every password field, but a link with `--eval` or `--read-secrets` can read a filled one: sharing a profile with those flags shares its saved passwords |
+| Passkeys (Touch ID, iCloud Keychain, a phone, a security key) | Need someone at the computer: Chrome's passkey window is outside the page, and rechrome can't approve it. A link can't use your passkeys |
+| Site permission requests (location, notifications, camera, microphone) | Chrome's own prompt; rechrome can't answer it. What the profile already allows a site applies to whoever drives it |
+| HTTP basic-auth sign-in | Not supported yet: the page fails to load |
+| File pickers | `rech upload` |
 
 ## Install
 
