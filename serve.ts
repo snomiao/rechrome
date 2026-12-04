@@ -27,7 +27,14 @@ import {
   chromeDataAccessHint,
   inspectWindowsSession,
   interactiveServeHint,
+  writeTokenRegistry,
+  detectListenChoices,
+  chooseListenAddress,
+  freeListenerPort,
+  addRtcListenerTo,
+  rechromeVersion,
 } from "./rechrome.ts";
+import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 
@@ -768,6 +775,54 @@ export async function serve() {
     try { return new Set(readdirSync(tmpSocketRoot()).filter(f => f.endsWith(".sock")).map(f => f.slice(0, -5))); } catch { return new Set<string>(); }
   };
 
+  // What the management API (manage-api.ts) needs from this daemon. `management` is the listener
+  // the request came in on; UI remote control runs through it like a local client would.
+  const manageCtx = (management: Listener): ManageCtx => ({
+    version: rechromeVersion(),
+    readRegistry: () => readTokenRegistry(),
+    writeRegistry: registry => writeTokenRegistry(registry),
+    readChromeProfiles: () => readChromeProfileCache(),
+    listenChoices: () => detectListenChoices(),
+    chooseListenAddress,
+    freeListenerPort: config => freeListenerPort(config),
+    addRtcListener: addRtcListenerTo,
+    managedProfilesDir: join(RECH_DIR, "profiles"),
+    sessions: () => {
+      const live = liveSessions();
+      return [...sessionOwners.entries()]
+        .map(([id, o]) => ({ id, name: o.name, profile: o.profile, client: o.label, owner: o.owner, lastUsed: o.lastUsed, live: live.has(id) }))
+        .sort((a, b) => b.lastUsed - a.lastUsed);
+    },
+    closeSession: id => {
+      if (!sessionOwners.has(id) && !liveSessions().has(id)) return false;
+      sessionOwners.delete(id);
+      const [bin, ...binArgs] = splitCommand(resolvePlaywrightCli());
+      try { Bun.spawn([bin, ...binArgs, "close", `-s=${id}`], { cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true, env: playwrightCliEnv() }); } catch {}
+      log(`closed session ${id} from the web UI`);
+      return true;
+    },
+    run: async (profile, session, args) => {
+      const entry = (await readTokenRegistry())[profile];
+      if (!entry) throw new Error(`"${profile}" is not registered`);
+      const env: Record<string, string> = {
+        PLAYWRIGHT_MCP_PROFILE_DIRECTORY: entry.profileDir,
+        PLAYWRIGHT_MCP_EXTENSION_ID: entry.extensionId,
+        PLAYWRIGHT_MCP_EXTENSION_TOKEN: entry.token,
+        ...(entry.userDataDir ? { PLAYWRIGHT_MCP_USER_DATA_DIR: entry.userDataDir } : {}),
+        ...(entry.loadExtension ? { PLAYWRIGHT_MCP_LOAD_EXTENSION: entry.loadExtension } : {}),
+      };
+      const res = await handle(new Request("http://127.0.0.1/run", {
+        method: "POST",
+        headers: { authorization: `Bearer ${management.key}`, "content-type": "application/json" },
+        body: JSON.stringify({ args: [...args, `-s=${session}`], identity: { key: "rech-ui", label: "settings", profile }, env }),
+      }), management, () => "settings");
+      return await res.json();
+    },
+    outputDir: workDir,
+    chromeAccessProblem: () => chromeAccessProblem,
+    reloadShares: () => reloadShares(),
+  });
+
   const handle = async (req: Request, initialListener: Listener, remoteAddr: () => string): Promise<Response> => {
       let listener = initialListener;
       const reqUrl = new URL(req.url);
@@ -807,6 +862,16 @@ export async function serve() {
           log(`share ${cred.share.label}: invite redeemed by device ${device.id} (${device.name})${device.approved ? "" : ", waiting for approval"}`);
           return Response.json({ token: device.token, device: { id: device.id, name: device.name, approved: device.approved }, share: cred.share.label, profiles: cred.share.profiles });
         } catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 403 }); }
+      }
+
+      // The management API behind the rechrome settings app (ui/src-tauri): only on the local
+      // management listener, never through a share credential or a scoped/remote listener. No page
+      // is served to browsers: the settings window holds the key, not a browser tab.
+      if (reqUrl.pathname.startsWith("/api/")) {
+        if (cred || !canManage(listener)) return new Response("rech server: nothing at this path\n", { status: 404 });
+        const denied = authCheck(req, key);
+        if (denied) return denied;
+        return handleManageApi(req, reqUrl.pathname, manageCtx(listener));
       }
 
       if (reqUrl.pathname === "/profiles") {

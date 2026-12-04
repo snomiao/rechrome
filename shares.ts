@@ -174,19 +174,22 @@ export function inviteLink(share: Share, origin: string): string {
 export type Credential = { share: Share; kind: "invite"; token: string } | { share: Share; kind: "device"; token: string; device: Device };
 
 const bearerCache = new Map<string, string>();
+/** "" for a token that doesn't parse (a hand-edited shares.json): it matches nothing, and one bad
+ *  entry can't turn every request on every listener into a 500. */
 const cachedBearer = (token: string) => {
   let b = bearerCache.get(token);
-  if (!b) { b = bearerOf(token); bearerCache.set(token, b); }
+  if (b === undefined) { try { b = bearerOf(token); } catch { b = ""; } bearerCache.set(token, b); }
   return b;
 };
+const matches = (token: string, bearer: string) => { const b = cachedBearer(token); return !!b && safeEqual(b, bearer); };
 
 /** The share credential an HTTP bearer belongs to, if any. */
 export function credentialForBearer(config: ShareConfig, bearer: string | null | undefined): Credential | null {
   if (!bearer) return null;
   for (const share of config.shares) {
-    if (safeEqual(cachedBearer(share.invite), bearer)) return { share, kind: "invite", token: share.invite };
+    if (matches(share.invite, bearer)) return { share, kind: "invite", token: share.invite };
     for (const device of share.devices)
-      if (safeEqual(cachedBearer(device.token), bearer)) return { share, kind: "device", token: device.token, device };
+      if (matches(device.token, bearer)) return { share, kind: "device", token: device.token, device };
   }
   return null;
 }

@@ -307,6 +307,32 @@ A link's key opens **every** profile its listener allows (`?profile=` only picks
 so give a profile its own listener when a link should reach only that one. `rech share ls`
 points out keys that cover several profiles. The local management listener is never shared.
 
+### The settings window
+
+```bash
+rech ui            # opens rechrome settings in its own window
+```
+
+One window for everything above: profiles, HTTP listeners and WebRTC signal servers, shares
+(invites, devices waiting for approval, revoke), live sessions, and simple remote control of a
+profile (screenshot, element list, click, type). It is a native app (Tauri), not a page in your
+browser, on purpose: the window reads this machine's management key itself and keeps it out of the
+page, so no browser tab, extension or shared Chrome profile can reach it. The daemon serves its API
+only on the loopback management listener, never through a share or a scoped listener, and serves no
+page to browsers at all.
+
+Each listener and share is labelled by what it really exposes, not by its nominal scope:
+
+| Label | What the other machine can do |
+|---|---|
+| Whole profile, while connected | Use any site the profile is signed in to; stops when you revoke |
+| Whole profile, page data readable | Also read page data with `eval` and copy it out; copies survive revoke |
+| Whole profile, credentials can leave | Also take cookies, secrets or headers; sessions keep working after revoke |
+| Whole computer | The local management listener: any code, any file, every profile |
+
+Control of a browser tab can navigate it to any site the profile is signed in to, so rechrome
+doesn't offer a "one tab" level once input is allowed.
+
 ## Setup reference
 
 ```bash
@@ -684,6 +710,18 @@ cd rechrome
 bun install       # `prepare` also builds vendor/ from vendor-src/, so the checkout has a working CLI
 bun link          # makes this checkout the global rechrome / rech
 bun run test      # rechrome's own tests (plain `bun test` also finds the vendored forks' suites)
+```
+
+The settings window is `ui/` (Vite + React) inside `ui/src-tauri` (Tauri; needs Rust). To work on it:
+
+```bash
+bun run ui:dev                  # Vite with hot reload at http://127.0.0.1:5173/
+bun run ui:app                  # the app window, loading the page from ui:dev
+bun scripts/ui-dev-api.ts       # optional: the API on your real ~/.rechrome next to the running daemon,
+                                #   then RECH_UI_TARGET=http://127.0.0.1:<port> bun run ui:app
+bun scripts/ui-dev-daemon.ts    # or: a throwaway daemon with example data and a fake browser;
+                                #   HOME=<printed dir> bun run ui:dev prints a browser link for it
+bun run ui:check && bun run ui:app:build   # type check, then a release build with the page embedded
 ```
 
 To use a different playwright-cli, set `PLAYWRIGHT_CLI=<cmd>` in `.env.local` (for example a

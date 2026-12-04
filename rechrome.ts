@@ -5011,9 +5011,38 @@ async function status(): Promise<void> {
 }
 
 
+/** The settings app (ui/src-tauri): RECH_UI_BIN, a build in this checkout, or one on PATH. */
+function findSettingsApp(): string | undefined {
+  const ext = IS_WINDOWS ? ".exe" : "";
+  const candidates = [
+    process.env.RECH_UI_BIN,
+    join(import.meta.dir, "ui", `rechrome-settings${ext}`),
+    join(import.meta.dir, "ui", "src-tauri", "target", "release", `rechrome-settings${ext}`),
+    join(import.meta.dir, "ui", "src-tauri", "target", "debug", `rechrome-settings${ext}`),
+  ].filter(Boolean) as string[];
+  for (const c of candidates) if (existsSync(c)) return c;
+  return Bun.which(`rechrome-settings${ext}`) ?? undefined;
+}
+
+/**
+ * `rech ui`: rechrome's settings open in their own native window (Tauri), never in a browser. The
+ * window reads the management key itself, so no browser tab, extension or shared Chrome profile
+ * can reach it.
+ */
+async function openUi(): Promise<void> {
+  const management = (await readListeners().catch(() => null))?.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
+  if (!management) throw new Error("No local rech daemon is configured on this machine. Set one up first: rech setup");
+  const bin = findSettingsApp();
+  if (!bin) throw new Error("The rechrome settings app isn't built in this install. In the repo: bun run ui:build && bun run ui:app:build (needs Rust), or point RECH_UI_BIN at the binary.");
+  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore" });
+  child.unref();
+  console.log("Opened rechrome settings.");
+}
+
 export type SetupOptions = { profile?: string; token?: string; listen?: string; prefix?: string; port?: number; yes?: boolean; /** Called from `rech share`, which shares the profile itself. */ skipShare?: boolean };
 export type RechHandlers = {
   serve(action?: "daemon"): Promise<void> | void;
+  ui(): Promise<void>;
   status(): Promise<void>;
   listListeners(): Promise<void>;
   addListener(name: string, opts: { listen: string; profile: string[]; port?: number; prefix?: string }): Promise<void>;
@@ -5046,7 +5075,7 @@ export type RechHandlers = {
 const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
-export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "setup", "tray", "provision-profile", "uninstall"]);
+export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "setup", "tray", "provision-profile", "uninstall", "ui"]);
 
 const portOption = { type: "number", requiresArg: true, describe: "Listener port (1-65535)" } as const;
 
@@ -5123,6 +5152,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("yes", { alias: "y", type: "boolean", default: false, describe: "Approve installing a missing oxmgr without prompting" }),
       a => handlers.setup({ profile: a.name ?? a.profile, token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
     .command("status", "Is it working? The URL in use, the daemon, and the current profile", {}, () => handlers.status())
+    .command("ui", "Open rechrome settings in its own window: shares, transports, profiles, sessions, remote control", {}, () => handlers.ui())
     .command(["profile [name] [target]", "profiles [name] [target]"], "List Chrome profiles; `profile rm <name>` removes one from rech", y => y
       .positional("name", { type: "string", describe: "ls/list lists all (the default); rm/remove <name> removes a profile" })
       .positional("target", { type: "string", describe: "The profile to remove (with rm)" })
@@ -5296,6 +5326,7 @@ if (import.meta.main) {
       const { serve } = await import("./serve.ts"); await serve();
     }, // foreground serve intentionally keeps its watcher alive
     status,
+    ui: openUi,
     listListeners, addListener, addWebrtcListener, removeListener, printProfileUri,
     listProfiles: async () => {
       const raw = process.env[ENV_KEY];
