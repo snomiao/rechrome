@@ -1,6 +1,6 @@
 import { receiveUpload, readRequestJson } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
-import { readListeners, listenerAddress, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, type Listener } from "./listeners.ts";
+import { readListeners, listenerAddress, listenerUrl, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, type Listener } from "./listeners.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
@@ -684,7 +684,11 @@ export async function serve() {
   }
   // The daemon owns logs/ and output/, so it migrates them before writing anything.
   const migrated = migrateLegacyDataDir();
-  const url = await getOrCreateUrl();
+  // Host configuration and the client's selected share are independent. In
+  // particular, starting a host must not replace a saved WebRTC device link.
+  const initialConfig = await readListeners();
+  const primary = initialConfig?.listeners.find(l => l.profiles === "*") ?? initialConfig?.listeners[0];
+  const url = primary ? listenerUrl(primary) : await getOrCreateUrl();
   const { key, port } = parseUrl(url);
 
   const workDir = join(RECH_DIR, "output");
@@ -1562,8 +1566,7 @@ export async function serve() {
         if (!isEaddrInUse(e)) throw e;
         // Something answers at this exact address: a live server (never killed, never port-shared).
         if (await answersAt(listener.host, listener.port)) {
-          log(`port ${listener.port} is held by a live server that answers requests — not touching it`);
-          throw e;
+          throw new Error(`Port ${listener.port} already has a live server. Run rech status to inspect it. To move rechrome into this Terminal, first stop its managed daemon (oxmgr stop rechrome, or pm2 stop rechrome), then run rech serve again. Chrome does not need to be restarted.`);
         }
         if (attempt === MAX_BIND_ATTEMPTS) {
           log(`port ${listener.port} still held after ${attempt - 1} cleanup attempts — binding with reusePort (last resort)`);
@@ -1641,8 +1644,8 @@ export async function serve() {
     webrtc.sync(rooms);
     if (rooms.length || webrtc.size) log(`webrtc: listening for ${creds.length} share credential(s) in ${rooms.length} room(s)`);
   };
-  await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
   await reload(true);
+  await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
   let reloading = false;
   let lastError = "";
   setInterval(async () => {

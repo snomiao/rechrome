@@ -92,6 +92,12 @@ const MAX_RETIRED_PORTS = 32;
 export const LISTENERS_FILE = join(homedir(), ".rechrome", "listeners.json");
 export const isLoopback = (host: string) => host === "::1" || /^127\./.test(host);
 export const listenerAddress = (l: Listener) => `${l.host.includes(":") ? `[${l.host}]` : l.host}:${l.port}`;
+/** A listener's own plain-HTTP URL with its key: how this machine reaches its daemon there. */
+export function listenerUrl(l: Listener): string {
+  const url = new URL(`http://${listenerAddress(l)}${normalizePrefix(l.prefix)}`);
+  url.hash = new URLSearchParams({ key: l.key }).toString();
+  return url.toString();
+}
 export const profileOutputPrefix = (profile: string) => `profiles/${createHash("sha256").update(profile).digest("hex")}/`;
 
 export function normalizePrefix(value = "/"): string {
