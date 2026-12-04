@@ -111,7 +111,7 @@ function NeedsKey() {
 
 // ---- the hosted page: several machines, each with this browser's own admin key ---------------
 
-export type Joining = { base: string; state: "working" | "failed"; message?: string };
+export type Joining = { base: string; state: "working" | "failed"; message?: string; retry?: () => void };
 const attempted = new Set<string>(); // a link's invite is single-use: never try one twice
 
 /** Revoke this browser's key on its machine (best effort: the machine may be off). */
@@ -165,7 +165,14 @@ function Hosted() {
       select(m.id);
       notify(`Added ${r.host ?? describeAdminBase(formatted)}`);
     } catch (e) {
-      setJoining({ base: formatted, state: "failed", message: e instanceof Error ? e.message : String(e) });
+      const message = e instanceof Error ? e.message : String(e);
+      // fetch says only "Failed to fetch" when Chrome's Local Network Access permission was refused.
+      const network = base.kind === "http" && /failed to fetch|networkerror|load failed/i.test(message);
+      // Nothing reached the machine, so the invite is unspent: it can be tried again from here.
+      setJoining({
+        base: formatted, state: "failed", message: network ? `${message}. ${unreachableHint(formatted)}` : message,
+        ...(network ? { retry: () => { attempted.delete(invite); void join(baseText, invite); } } : {}),
+      });
     }
   }, [notify, select, update]);
 
@@ -244,7 +251,7 @@ function Hosted() {
       <div className="banner bad">
         {f.status === 401 || f.status === 403
           ? <>This browser's key for {machineName(machine)} no longer works: {f.message} <button className="link" onClick={() => void forget(machine)}>Forget it</button>, then open a new link from that machine (<code>rech admin link</code>).</>
-          : <>Can't reach {machineName(machine)}: {f.message} {unreachableHint(machine)} {retry}</>}
+          : <>Can't reach {machineName(machine)}: {f.message} {unreachableHint(machine.base)} {retry}</>}
       </div>
     )} />
   );
@@ -254,12 +261,12 @@ export function machineName(m: Machine): string {
   return `${m.host ?? "machine"}${m.label && m.label !== "admin" ? ` (${m.label})` : ""} · ${describeAdminBase(m.base)}`;
 }
 
-function unreachableHint(m: Machine): string {
-  const base = parseAdminBase(m.base);
+function unreachableHint(baseText: string): string {
+  const base = parseAdminBase(baseText);
   if (base?.kind !== "http") return "";
   const host = new URL(base.url).hostname;
   const local = /^(127\.|localhost$|\[::1\]$)/.test(host);
   return local
-    ? "Is rech serve running on this computer (rech status)? Chrome also asks once whether this page may reach apps on your device: allow it (site settings → Local network access)."
+    ? "Is rech serve running on this computer (rech status)? Chrome also asks once whether this page may reach apps on your device: allow it (if you blocked it: the icon left of the address → Site settings → Local network access, then open the link again)."
     : "Is rech serve running there, and is this address reachable from here? Chrome asks once whether this page may reach your local network: allow it (site settings → Local network access).";
 }

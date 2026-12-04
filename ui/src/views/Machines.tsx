@@ -19,7 +19,8 @@ export function Machines({ machines, current, joining, wanted, onOpen, onForget,
         <div className={`card status-card ${joining.state === "failed" ? "join-failed" : ""}`} role="status">
           {joining.state === "working"
             ? <p>Connecting to {describeAdminBase(joining.base)}… <span className="muted">(over WebRTC this can take a few seconds)</span></p>
-            : <><p><strong>Couldn't add {joining.base ? describeAdminBase(joining.base) : "this machine"}.</strong></p><p className="muted">{joining.message}</p></>}
+            : <><p><strong>Couldn't add {joining.base ? describeAdminBase(joining.base) : "this machine"}.</strong></p><p className="muted">{joining.message}</p>
+              {joining.retry && <div className="row end"><Button kind="primary" onClick={joining.retry}>Try again</Button></div>}</>}
         </div>
       )}
       {wanted && !joining && (
