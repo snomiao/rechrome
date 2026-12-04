@@ -1680,7 +1680,11 @@ export async function serve() {
     const reply = await res.clone().json().catch(() => null) as { status?: number; stdout?: string; stderr?: string; error?: string; files?: string[] } | null;
     const failed = reply?.status !== 0 || /^### Error\b/m.test(reply?.stdout ?? "");
     const result = rec.result ?? (res.status === 401 || res.status === 403 ? "refused" : failed ? "error" : "ok");
-    const why = result === "ok" ? undefined : whyOf(`${reply?.error ?? ""}\n${reply?.stderr ?? ""}\n${/^### Error\b/m.test(reply?.stdout ?? "") ? reply!.stdout!.slice(reply!.stdout!.search(/^### Error\b/m)) : ""}`);
+    // Some failures come back on stdout only ("The browser '…' is not open"): use its first line,
+    // but never from a ### section (they echo the code that ran, typed text included).
+    const plain = (reply?.stdout ?? "").trimStart();
+    const why = result === "ok" ? undefined : whyOf(`${reply?.error ?? ""}\n${reply?.stderr ?? ""}\n${/^### Error\b/m.test(reply?.stdout ?? "") ? reply!.stdout!.slice(reply!.stdout!.search(/^### Error\b/m)) : ""}`)
+      ?? (plain && !plain.startsWith("###") ? whyOf(plain.split("\n")[0]!) : undefined);
     const files = reply?.files?.map(f => f.split("/").pop()!).filter(Boolean);
     audit({ ...rec, result, ...(why ? { reason: maskTyped(why) } : {}), ...(files?.length ? { files } : {}), ms: Date.now() - started });
   };
