@@ -41,6 +41,7 @@ test("audit trail: every share command, refusal and lifecycle step, served to ad
   await writeFile(join(root, "fake-cli.ts"), `
     const args = process.argv.slice(2).filter(a => !a.startsWith('-s='));
     if (args[1] === 'e9') { console.error('### Error\\nError: element e9 not found while filling ' + JSON.stringify(args[2])); process.exit(1); }
+    if (args[0] === 'tab-close') { console.log("The browser 'x' is not open, please run open first"); process.exit(1); }
     console.log('### Ran Playwright code\\n\`\`\`js\\nawait page.' + args[0] + '(' + JSON.stringify(args.slice(1)) + ');\\n\`\`\`\\n### Page\\n- Page URL: https://mail.example.com/inbox?session=${PAGE_SECRET}\\n- Page Title: Inbox');
   `);
   await writeFile(join(root, ".rechrome", "profiles.json"), JSON.stringify({
@@ -82,6 +83,8 @@ test("audit trail: every share command, refusal and lifecycle step, served to ad
   expect((await run(device, ["fill", "e5", TYPED])).body.status).toBe(0);
   expect((await run(device, ["type", TYPED2])).body.status).toBe(0);
   expect((await run(device, ["fill", "e9", FAILED_TYPED])).body.status).toBe(1);
+  // A failure the CLI reports on stdout still says why.
+  expect((await run(device, ["tab-close"])).body.status).toBe(1);
   // Refused: eval is off on this listener, a revoked share's device, a key nobody knows.
   expect((await run(device, ["eval", "() => document.cookie"])).status).toBe(403);
   expect((await run(revoked, ["snapshot"])).status).toBe(403);
@@ -133,7 +136,8 @@ test("audit trail: every share command, refusal and lifecycle step, served to ad
   expect(alice.status).toBe(200);
   const cmds = alice.data.entries as any[];
   // Newest first.
-  expect(cmds.map(e => e.cmd)).toEqual(["click", "fill-secret", "eval", "fill", "type", "fill", "open"]);
+  expect(cmds.map(e => e.cmd)).toEqual(["click", "fill-secret", "eval", "tab-close", "fill", "type", "fill", "open"]);
+  expect(cmds.find(e => e.cmd === "tab-close")).toMatchObject({ result: "error", reason: "The browser 'x' is not open, please run open first" });
   expect(cmds[0]).toMatchObject({ cmd: "click", transport: "webrtc", listener: "rtc", auth: "device", device: { id: "d1", name: "laptop" }, result: "ok" });
   const byCmd = (cmd: string, i = 0) => cmds.filter(e => e.cmd === cmd).reverse()[i];
   expect(byCmd("open")).toMatchObject({
