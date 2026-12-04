@@ -43,10 +43,14 @@ Built on top of [playwright-multi-tab](https://github.com/snomiao/playwright-mul
 - **Links and tokens are secrets**: whoever has one has its access. Send invites privately, prefer
   single-use invites and expiry, and revoke what you no longer use: `rech share revoke <share>`,
   `rech admin revoke <name>`. `rech share ls` and `rech admin ls` show what is out there.
-- **What a link holder does is audited.** Every command (which share and device, the page it acted
-  on, ok / error / refused), every refused key (a flood from one address is one entry and a count) and every change to a share or admin link is
-  recorded on this computer only, without typed text or secrets. Review it in the **Audit** tab of
-  the settings (`rech ui`, or `rech admin link` → rechrome.pages.dev/admin/); see
+- **An invite link works from any browser.** Its page (rechrome.pages.dev/share/) has a Connect
+  button, so anyone holding the link, an AI agent included, can control the profile from any
+  browser with nothing to install ([details](#let-an-online-agent-use-your-chrome)).
+- **What a link holder does is audited**, from the terminal or that page alike. Every command
+  (which share and device, the page it acted on, ok / error / refused), every refused key (a flood
+  from one address is one entry and a count) and every change to a share or admin link is recorded
+  on this computer only, without typed text or secrets. Review it in the **Audit** tab of the
+  settings (`rech ui`, or `rech admin link` → rechrome.pages.dev/admin/); see
   [Audit](#the-settings-window-or-the-settings-page).
 
 **Chrome's own prompts.** Tested through the extension bridge on Chromium:
@@ -275,6 +279,35 @@ holding `RECHROME_URL` is committed, staged, not git-ignored, or readable by oth
 use a `rech1_` prefix and a checksum, so secret scanners can match them:
 `\brech1_(?:(?:invite|reusable|device|admin)_)?[1-9A-HJ-NP-Za-km-z]{28}\b` (links made before the
 labels have none).
+
+#### Let an online agent use your Chrome
+
+An AI agent with a real browser (ChatGPT agent mode, ChatGPT Atlas, Claude in Chrome, Comet) can
+drive one of your Chrome profiles from an invite link alone, with nothing to install on its side.
+A plain chat can't: it has no browser that reaches your machine.
+
+1. Make a short-lived WebRTC share of the profile it should use (add `--approve` to let it in only
+   after `rech share approve agent <device>`):
+   ```bash
+   rech share you@example.com --webrtc --name agent --expires 2h
+   ```
+2. Paste the `https://rechrome.pages.dev/share/#rech1_invite_…` link into the agent's chat with
+   the task. The page explains itself: the agent presses **Connect**, which redeems the invite as
+   a device named like `web: Chrome on Linux`, then opens addresses, reads the page as text (URL,
+   title, the elements with refs like `e12`, a screenshot), clicks, fills, types, presses keys,
+   answers dialogs and switches tabs. It can do what any device of the share can, through the
+   share's own `/run`: no `eval`, no files from your disk, and the share's flags still apply.
+3. Watch it: its tabs open in your Chrome, `rech session ls` lists its session, and the Audit tab
+   of the settings (`rech ui`) shows each command it ran, as that device.
+4. Take it back: `rech share revoke agent`, or `rech share devices agent --rm <device>` for that
+   browser only. The page loses its connection at once.
+
+The page keeps the device's credential in that browser tab (sessionStorage) unless **Remember this
+browser** is ticked; **Forget** removes it. It talks only to the signal server, which sees what it
+sees for `rech connect`, and to your computer over the end-to-end encrypted channel. If the agent's
+browser blocks UDP, it needs TURN on your side (`CF_TURN_KEY_ID` + `CF_TURN_API_TOKEN`, or a
+listener with `--turn-env`); when a connection fails, the page says which step failed (signal
+server, ICE, DataChannel), so the agent can tell you.
 
 #### Listener links (reverse proxies)
 

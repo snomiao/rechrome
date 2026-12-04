@@ -21,7 +21,9 @@ const LANDING = `<!doctype html><meta charset=utf-8><meta name=viewport content=
 <p id=c></p><script>if(/^#rech1_/.test(location.hash)){document.getElementById("c").textContent=
 "Connect from a terminal: bunx rechrome connect '"+location.href+"'";}</script>`;
 
-export function startSignalRelay(opts: { host?: string; port?: number; log?: (m: string) => void } = {}): Server<Peer> {
+/** `fallback` answers everything that isn't /ping or a room (default: a short landing page), e.g.
+ *  the share page, so one origin is both, as rechrome.pages.dev is. */
+export function startSignalRelay(opts: { host?: string; port?: number; log?: (m: string) => void; fallback?: (req: Request) => Response | Promise<Response> } = {}): Server<Peer> {
   const rooms = new Map<string, Room>();
   const log = opts.log ?? (() => {});
   const send = (ws: ServerWebSocket<Peer> | undefined, obj: unknown) => ws?.send(JSON.stringify(obj));
@@ -40,6 +42,7 @@ export function startSignalRelay(opts: { host?: string; port?: number; log?: (m:
         return new Response("upgrade failed", { status: 400 });
       }
       // The share secret rides in the #fragment, which browsers never send here.
+      if (opts.fallback) return opts.fallback(req);
       return new Response(LANDING, { headers: { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer" } });
     },
     websocket: {

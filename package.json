@@ -79,7 +79,7 @@
   "scripts": {
     "serve": "bun run rechrome.ts serve",
     "test": "bun test ./*.test.ts ./*.spec.ts ./scripts/*.test.ts",
-    "build-invite-page": "bun scripts/build-invite-page.ts",
+    "build-share-page": "bun scripts/build-share-page.ts",
     "build-admin-page": "bun scripts/build-admin-page.ts",
     "build-playwright": "bash scripts/build-playwright.sh",
     "vendor-cli": "bash scripts/vendor-cli.sh",

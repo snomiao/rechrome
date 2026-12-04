@@ -16,3 +16,17 @@
   X-Frame-Options: DENY
   Cross-Origin-Opener-Policy: same-origin
   Cache-Control: no-cache
+# The share page (public/share/, built by `bun run build-share-page`). It holds a share device's
+# credential in this origin's storage and drives someone's Chrome with it, so it runs no script
+# but its own, can't be framed, leaks no referrer, and talks only to this origin's signal server
+# (WebRTC itself goes peer to peer, end-to-end sealed).
+/share/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' wss://rechrome.pages.dev wss://*.rechrome.pages.dev; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+  Cache-Control: no-cache
+/robots.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=3600

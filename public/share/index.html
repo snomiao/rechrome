@@ -5,118 +5,183 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="referrer" content="no-referrer" />
 <title>Shared Chrome · rechrome</title>
-<meta name="description" content="Someone shared a Chrome browser with you through rechrome." />
-<style>
-  :root {
-    --bg: #0b0d10; --panel: #14181d; --panel2: #1b2027; --fg: #e6e9ee;
-    --muted: #97a0ad; --accent: #5ee0a0; --accent2: #58a6ff; --warn: #f0b45e; --border: #262c34;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; }
-  body {
-    background: radial-gradient(1200px 600px at 50% -200px, #16202b 0%, var(--bg) 60%);
-    color: var(--fg); font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    min-height: 100vh;
-  }
-  .wrap { max-width: 720px; margin: 0 auto; padding: 64px 16px 80px; }
-  .logo { font-size: 13px; letter-spacing: .35em; text-transform: uppercase; color: var(--accent); text-decoration: none; }
-  h1 { font-size: clamp(28px, 5vw, 40px); margin: 12px 0 6px; line-height: 1.15; }
-  .kind { display: inline-block; font-size: 13px; border: 1px solid var(--border); border-radius: 999px; padding: 3px 12px; color: var(--accent2); margin: 6px 0 4px; }
-  .kind.bad { color: var(--warn); border-color: var(--warn); }
-  p { color: var(--muted); margin: 10px 0; }
-  p code, li code { color: var(--fg); font-family: ui-monospace, Menlo, monospace; font-size: 14px; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .2em; color: var(--muted); margin: 32px 0 10px; }
-  .cmd {
-    display: flex; align-items: center; gap: 12px; background: var(--panel);
-    border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
-  }
-  .cmd code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px;
-    color: var(--fg); flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 2px 0;
-  }
-  .copy {
-    cursor: pointer; background: var(--panel2); color: var(--fg); border: 1px solid var(--border);
-    border-radius: 8px; padding: 7px 12px; font-size: 13px; flex-shrink: 0;
-  }
-  .copy:hover, .copy.done { border-color: var(--accent); color: var(--accent); }
-  .status { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; white-space: pre-wrap; font-size: 14.5px; }
-  .warn { color: var(--warn); }
-  a { color: var(--accent2); }
-  footer { color: var(--muted); margin-top: 48px; font-size: 14px; }
-  footer a { color: var(--accent2); text-decoration: none; }
-</style>
+<meta name="description" content="Someone shared a Chrome browser profile with you through rechrome. This page connects to it and lets you control it: open pages, click, type and read them." />
+<link rel="stylesheet" href="/share/app.css" />
+<script src="/share/app.js" defer></script>
 </head>
 <body>
-<div class="wrap">
+<main class="wrap">
   <a class="logo" href="/">rechrome</a>
-  <h1>Someone shared a Chrome with you</h1>
-  <span class="kind" id="kind">Invite</span>
-  <p id="about"></p>
+  <h1 id="title">Someone shared a Chrome with you</h1>
+  <p class="lead">This page connects to a Chrome browser profile on someone else's computer and lets you control it: open pages, click, type, and read what is on screen. It needs a real web browser with JavaScript and WebRTC, such as ChatGPT agent mode, ChatGPT Atlas, Claude in Chrome, Comet, or any desktop browser. A text-only fetcher, like a chat assistant's plain browsing tool, can't use it: tell whoever sent you the link that you need a real browser to use it.</p>
+  <noscript><p class="warn">JavaScript is turned off, so this page can't do anything. Open the link in a browser with JavaScript and WebRTC turned on.</p></noscript>
 
-  <div id="steps" hidden>
-    <h2>Connect</h2>
-    <p>Run this inside the project folder that should use this browser:</p>
-    <div class="cmd">
-      <code id="cn"></code>
-      <button class="copy" type="button" data-target="cn">Copy</button>
+  <section id="howto" aria-labelledby="howto-h">
+    <h2 id="howto-h">How to use this page</h2>
+<pre id="howto-text">1. Press "Connect". That uses up the invite and registers this browser with
+   the host. If the host approves devices by hand, wait until they do.
+2. Type an address into "Address" and press "Open". The page opens in a tab
+   of the shared Chrome profile.
+3. After every action this page shows the page's URL and title, the result
+   as text, a screenshot, and "Elements on the page": each element has a ref
+   like e12 and buttons such as "Click e12" or "Fill e7". Fill, Type and
+   Select use the text in the "Text for Fill, Type and Select" box.
+4. Or type one command into "Command" and press "Run", for example:
+     open https://example.com     click e12          fill e7 "some text"
+     type some text               press Enter        select e9 "An option"
+     check e4                     uncheck e4         hover e5
+     go-back                      go-forward         reload
+     snapshot                     screenshot         console
+     tab-list                     tab-new https://example.com
+     tab-select 1                 tab-close 1
+     dialog-accept                dialog-accept "answer"   dialog-dismiss
+5. Refs change when the page changes: read the new element list before you
+   use a ref again. "Result of the last action" says what happened.
+6. Press "Disconnect" when you're done. The owner sees the tabs this page
+   opens, and can end its access at any time.</pre>
+  </section>
+
+  <section id="link" aria-labelledby="link-h">
+    <h2 id="link-h">This link</h2>
+    <p><span class="kind" id="kind">Checking the link</span></p>
+    <p id="about">Checking what this link gives access to…</p>
+    <div class="status" id="host-status" role="status" aria-live="polite"></div>
+    <div class="row" id="retry-box" hidden><button type="button" id="retry">Try again</button></div>
+
+    <div id="connect-box" hidden>
+      <label for="device-name">Name for this browser (the host sees it)</label>
+      <input id="device-name" type="text" maxlength="40" autocomplete="off" spellcheck="false" />
+      <label class="check"><input type="checkbox" id="remember-first" /> Remember this browser (keep the access after this tab closes)</label>
+      <div class="row"><button type="button" id="connect" class="primary">Connect</button></div>
+      <p class="hint">Connecting uses up the invite: afterwards it works only from this browser.</p>
     </div>
-    <p>It needs <a href="https://bun.sh">Bun</a>. Opening this page doesn't use the invite up; the command does.</p>
 
-    <h2>The host</h2>
-    <div class="status" id="host-status" role="status">Checking the host…</div>
-  </div>
+    <div id="saved-box" hidden>
+      <h3>Access saved in this browser</h3>
+      <ul id="saved-list" class="plain"></ul>
+    </div>
+
+    <form id="paste-form" hidden>
+      <label for="paste">Paste a share link (it looks like https://rechrome.pages.dev/share/#rech1_invite_…)</label>
+      <div class="row"><input id="paste" type="text" autocomplete="off" spellcheck="false" /><button type="submit" id="paste-open">Open link</button></div>
+    </form>
+
+    <div id="cli-box" hidden>
+      <h3>Or connect from a terminal</h3>
+      <p>Run this inside the project folder that should use this browser (it needs <a href="https://bun.sh">Bun</a>):</p>
+      <div class="cmd"><code id="cn"></code><button class="copy" type="button" id="copy-cn">Copy command</button></div>
+    </div>
+  </section>
+
+  <section id="control" hidden aria-labelledby="control-h">
+    <h2 id="control-h">Shared Chrome</h2>
+    <dl class="facts">
+      <dt>Connection</dt><dd id="conn">Not connected</dd>
+      <dt>Share</dt><dd id="f-share"></dd>
+      <dt>Profile</dt><dd><span id="f-profile"></span><select id="profile" aria-label="Profile to control" hidden></select></dd>
+      <dt>Host computer</dt><dd id="f-host"></dd>
+      <dt>This browser</dt><dd id="f-device"></dd>
+      <dt>Access ends</dt><dd id="f-expires"></dd>
+    </dl>
+    <div class="row">
+      <button type="button" id="disconnect">Disconnect</button>
+      <button type="button" id="reconnect" hidden>Reconnect</button>
+      <button type="button" id="forget">Forget this browser's access</button>
+      <button type="button" id="forget-yes" class="danger" hidden>Yes, forget it</button>
+      <label class="check"><input type="checkbox" id="remember" /> Remember this browser</label>
+    </div>
+    <p id="busy" class="busy" role="status" aria-live="polite">Not connected</p>
+
+    <h3>Address</h3>
+    <form id="nav-form" class="row">
+      <label for="address" class="sr">Address</label>
+      <input id="address" type="text" inputmode="url" placeholder="https://example.com" autocomplete="off" spellcheck="false" />
+      <button type="submit" id="open" class="primary">Open</button>
+    </form>
+    <div class="row">
+      <button type="button" id="back">Back</button>
+      <button type="button" id="forward">Forward</button>
+      <button type="button" id="reload">Reload</button>
+    </div>
+
+    <h3>Command</h3>
+    <form id="command-form" class="row">
+      <label for="command" class="sr">Command</label>
+      <input id="command" type="text" placeholder="click e12" autocomplete="off" spellcheck="false" />
+      <button type="submit" id="run" class="primary">Run</button>
+    </form>
+
+    <h3>Current page</h3>
+    <dl class="facts">
+      <dt>URL</dt><dd id="page-url">(nothing open yet)</dd>
+      <dt>Title</dt><dd id="page-title"></dd>
+    </dl>
+
+    <h3>Result of the last action</h3>
+    <pre id="result" class="out" aria-live="polite">(nothing yet)</pre>
+
+    <div class="grid">
+      <div>
+        <h3>Screenshot</h3>
+        <div class="row">
+          <button type="button" id="screenshot">Take screenshot</button>
+          <label class="check"><input type="checkbox" id="auto-shot" checked /> After each action</label>
+        </div>
+        <p id="shot-note" class="hint">No screenshot yet.</p>
+        <img id="shot" alt="Screenshot of the shared tab" hidden />
+      </div>
+      <div>
+        <h3>Elements on the page</h3>
+        <div class="row">
+          <button type="button" id="snapshot">Refresh elements</button>
+          <label class="check"><input type="checkbox" id="interactive-only" checked /> Interactive only</label>
+        </div>
+        <label for="text">Text for Fill, Type and Select</label>
+        <div class="row">
+          <input id="text" type="text" autocomplete="off" spellcheck="false" />
+          <button type="button" id="type">Type text</button>
+        </div>
+        <p id="elements-note" class="hint">No elements yet: open a page.</p>
+        <ul id="elements" class="elements"></ul>
+      </div>
+    </div>
+
+    <h3>Tabs</h3>
+    <div class="row">
+      <button type="button" id="tab-list">List tabs</button>
+      <button type="button" id="tab-new">New tab</button>
+    </div>
+    <ul id="tabs" class="plain"></ul>
+
+    <h3>Keyboard</h3>
+    <form id="key-form" class="row">
+      <label for="key">Key</label>
+      <input id="key" type="text" value="Enter" autocomplete="off" spellcheck="false" />
+      <button type="submit" id="press">Press key</button>
+    </form>
+    <div class="row" id="quick-keys"></div>
+
+    <h3>Dialogs</h3>
+    <div class="row">
+      <label for="dialog-text">Answer for a prompt (optional)</label>
+      <input id="dialog-text" type="text" autocomplete="off" />
+      <button type="button" id="dialog-accept">Accept dialog</button>
+      <button type="button" id="dialog-dismiss">Dismiss dialog</button>
+    </div>
+
+    <h3>More</h3>
+    <div class="row">
+      <button type="button" id="console">Show console messages</button>
+      <button type="button" id="close-session">Close this browser's tabs</button>
+    </div>
+
+    <h3>Page snapshot (text)</h3>
+    <pre id="snapshot-text" class="out">(no snapshot yet)</pre>
+  </section>
 
   <footer>
     <a href="/">What is rechrome?</a> · <a href="https://github.com/snomiao/rechrome">GitHub</a>
   </footer>
-</div>
-
-<script>
-  // The token stays in the #fragment: browsers never send it, so it never reaches this server or a
-  // chat app's link preview, and the page only ever shows it masked. Its label (token.ts) says what
-  // it is before anything is contacted; the host's answer below is what counts.
-  (function () {
-    var m = /^#rech1_(?:(invite|reusable|device)_)?[1-9A-HJ-NP-Za-km-z]{28}$/.exec(location.hash);
-    var kind = document.getElementById('kind'), about = document.getElementById('about');
-    if (!m) {
-      kind.textContent = 'Incomplete link'; kind.classList.add('bad');
-      about.textContent = 'This link is missing its key, the part after #rech1_. It was probably cut off when it was copied. Ask for the full link again.';
-      return;
-    }
-    if (m[1] === 'device') {
-      kind.textContent = 'Device key, not an invite'; kind.classList.add('bad');
-      about.innerHTML = '<span class="warn">This is one machine’s own access key. It isn’t meant to be passed around.</span> If you received it, tell whoever shared it so they can remove that device and send you an invite instead.';
-      return;
-    }
-    if (m[1] === 'reusable') {
-      kind.textContent = 'Reusable invite';
-      about.textContent = 'Every machine that connects with it gets its own access, until it expires or reaches its device limit. Anyone holding this link can join, so pass it on only to people you would give this browser to.';
-    } else {
-      kind.textContent = 'One-time invite';
-      about.textContent = 'It registers the machine that connects with it, then stops working for anyone else. Keep it private until you have used it.';
-    }
-    var full = "bunx rechrome connect '" + location.href + "'";
-    var cn = document.getElementById('cn');
-    cn.textContent = full.replace(/(#rech1_(?:(?:invite|reusable|device)_)?[1-9A-HJ-NP-Za-km-z]{4})[1-9A-HJ-NP-Za-km-z]+/, '$1…');
-    cn.dataset.full = full;
-    document.getElementById('steps').hidden = false;
-    // Host status and share details: the same e2e client as the CLI, bundled from invite-page.ts.
-    var script = document.createElement('script');
-    script.src = '/invite.js';
-    script.onerror = function () { document.getElementById('host-status').textContent = "Couldn't check the host. You can still run the command."; };
-    document.head.appendChild(script);
-  })();
-  // Another link pasted into this tab changes only the #fragment: start over for it.
-  window.addEventListener('hashchange', function () { location.reload(); });
-  document.querySelectorAll('.copy').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      var el = document.getElementById(btn.dataset.target);
-      navigator.clipboard.writeText(el.dataset.full || el.innerText).then(function () {
-        btn.textContent = 'Copied'; btn.classList.add('done');
-        setTimeout(function () { btn.textContent = 'Copy'; btn.classList.remove('done'); }, 1400);
-      });
-    });
-  });
-</script>
+</main>
 </body>
 </html>
