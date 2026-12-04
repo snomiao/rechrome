@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { prepareUpload, UPLOAD_USAGE, MAX_UPLOAD_BYTES, type UploadPayload } from "./scoped-upload.ts";
-import { readListeners, writeListeners as writeListenersFile, listenerAddress, isLoopback, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
+import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
 import { runAudioStreamCommand } from "./audio-stream-client.ts";
@@ -898,7 +898,8 @@ export function chromeDataAccessHint(error: unknown, execPath = process.execPath
   if (platform !== "darwin" || !(code === "EPERM" || code === "EACCES" || /EPERM|operation not permitted/i.test(message))) return undefined;
   return `macOS privacy settings (TCC) block ${execPath} from reading Chrome's profile folder. ` +
     `Grant it Full Disk Access: System Settings → Privacy & Security → Full Disk Access → +, press ⌘⇧G, paste ${execPath}, ` +
-    `then restart rech serve. Or run rech serve from Terminal, which already has access (see docs/macos-daemon.md).`;
+    `then restart only the rechrome daemon (oxmgr restart rechrome). ` +
+    `Alternatively run rech serve from Terminal after stopping the managed daemon; do not restart Chrome (see docs/macos-daemon.md).`;
 }
 
 /** Why the last readChromeProfileCache() returned null (undefined when it succeeded). */
@@ -2242,14 +2243,18 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   args = normalizeCommandArgs(args);
   const { host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   const effectiveProfile = overrideEnv?.["PLAYWRIGHT_MCP_PROFILE_DIRECTORY"] || resolveEffectiveProfile(profileDirectory);
-  const displayProfile = effectiveProfile ? await resolveProfileEmail(effectiveProfile) : undefined;
+  const local = await isLocalDaemon(url);
+  const displayProfile = local && effectiveProfile ? await resolveProfileEmail(effectiveProfile) : effectiveProfile;
   const identity = await getClientIdentity();
   const profileSuffix = displayProfile ? ` profile:${displayProfile}` : "";
   console.error(
-    `[rech] connecting to ${host}:${port} (identity: ${identity.label}${profileSuffix})`,
+    // A WebRTC share is reached through a loopback bridge: name the host it leads to.
+    `[rech] connecting to ${bridgedUrls.has(url) ? `a share over WebRTC via ${bridgedUrls.get(url)} (local bridge ${host}:${port})` : `${host}:${port}`} (identity: ${identity.label}${profileSuffix})`,
   );
 
-  const resolvedEnv = await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension });
+  const resolvedEnv = local
+    ? await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })
+    : remoteClientEnv(url, effectiveProfile);
   const effectiveEnv = { ...resolvedEnv, ...overrideEnv };
   let secret: string | undefined;
   let upload: UploadPayload | undefined;
@@ -2971,15 +2976,17 @@ export function keepProfileParam(next: string, previous?: string): string {
   } catch { return next; }
 }
 
-export async function daemonInstall(serveUrl: string): Promise<void> {
+export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: { saveClientUrl?: boolean } = {}): Promise<void> {
   // Resolve the manager first so a missing dependency fails before config is mutated.
   const mgr = daemonManager();
   // Persist the URL for future clients without an explicit environment override.
   // The daemon's explicit environment takes precedence over this saved default.
-  const envRaw = await file(globalEnvFile).text().catch(() => "");
-  const lines = envRaw.trimEnd().split("\n");
-  const filtered = lines.filter(l => !l.startsWith(`${ENV_KEY}=`));
-  await writeAtomic(globalEnvFile, [...filtered, envAssignment(ENV_KEY, keepProfileParam(serveUrl, lines.find(l => l.startsWith(`${ENV_KEY}=`))?.slice(ENV_KEY.length + 1))), ""].join("\n"), 0o600);
+  if (saveClientUrl) {
+    const envRaw = await file(globalEnvFile).text().catch(() => "");
+    const lines = envRaw.trimEnd().split("\n");
+    const filtered = lines.filter(l => !l.startsWith(`${ENV_KEY}=`));
+    await writeAtomic(globalEnvFile, [...filtered, envAssignment(ENV_KEY, keepProfileParam(serveUrl, lines.find(l => l.startsWith(`${ENV_KEY}=`))?.slice(ENV_KEY.length + 1))), ""].join("\n"), 0o600);
+  }
 
   const home = HOME;
   const bunBin = Bun.which("bun") ?? process.execPath;
@@ -3157,6 +3164,7 @@ function isTrayRunning(): boolean {
 // Start (and "show") the tray. quiet=true is used by `rech setup` auto-start so
 // a missing binary / headless box stays silent rather than noisy.
 async function startTray({ quiet = false }: { quiet?: boolean } = {}): Promise<void> {
+  if (process.env.RECH_TRAY === "0") return;
   if (!trayGuiAvailable()) {
     if (!quiet) console.log("tray: no desktop GUI session detected — skipped.");
     return;
@@ -3966,6 +3974,10 @@ async function saveConnection(url: string, opts: { global?: boolean; project?: b
   const via = shared.webrtc ? `WebRTC via ${new URL(url).host}` : serviceUrl(url);
   console.log(`Connected to share "${shared.share ?? "?"}" (${via}) as device ${shared.device?.name ?? "?"} (${shared.device?.id ?? "?"}).`);
   console.log(`Saved this device's own link ${global ? "for every project on this machine" : "for this project"}: ${saved}`);
+  const shadow = inheritedEnvKeys.has(ENV_KEY) ? "your shell's RECHROME_URL"
+    : global ? nearerUrlSource(process.cwd(), false) : null;
+  if (shadow) console.log(`Note: here, ${shadow} takes precedence over it. Remove that override, or run rech connect --project to update the project link.`);
+  if (shared.webrtc) console.log("Commands reach this host through a local loopback bridge; a 127.0.0.1 address in the connection log is expected.");
   console.log(`The invite you used no longer works for anyone else.`);
   if (shared.device && !shared.device.approved) console.log(`\nThe host must approve this device before it can drive the browser: rech share approve ${shared.share} ${shared.device.id}`);
   if (shared.profiles.length > 1) {
@@ -4804,7 +4816,7 @@ const selfCommand = () => [process.execPath, Bun.main];
  * For a WebRTC link, the loopback URL of a running bridge to it (started when missing); any other
  * URL comes back unchanged. Everything downstream then speaks plain HTTP.
  */
-const bridgedUrls = new Set<string>();
+const bridgedUrls = new Map<string, string>(); // bridged URL → the share's signal host
 
 /**
  * RECHROME_URL may address one of this machine's own scoped listeners directly (e.g. its tailnet
@@ -4847,7 +4859,7 @@ export async function transportUrl(url: string, options: { preserveListener?: bo
   const bridged = new URL(`http://127.0.0.1:${info.port}/`);
   new URL(url).searchParams.forEach((v, k) => bridged.searchParams.set(k, v));
   bridged.hash = `key=${info.key}`;
-  bridgedUrls.add(bridged.toString());
+  bridgedUrls.set(bridged.toString(), new URL(parts.origin).host);
   return bridged.toString();
 }
 
@@ -5001,7 +5013,7 @@ async function status(): Promise<void> {
 
 export type SetupOptions = { profile?: string; token?: string; listen?: string; prefix?: string; port?: number; yes?: boolean; /** Called from `rech share`, which shares the profile itself. */ skipShare?: boolean };
 export type RechHandlers = {
-  serve(): Promise<void> | void;
+  serve(action?: "daemon"): Promise<void> | void;
   status(): Promise<void>;
   listListeners(): Promise<void>;
   addListener(name: string, opts: { listen: string; profile: string[]; port?: number; prefix?: string }): Promise<void>;
@@ -5247,7 +5259,9 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("headed", { type: "boolean", default: false }),
       a => handlers.provisionProfile(a.name, { headed: a.headed, experimental: a.experimental }))
     .command("uninstall", "Stop and remove the daemon", {}, () => handlers.uninstall())
-    .command("serve", "Run the daemon in the foreground (normally managed by oxmgr)", {}, () => handlers.serve())
+    .command("serve [action]", "Run in the foreground, or install/start with the process manager", y => y
+      .positional("action", { type: "string", choices: ["daemon"] }),
+      a => a.action ? handlers.serve(a.action as "daemon") : handlers.serve())
     .demandCommand(1)
     .strict()
     .help()
@@ -5268,7 +5282,19 @@ if (import.meta.main) {
   const cmd = args[0]?.toLowerCase();
 
   const handlers: RechHandlers = {
-    serve: async () => { const { serve } = await import("./serve.ts"); serve(); }, // long-lived; watcher intentionally kept alive
+    serve: async (action) => {
+      if (action === "daemon") {
+        const management = (await readListeners())?.listeners.find(l => l.profiles === "*");
+        const url = management ? listenerUrl(management) : process.env[ENV_KEY];
+        if (!url || shareLinkParts(url) || !(await isLocalDaemon(url)))
+          throw new Error("rech serve daemon requires a local daemon URL. Run rech setup to configure this machine; a connected remote share cannot be used to start a local daemon.");
+        await daemonInstall(url, { saveClientUrl: false });
+        if (process.platform === "darwin") await startTray({ quiet: true }).catch(() => {});
+        console.log("Local daemon installed/started. Check rech status; on macOS, grant the Bun executable Full Disk Access if Chrome access is blocked.");
+        return;
+      }
+      const { serve } = await import("./serve.ts"); await serve();
+    }, // foreground serve intentionally keeps its watcher alive
     status,
     listListeners, addListener, addWebrtcListener, removeListener, printProfileUri,
     listProfiles: async () => {
@@ -5307,9 +5333,12 @@ if (import.meta.main) {
       await rechCli([cmd, ...args.slice(1)], handlers).parseAsync();
     } catch (error) {
       console.error(error instanceof Error ? error.message : String(error));
+      // Failed startup may already have timers/native transports. Do not leave
+      // a half-started daemon alive after reporting a bind/configuration error.
+      if (cmd === "serve") process.exit(1);
       process.exitCode = 1;
     } finally {
-      if (!["serve", "signal", "bridge"].includes(cmd)) envWatcher?.close();
+      if (!["serve", "signal", "bridge"].includes(cmd) || (cmd === "serve" && args[1] === "daemon")) envWatcher?.close();
     }
   } else if (cmd === "--version") {
     console.log(rechromeVersion()); // playwright-cli's own: rech pw --version

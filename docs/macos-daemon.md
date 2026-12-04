@@ -26,6 +26,12 @@ binary that needs the grant:
 
 ## Option A (recommended): grant Full Disk Access, then run serve under launchd
 
+`rech serve` runs in the foreground. `rech serve daemon` installs/starts the
+configured local daemon through oxmgr (or pm2); it does not grant macOS privacy
+permissions. It uses the configured local management listener and preserves the
+client's selected remote share. If no local host is configured, use `rech setup`
+first. Starting the managed daemon can replace its existing registration.
+
 1. Find the binary that runs serve. This is the bun executable, not the `rech`
    symlink. The serve log names it. You can also run `bun -e 'console.log(process.execPath)'`;
    it is usually `~/.bun/bin/bun`.
