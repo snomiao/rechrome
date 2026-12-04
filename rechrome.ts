@@ -268,6 +268,49 @@ function openInChromeProfile(profileDir: string, target: string): boolean {
   }
 }
 
+/**
+ * Finds the setup guide tab (argv 1) and opens chrome://extensions next to it in the same window,
+ * so in the same profile. Other rech sessions open and close tabs all the time, so a scan by
+ * position could fail with "Can't get tab 6 of item 2 of every window. Invalid index." and give
+ * up. A failed scan now just polls again, and the found window and tab are then addressed by
+ * their ids, which stay valid when tabs around them change.
+ */
+export const OPEN_EXTENSIONS_SCRIPT = `on run argv
+  set guide to item 1 of argv
+  repeat 30 times
+    set winId to missing value
+    try
+      tell application "Google Chrome"
+        repeat with w in windows
+          repeat with t in tabs of w
+            if URL of t is guide then
+              set winId to id of w
+              set tabId to id of t
+              exit repeat
+            end if
+          end repeat
+          if winId is not missing value then exit repeat
+        end repeat
+      end tell
+    end try
+    if winId is not missing value then
+      tell application "Google Chrome"
+        set w to window id winId
+        make new tab at end of tabs of w with properties {URL:"chrome://extensions/"}
+        make new tab at end of tabs of w with properties {URL:guide}
+        try
+          close (tab id tabId of w)
+        end try
+        set active tab index of w to count of tabs of w
+        set index of w to 1
+      end tell
+      return "opened"
+    end if
+    delay 0.1
+  end repeat
+  return "guide not found"
+end run`;
+
 export async function openSetupGuide(profileDir: string, setupHtmlPath: string): Promise<boolean> {
   // A unique URL identifies the window opened in the requested profile, even if
   // other profiles have an older copy of the setup guide open.
@@ -280,29 +323,8 @@ export async function openSetupGuide(profileDir: string, setupHtmlPath: string):
   }
   // Chrome may discard chrome:// URLs passed on its command line. AppleScript
   // can create an internal-page tab in the specific window containing our guide.
-  const script = `on run argv
-    repeat 30 times
-      tell application "Google Chrome"
-        repeat with w in windows
-          repeat with tabNumber from 1 to count of tabs of w
-            set t to tab tabNumber of w
-            if URL of t is item 1 of argv then
-              make new tab at end of tabs of w with properties {URL:"chrome://extensions/"}
-              make new tab at end of tabs of w with properties {URL:item 1 of argv}
-              close t
-              set active tab index of w to count of tabs of w
-              set index of w to 1
-              return "opened"
-            end if
-          end repeat
-        end repeat
-      end tell
-      delay 0.1
-    end repeat
-    return "guide not found"
-  end run`;
   try {
-    const proc = Bun.spawn(["osascript", "-e", script, guideUrl.toString()], { stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn(["osascript", "-e", OPEN_EXTENSIONS_SCRIPT, guideUrl.toString()], { stdout: "pipe", stderr: "pipe" });
     const [output, error, code] = await Promise.all([
       new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
     ]);
