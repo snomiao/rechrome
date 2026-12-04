@@ -158,7 +158,28 @@ tr.dim td { opacity: .65; }
 .needs-link { max-width: 520px; margin: 12vh auto; padding: 0 16px; }
 .needs-link pre { background: var(--surface); border: 1px solid var(--border); padding: 10px 12px; border-radius: var(--radius); }
 
+.shares-table tr.focused td:first-child, .card.share.focused { box-shadow: inset 3px 0 0 var(--accent); }
+
+.audit-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; align-items: end; margin-bottom: 12px; }
+.audit { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.audit-row { padding: 9px 14px; border-bottom: 1px solid var(--border); display: grid; gap: 3px; min-width: 0; }
+.audit-row:last-child { border-bottom: 0; }
+.audit-row.refused, .audit-row.error { box-shadow: inset 3px 0 0 var(--bad); }
+.audit-row.event { background: var(--surface-2); }
+.audit-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.audit-head time { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.audit-via { font-size: 12px; }
+.audit-what { min-width: 0; overflow-wrap: anywhere; }
+.audit-what code { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.audit-reason { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
+.audit-meta { font-size: 12px; overflow-wrap: anywhere; }
+.audit-url { overflow-wrap: anywhere; }
+.audit-error { border-radius: var(--radius); margin-bottom: 10px; }
+.audit-more { margin-top: 10px; }
+
 @media (max-width: 760px) {
+  .audit-filters { grid-template-columns: 1fr 1fr; }
+  .audit-row { padding: 8px 10px; }
   .top { flex-wrap: wrap; padding: 10px 16px; gap: 8px; }
   .tabs { order: 3; flex-basis: 100%; }
   .switcher { max-width: none; flex: 1; }

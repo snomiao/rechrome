@@ -17,6 +17,7 @@ import {
   readAdmin, updateAdmin, createGrant, findGrant, grantLinks, grantView, transportView, addAdminTransport,
   ADMIN_PAGE, ADMIN_EXPIRES, ADMIN_INVITE_TTL,
 } from "./admin.ts";
+import { readAudit, parseAuditQuery, AUDIT_FILE, type Actor, type AuditMeta } from "./audit.ts";
 
 export type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
 export type ChromeProfile = { user_name?: string; name?: string };
@@ -53,7 +54,18 @@ export type ManageCtx = {
   chromeAccessProblem(): string | undefined;
   /** Apply shares.json now instead of on the next periodic reload. */
   reloadShares(): Promise<void>;
+  /** The audit trail (audit.ts); tests point it elsewhere. */
+  auditFile?: string;
 };
+
+/** Who is making a change through this API, for the audit trail: the settings window, or an admin key by its label. */
+export async function actorOf(ctx: Pick<ManageCtx, "caller">): Promise<AuditMeta> {
+  if (ctx.caller.kind === "local") return { by: { kind: "settings" } };
+  const id = ctx.caller.grant;
+  const grant = (await readAdmin().catch(() => null))?.grants.find(g => g.id === id);
+  const by: Actor = { kind: "admin", id, label: grant?.label ?? id, ...(grant?.browser ? { name: grant.browser.name } : {}) };
+  return { by };
+}
 
 // ---- what a grant really exposes ------------------------------------------------------------
 // Named by real reach, not nominal scope: control with free navigation already reaches every
@@ -282,13 +294,14 @@ async function newShare(ctx: ManageCtx, body: any) {
     expiresAt: expiresMs ? Date.now() + expiresMs : undefined,
     inviteTtlMs: parseDuration(typeof body.inviteTtl === "string" && body.inviteTtl ? body.inviteTtl : reusable ? "7d" : "24h"),
     maxDevices: devices, approve: !!body.approve, reusable,
-  }));
+  }), undefined, await actorOf(ctx));
   await ctx.reloadShares().catch(() => {});
   return { share: shareView(share, config, Date.now()), links: shareLinks(share, config) };
 }
 
 async function editShare(ctx: ManageCtx, id: string, action: string, body: any) {
   const config = await readListeners().catch(() => null);
+  const by = await actorOf(ctx);
   const byId = (c: { shares: Share[] }) => { const s = c.shares.find(x => x.id === id) ?? findShare(c as any, id); return s; };
   let result: unknown;
   if (action === "links") {
@@ -297,7 +310,7 @@ async function editShare(ctx: ManageCtx, id: string, action: string, body: any) 
   } else if (action === "patch") {
     const next = body.profiles !== undefined ? await knownProfiles(ctx, strList(body.profiles, "profiles")) : undefined;
     if (next && !next.length) throw bad("A share needs at least one profile; revoke it instead.");
-    result = await updateShares(c => { const s = byId(c); if (next) s.profiles = next; return s; });
+    result = await updateShares(c => { const s = byId(c); if (next) s.profiles = next; return s; }, undefined, by);
   } else if (action === "rotate") {
     result = await updateShares(c => {
       const s = byId(c);
@@ -307,9 +320,9 @@ async function editShare(ctx: ManageCtx, id: string, action: string, body: any) 
       if (!s.reusable && s.devices.length >= s.maxDevices) s.maxDevices = s.devices.length + 1;
       if (s.reusable) s.redeemed = 0;
       return s;
-    });
+    }, undefined, by);
   } else if (action === "revoke") {
-    result = await updateShares(c => { const s = byId(c); s.revokedAt ??= Date.now(); return s; });
+    result = await updateShares(c => { const s = byId(c); s.revokedAt ??= Date.now(); return s; }, undefined, by);
   } else if (action === "renew") {
     const ms = parseDuration(typeof body.expires === "string" && body.expires ? body.expires : "30d");
     result = await updateShares(c => {
@@ -317,9 +330,9 @@ async function editShare(ctx: ManageCtx, id: string, action: string, body: any) 
       if (s.revokedAt) throw bad(`"${s.label}" was revoked; create a new share instead.`);
       s.expiresAt = ms ? Date.now() + ms : undefined;
       return s;
-    });
+    }, undefined, by);
   } else if (action === "delete") {
-    await updateShares(c => { const s = byId(c); c.shares = c.shares.filter(x => x !== s); });
+    await updateShares(c => { const s = byId(c); c.shares = c.shares.filter(x => x !== s); }, undefined, by);
     await ctx.reloadShares().catch(() => {});
     return { removed: id };
   } else throw new HttpError(404, `Unknown share action "${action}"`);
@@ -336,7 +349,7 @@ async function editDevice(ctx: ManageCtx, id: string, deviceId: string, action: 
     if (action === "approve") d.approved = true;
     else s.devices = s.devices.filter(x => x !== d);
     return s;
-  });
+  }, undefined, await actorOf(ctx));
   await ctx.reloadShares().catch(() => {});
   return { share: shareView(share, config, Date.now()) };
 }
@@ -378,7 +391,7 @@ async function newGrant(ctx: ManageCtx, body: any) {
     const now = Date.now();
     const grant = createGrant(c, { label, expiresAt: expires ? now + expires : undefined, inviteTtlMs: ttl, now });
     return { grant: grantView(grant, now), links: grantLinks(grant, c) };
-  });
+  }, undefined, await actorOf(ctx));
   await ctx.reloadAdmin().catch(() => {});
   return result;
 }
@@ -389,7 +402,7 @@ async function editGrant(ctx: ManageCtx, id: string, action: "revoke" | "delete"
     if (action === "delete") { c.grants = c.grants.filter(g => g !== grant); return { removed: grant.id }; }
     grant.revokedAt ??= Date.now();
     return { grant: grantView(grant) };
-  });
+  }, undefined, await actorOf(ctx));
   await ctx.reloadAdmin().catch(() => {});
   return result;
 }
@@ -400,7 +413,7 @@ async function removeAdminTransport(ctx: ManageCtx, name: string) {
     if (!c.transports.some(t => t.name === name)) throw new HttpError(404, `No admin transport "${name}"`);
     c.transports = c.transports.filter(t => t.name !== name);
     return { removed: name };
-  });
+  }, undefined, await actorOf(ctx));
   await ctx.reloadAdmin().catch(() => {});
   return result;
 }
@@ -461,6 +474,9 @@ export async function handleManageApi(req: Request, pathname: string, ctx: Manag
     const [area, name, action, sub, subAction] = parts;
     let result: unknown;
     if (area === "state" && method === "GET") result = await manageState(ctx);
+    // The audit trail: read-only, newest first (audit.ts). Only here, so only the settings window
+    // and admin keys see it; share listeners and rooms never serve /api.
+    else if (area === "audit" && !name && method === "GET") result = { ...readAudit(parseAuditQuery(new URL(req.url).searchParams), { path: ctx.auditFile }), file: (ctx.auditFile ?? AUDIT_FILE).replace(/^.*[\\/](\.rechrome[\\/])/, "~/$1") };
     else if (area === "listeners" && !name && method === "POST") result = await addListener(ctx, body);
     else if (area === "listeners" && name && !action && method === "PATCH") result = await patchListener(ctx, name, body);
     else if (area === "listeners" && name && action === "rotate-key" && method === "POST") {

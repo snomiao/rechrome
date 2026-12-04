@@ -8,6 +8,7 @@ import { Profiles } from "./views/Profiles";
 import { Sessions } from "./views/Sessions";
 import { Control } from "./views/Control";
 import { Admin } from "./views/Admin";
+import { Audit } from "./views/Audit";
 import { Machines } from "./views/Machines";
 
 const TABS = [
@@ -16,12 +17,14 @@ const TABS = [
   { id: "profiles", label: "Profiles" },
   { id: "sessions", label: "Sessions" },
   { id: "control", label: "Remote control" },
+  { id: "audit", label: "Audit" },
   { id: "admin", label: "Admin access" },
 ] as const;
-type Tab = typeof TABS[number]["id"];
+export type Tab = typeof TABS[number]["id"];
 
 export type Notify = (message: string, tone?: "ok" | "bad") => void;
-export type ViewProps = { state: State; refresh: () => Promise<void>; notify: Notify };
+/** go: switch to another tab, focusing one item there (a share's id). */
+export type ViewProps = { state: State; refresh: () => Promise<void>; notify: Notify; go?: (tab: Tab, focus?: string) => void; focus?: string | null };
 type Failure = { status: number; message: string };
 
 function initialTab(): Tab {
@@ -53,6 +56,9 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState<Failure | null>(null);
   const [tab, setTab] = useState<Tab>(initialTab);
+  // What another tab asked to show here (the Audit tab's link to a share, a share's activity).
+  const [focus, setFocus] = useState<{ tab: Tab; id: string; at: number } | null>(null);
+  const go = useCallback((next: Tab, id?: string) => { setTab(next); setFocus(id ? { tab: next, id, at: Date.now() } : null); }, []);
   const { notify, toastView } = useToast();
 
   const refresh = useCallback(async () => {
@@ -80,7 +86,7 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
         {switcher}
         <nav className="tabs" role="tablist">
           {tabs.map(t => (
-            <button key={t.id} role="tab" aria-selected={shown === t.id} className={shown === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
+            <button key={t.id} role="tab" aria-selected={shown === t.id} className={shown === t.id ? "on" : ""} onClick={() => go(t.id)}>
               {t.label}{t.id === "shares" && pending > 0 && <span className="count" title="Devices waiting for approval">{pending}</span>}
             </button>
           ))}
@@ -91,11 +97,12 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
       {state?.chromeAccessProblem && <div className="banner warn">{state.chromeAccessProblem}</div>}
       <main>
         {!state ? <p className="empty">{error ? "Not connected." : "Loading…"}</p> : (
-          shown === "shares" ? <Shares state={state} refresh={refresh} notify={notify} />
+          shown === "shares" ? <Shares state={state} refresh={refresh} notify={notify} go={go} focus={focus?.tab === "shares" ? `${focus.id}@${focus.at}` : null} />
           : shown === "transports" ? <Transports state={state} refresh={refresh} notify={notify} />
           : shown === "profiles" ? <Profiles state={state} refresh={refresh} notify={notify} />
           : shown === "sessions" ? <Sessions state={state} refresh={refresh} notify={notify} />
           : shown === "admin" ? <Admin state={state} refresh={refresh} notify={notify} />
+          : shown === "audit" ? <Audit state={state} refresh={refresh} notify={notify} go={go} focus={focus?.tab === "audit" ? focus.id : null} />
           : <Control state={state} refresh={refresh} notify={notify} />
         )}
       </main>
