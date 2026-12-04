@@ -36,7 +36,7 @@ export type State = {
   version: string; chromeAccessProblem: string | null; profiles: Profile[]; listeners: HttpListener[]; rtcListeners: RtcListener[];
   shares: Share[]; sessions: Session[]; networks: Network[]; levels: Exposure[];
   // Daemons before admin links (1.53) don't send these.
-  host?: string; caller?: "local" | "admin";
+  host?: string; machine?: string | null; caller?: "local" | "admin";
   admin?: { page: string; transports: AdminTransport[]; grants: AdminGrant[] };
 };
 export type Link = { via: string; link: string };
@@ -70,6 +70,9 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+// Set by vite (ui/vite.config.ts): true in the hosted build (public/admin/).
+declare const __HOSTED__: boolean;
+
 let connection: AdminConnection | null = null;
 /** The hosted page's current machine; api() calls go to it. */
 export function setConnection(next: AdminConnection | null): void { connection = next; }
@@ -92,6 +95,8 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
       throw new ApiError(err?.status ?? 0, err?.error ?? String(e));
     }
   }
+  // The hosted page only ever talks to a machine through its admin connection.
+  if (__HOSTED__) throw new ApiError(0, "No machine selected");
   const key = takeKeyFromLocation();
   if (!key) throw new ApiError(401, "No key");
   // The page lives at <listener prefix>ui/; the API sits beside it at <listener prefix>api/.

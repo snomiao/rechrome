@@ -1,7 +1,7 @@
 import { receiveUpload, readRequestJson } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
-import { readAdmin, updateAdmin, emptyAdmin, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
+import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
@@ -1644,7 +1644,7 @@ export async function serve() {
         // Open the browser key's room now, not on the next 1 s reload: the page uses it right away.
         await reloadAdmin().catch(error => log(`admin.json reload rejected: ${error}`));
         log(`admin link ${redeemed.grant.label} opened by ${redeemed.name} via ${via.name}`);
-        return reply(Response.json({ token: redeemed.token, id: redeemed.grant.id, label: redeemed.grant.label, host: hostname().replace(/\.local$/, "") }));
+        return reply(Response.json({ token: redeemed.token, id: redeemed.grant.id, label: redeemed.grant.label, host: hostname().replace(/\.local$/, ""), machine: admin.machine ?? null }));
       } catch (error) { return reply(Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 403 })); }
     }
     noteAdminUse(cred);
@@ -1666,6 +1666,8 @@ export async function serve() {
       if (live) { live.transport = transport; continue; }
       try {
         if (servers.has(address)) throw new Error("a listener already uses this address");
+        const unsafe = adminHttpProblem(transport.host);
+        if (unsafe) throw new Error(unsafe);
         const entry = { transport } as { server: ReturnType<typeof Bun.serve>; transport: AdminHttp };
         entry.server = Bun.serve({
           hostname: transport.host, port: transport.port,

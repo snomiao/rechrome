@@ -25,7 +25,7 @@ export async function sourceHash(): Promise<string> {
 }
 
 if (import.meta.main) {
-  const proc = Bun.spawn(["bunx", "vite", "build", "--config", "ui/vite.config.ts", "--mode", "admin", "--logLevel", "warn"], { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
+  const proc = Bun.spawn(["bunx", "vite", "build", "--config", "ui/vite.config.ts", "--mode", "admin", "--logLevel", "warn"], { cwd: ROOT, env: { ...process.env, NODE_ENV: "production" }, stdout: "inherit", stderr: "inherit" });
   if (await proc.exited !== 0) process.exit(1);
   await Bun.write(STAMP, `Built from ui/ by \`bun run build-admin-page\`; don't edit. source-sha256: ${await sourceHash()}\n`);
   console.log(`public/admin: ${files(OUT).map(f => relative(OUT, f)).join(", ")}`);

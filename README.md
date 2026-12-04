@@ -323,10 +323,11 @@ One panel for everything above: profiles, HTTP listeners and WebRTC signal serve
 the page. `rech admin link` prints a link like
 `https://rechrome.pages.dev/admin/#?base=http://127.0.0.1:13777/api/&token=rech1_admin_…`: the
 `base` says where the page reaches the machine (an HTTP socket's `/api/`, or `webrtc` for a room on
-the signal server), and the token is a **single-use invite**. The page trades it for its own key
-the moment it opens, removes it from the address bar, and keeps only `#?base=…`, so a reload stays
-on that machine. A second use of the link says it was already used (and by which browser). The page
-remembers several machines in the browser; open a link with `#?base=…` to jump to one.
+the signal server), and the token is a **single-use invite**. The page removes it from the address
+bar at once (keeping only `#?base=…`, so a reload stays on that machine), asks "Add the machine at
+…?", and on Add trades it for this browser's own key. A second use of the link says it was already
+used (and by which browser). The page remembers several machines in the browser; open a link with
+`#?base=…` to jump to one.
 
 Admin access is **whole computer** (it can change every share and listener, and a share it makes
 can run code), so it is kept apart from sharing:
@@ -335,16 +336,18 @@ can run code), so it is kept apart from sharing:
 - its own transports: an admin socket answers the settings API (`/api/`) and nothing else, and an
   admin WebRTC room is a separate room; share listeners and share rooms never answer `/api/`;
 - an admin key opens no browser session: `/run` and every profile route refuse it, on every
-  listener. It can make shares (profile access), and those get their own invite links;
+  listener, and the page has no Remote control with it. It can make shares (profile access), and
+  those get their own invite links;
 - new admin links are made only on the machine itself (`rech admin link`, or the window's Admin
   access tab), so a lost key can't make itself new ones. `rech admin ls` lists every browser
   with access and when it was last used; `rech admin revoke <name>` ends one within a second.
 
 Opening an `http://127.0.0.1` link from the hosted page makes Chrome ask once whether the page
-may reach apps on your device (Local Network Access): allow it. For another machine, prefer
-`--webrtc`, or put HTTPS in front of the socket (`rech admin link --listen tailscale --public-url
-https://<host>.ts.net/…` behind `tailscale serve`). Pages other than rechrome.pages.dev and this
-machine's own loopback pages are refused; list more in `admin.json` as `"origins": [...]`.
+may reach apps on your device (Local Network Access): allow it. For another machine use
+`--webrtc` (end-to-end encrypted), `--listen tailscale`, or a loopback socket behind HTTPS
+(`tailscale serve`, then `rech admin link --public-url https://<host>.ts.net/…`). An admin socket on
+a plain LAN address is refused: the key would cross that network unencrypted. Pages other than
+rechrome.pages.dev and loopback pages are refused; list more in `admin.json` as `"origins": [...]`.
 
 Each listener and share is labelled by what it really exposes, not by its nominal scope:
 

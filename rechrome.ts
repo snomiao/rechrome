@@ -25,7 +25,7 @@ import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, find
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
-import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
+import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
 
 export const ENV_KEY = "RECHROME_URL";
@@ -5059,6 +5059,8 @@ async function adminLinkCommand(opts: AdminLinkOptions): Promise<void> {
   const ttl = parseDuration(opts.ttl ?? ADMIN_INVITE_TTL);
   const wantsHttp = !!opts.local || opts.listen !== undefined || opts.port !== undefined || opts.publicUrl !== undefined;
   const host = !opts.listen || ["local", "localhost", "loopback"].includes(opts.listen) ? "127.0.0.1" : chooseListenAddress(await detectListenChoices(), opts.listen);
+  const unsafe = adminHttpProblem(host);
+  if (unsafe) throw new Error(unsafe);
   if (opts.port !== undefined && listenerConfig?.listeners.some(l => l.port === opts.port))
     throw new Error(`Port ${opts.port} belongs to a listener; admin access never shares a listener. Pick another --port, or leave it out.`);
   const { grant, links, transports } = await updateAdmin(c => {
@@ -5254,7 +5256,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .positional("target", { type: "string", describe: "With revoke/rm: the admin link (or, with rm, the transport)" })
       .option("webrtc", { type: "string", describe: `With link: reach it over WebRTC from anywhere, no open port (bare = ${DEFAULT_SIGNAL}, or =<signal-url>); repeatable` })
       .option("local", { type: "boolean", describe: "With link: also over a loopback HTTP socket (the default when nothing else is set up)" })
-      .option("listen", { type: "string", requiresArg: true, describe: "With link: the HTTP socket's address: local (default) | lan | tailscale | <detected IP>" })
+      .option("listen", { type: "string", requiresArg: true, describe: "With link: the HTTP socket's address: local (default) | tailscale (plain LAN is refused: the key would cross it unencrypted; use --webrtc)" })
       .option("port", { ...portOption, describe: "With link: the HTTP socket's port (default: a free one, kept)" })
       .option("public-url", { type: "string", requiresArg: true, describe: "With link: where an HTTPS proxy (e.g. tailscale serve) exposes that socket" })
       .option("name", { type: "string", requiresArg: true, describe: "With link: a name for it (default admin, admin-2, …)" })

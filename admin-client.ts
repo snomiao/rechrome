@@ -243,7 +243,7 @@ export function openAdmin(base: AdminBase, token: string, opts: AdminOptions = {
   return base.kind === "http" ? new HttpAdmin(base.url, token, opts.fetch ?? fetch.bind(globalThis)) : new RtcAdmin(token, base.signal, opts);
 }
 
-export type Redeemed = { token: string; id: string; label: string; host?: string };
+export type Redeemed = { token: string; id: string; label: string; host?: string; machine?: string | null };
 
 /** Trade a link's single-use invite for this browser's own admin key. */
 export async function redeemAdmin(base: AdminBase, invite: string, name: string, opts: AdminOptions = {}): Promise<Redeemed> {

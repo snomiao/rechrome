@@ -59,9 +59,13 @@ invite + devices. Sessions stay playwright-cli `-s=` sessions, namespaced per sh
   its own `rech1_admin_` tokens (a single-use link invite → a per-browser key), its own transports
   (an admin HTTP socket that serves only `/api/*`, and admin WebRTC rooms on their own `WebrtcHost`),
   handled by serve's `adminHandle`, never `handle()`. `handle()` refuses an admin bearer on every
-  route (/run, /ping, …) and share credentials never reach `/api`. Only the local caller (the app
-  window / CLI) may mint admin links. CORS allows `https://rechrome.pages.dev`, loopback pages and
-  `admin.json` `origins`. Never route an admin token through a listener or a share room.
+  route (/run, /ping, …) and share credentials never reach `/api`. An admin caller may mint shares
+  but not drive a browser (`/api/control` is local-only) nor mint admin links. Admin HTTP sockets
+  are loopback or Tailscale only (`adminHttpProblem`; the bearer is replayable in cleartext). CORS
+  allows `https://rechrome.pages.dev`, loopback pages and `admin.json` `origins`. The page redeems
+  a link only after a click, and replaces a stored key only for the same `admin.json` `machine`
+  id. Never route an admin token through a listener or a share room. Build the page with
+  `NODE_ENV=production` (bun test sets `test`, which changes the bundle).
 - **WebRTC = the same HTTP API over an e2e-sealed DataChannel** (`webrtc.ts`, `e2e.ts`, ported
   from agent-yes). serve's `handle()` serves both sockets and WebRTC; never add a route that
   only checks transport, always go through `credentialForBearer` + `authorizeCredential`.

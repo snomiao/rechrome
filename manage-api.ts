@@ -149,6 +149,7 @@ export async function manageState(ctx: ManageCtx) {
   return {
     version: ctx.version,
     host: ctx.hostname,
+    machine: admin?.machine ?? null,
     caller: ctx.caller.kind,
     chromeAccessProblem: ctx.chromeAccessProblem() ?? null,
     profiles: [...registered, ...unregistered],
@@ -425,6 +426,8 @@ export function controlArgs(body: any): { profile: string; session: string; args
 }
 
 async function control(ctx: ManageCtx, body: any) {
+  // An admin key may grant profile access (a share), never use it itself.
+  if (ctx.caller.kind !== "local") throw new HttpError(403, "Remote control isn't available with an admin key: it never drives a browser itself. Make a share for the machine you want to drive from (Shares → New share).");
   const { profile, session, args } = controlArgs(body);
   const registry = await ctx.readRegistry();
   if (!registry[profile]) throw bad(`"${profile}" is not registered on this machine`);

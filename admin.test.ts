@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import {
-  createGrant, authorizeAdmin, redeemGrant, adminCredentialForBearer, adminRtcCredentials, grantLinks, grantStatus, addAdminTransport,
+  adminHttpProblem, createGrant, authorizeAdmin, redeemGrant, adminCredentialForBearer, adminRtcCredentials, grantLinks, grantStatus, addAdminTransport,
   originAllowed, corsHeaders, validateAdmin, emptyAdmin, adminBaseOf, type AdminConfig,
 } from "./admin.ts";
 import {
@@ -75,6 +75,18 @@ test("transports: reused unless another port is asked for; named for what they a
   expect(adminBaseOf(proxied)).toEqual({ kind: "http", url: "https://host.example.ts.net/rech-admin/api/" });
   expect(() => validateAdmin(c)).not.toThrow();
   expect(() => validateAdmin({ ...c, transports: [...c.transports, c.transports[0]] })).toThrow(/duplicate/);
+});
+
+test("admin sockets: loopback or Tailscale only; the key never crosses a LAN in the clear", () => {
+  for (const ok of ["127.0.0.1", "::1", "100.101.1.2", "fd7a:115c:a1e0::1"]) expect(adminHttpProblem(ok)).toBeNull();
+  for (const bad of ["192.168.1.4", "10.0.0.2", "0.0.0.0", "203.0.113.9"]) expect(adminHttpProblem(bad)).toMatch(/unencrypted/);
+  expect(() => addAdminTransport(emptyAdmin(), { kind: "http", host: "192.168.1.4" }, () => 40001)).toThrow(/--webrtc/);
+  const c = emptyAdmin();
+  createGrant(c, {});
+  expect(c.machine).toMatch(/^[\w-]{12}$/);
+  const id = c.machine;
+  createGrant(c, {});
+  expect(c.machine).toBe(id); // stable
 });
 
 test("a link's invite is redeemed once; the browser key it becomes uses the API; revoke and expiry end both", () => {

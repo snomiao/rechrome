@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, forgetKey, inApp, setConnection, takeKeyFromLocation, type State } from "./api";
-import { openAdmin, parseAdminBase, formatAdminBase, describeAdminBase, redeemAdmin } from "../../admin-client";
+import { openAdmin, parseAdminBase, parseAdminLink, formatAdminBase, describeAdminBase, redeemAdmin } from "../../admin-client";
 import { loadMachines, saveMachines, currentMachine, rememberCurrent, linkFromLocation, showBase, browserName, newId, type Machine } from "./machines";
 import { Shares } from "./views/Shares";
 import { Transports } from "./views/Transports";
@@ -38,9 +38,12 @@ function useToast() {
   return { notify, toastView: toast && <div className={`toast ${toast.tone}`} role="status">{toast.message}</div> };
 }
 
+// Set by vite: the hosted build (public/admin/) never takes a development #key=… link.
+declare const __HOSTED__: boolean;
+
 export function App() {
   // The app window (Tauri), a development tab with #key=…, or the hosted page.
-  const [mode] = useState(() => inApp ? "app" : takeKeyFromLocation() ? "dev" : "hosted");
+  const [mode] = useState(() => inApp ? "app" : !__HOSTED__ && takeKeyFromLocation() ? "dev" : "hosted");
   if (mode === "hosted") return <Hosted />;
   return <Panel failure={(f, retry) => mode === "dev" && f.status === 401 ? <NeedsKey /> : <div className="banner bad">Can't reach the daemon: {f.message}. {retry}</div>} />;
 }
@@ -64,6 +67,9 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
   }, [refresh]);
   useEffect(() => { try { localStorage.setItem("rech-ui-tab", tab); } catch { /* storage blocked */ } }, [tab]);
 
+  // An admin key never drives a browser itself (manage-api.ts refuses it): no Remote control tab.
+  const tabs = TABS.filter(t => t.id !== "control" || (state && state.caller !== "admin"));
+  const shown: Tab = tabs.some(t => t.id === tab) ? tab : "shares";
   const banner = error && failure(error, state ? "Retrying…" : "");
   if (banner && !state && error?.status === 401 && !switcher && !inApp) return <>{banner}</>;
   const pending = state?.shares.reduce((n, s) => n + (s.revokedAt ? 0 : s.devices.filter(d => !d.approved).length), 0) ?? 0;
@@ -73,8 +79,8 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
         <div className="brand"><span className="logo" aria-hidden>◐</span> rechrome</div>
         {switcher}
         <nav className="tabs" role="tablist">
-          {TABS.map(t => (
-            <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
+          {tabs.map(t => (
+            <button key={t.id} role="tab" aria-selected={shown === t.id} className={shown === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
               {t.label}{t.id === "shares" && pending > 0 && <span className="count" title="Devices waiting for approval">{pending}</span>}
             </button>
           ))}
@@ -85,11 +91,11 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
       {state?.chromeAccessProblem && <div className="banner warn">{state.chromeAccessProblem}</div>}
       <main>
         {!state ? <p className="empty">{error ? "Not connected." : "Loading…"}</p> : (
-          tab === "shares" ? <Shares state={state} refresh={refresh} notify={notify} />
-          : tab === "transports" ? <Transports state={state} refresh={refresh} notify={notify} />
-          : tab === "profiles" ? <Profiles state={state} refresh={refresh} notify={notify} />
-          : tab === "sessions" ? <Sessions state={state} refresh={refresh} notify={notify} />
-          : tab === "admin" ? <Admin state={state} refresh={refresh} notify={notify} />
+          shown === "shares" ? <Shares state={state} refresh={refresh} notify={notify} />
+          : shown === "transports" ? <Transports state={state} refresh={refresh} notify={notify} />
+          : shown === "profiles" ? <Profiles state={state} refresh={refresh} notify={notify} />
+          : shown === "sessions" ? <Sessions state={state} refresh={refresh} notify={notify} />
+          : shown === "admin" ? <Admin state={state} refresh={refresh} notify={notify} />
           : <Control state={state} refresh={refresh} notify={notify} />
         )}
       </main>
@@ -111,8 +117,20 @@ function NeedsKey() {
 
 // ---- the hosted page: several machines, each with this browser's own admin key ---------------
 
-export type Joining = { base: string; state: "working" | "failed"; message?: string; retry?: () => void };
+export type Joining = { base: string; state: "confirm" | "working" | "failed"; message?: string; retry?: () => void; accept?: () => void; cancel?: () => void };
 const attempted = new Set<string>(); // a link's invite is single-use: never try one twice
+
+/** Revoke an older key, but only on the machine the new one belongs to: ask it with the old key. */
+async function revokeIfSameMachine(old: Machine, machine: string): Promise<void> {
+  const base = parseAdminBase(old.base);
+  if (!base) return;
+  const conn = openAdmin(base, old.token, { timeoutMs: 8000 });
+  try {
+    const state = await conn.request("GET", "state");
+    if (state.status === 200 && state.data?.machine === machine && old.grant) await conn.request("POST", `admin/grants/${encodeURIComponent(old.grant)}/revoke`, {});
+  } catch { /* unreachable: the old key still expires on its own */ }
+  finally { conn.close(); }
+}
 
 /** Revoke this browser's key on its machine (best effort: the machine may be off). */
 export async function revokeOwn(m: Machine): Promise<void> {
@@ -156,11 +174,13 @@ function Hosted() {
     try {
       const r = await redeemAdmin(base, invite, browserName());
       const list = loadMachines();
-      // One key per machine and way in: a newer link replaces this browser's older key for it.
-      const replaced = list.filter(m => m.base === formatted && m.host === r.host);
-      const m: Machine = { id: newId(), base: formatted, token: r.token, label: r.label, grant: r.id, host: r.host, addedAt: Date.now() };
+      // One key per machine and way in: a newer link replaces this browser's older key for the same
+      // machine (by its random id, not its name, which whoever answers the link chooses). The old
+      // key is revoked only once its own machine confirms that id.
+      const replaced = r.machine ? list.filter(m => m.base === formatted && m.machine === r.machine) : [];
+      const m: Machine = { id: newId(), base: formatted, token: r.token, label: r.label, grant: r.id, host: r.host, machine: r.machine ?? undefined, addedAt: Date.now() };
       update([m, ...list.filter(x => !replaced.includes(x))]);
-      for (const old of replaced) void revokeOwn(old);
+      for (const old of replaced) void revokeIfSameMachine(old, r.machine!);
       setJoining(null);
       select(m.id);
       notify(`Added ${r.host ?? describeAdminBase(formatted)}`);
@@ -176,11 +196,23 @@ function Hosted() {
     }
   }, [notify, select, update]);
 
-  // The address bar: a link's invite is redeemed (and removed at once); a bare base focuses that machine.
+  // The address bar: a link's invite is removed at once and redeemed once the person says so (a
+  // link scanner that runs the page can't spend it); a bare base focuses that machine.
   useEffect(() => {
     const follow = () => {
       const { base, token } = linkFromLocation();
-      if (token) { showBase(base && parseAdminBase(base) ? base : undefined); void join(base, token); return; }
+      if (token) {
+        showBase(base && parseAdminBase(base) ? base : undefined);
+        if (attempted.has(token)) return;
+        setView("machines");
+        const parsed = base ? parseAdminBase(base) : null;
+        setJoining({
+          base: parsed ? formatAdminBase(parsed) : base ?? "", state: "confirm",
+          accept: () => void join(base, token),
+          cancel: () => setJoining(null),
+        });
+        return;
+      }
       const list = loadMachines();
       if (base) {
         const parsed = parseAdminBase(base);
@@ -236,9 +268,10 @@ function Hosted() {
         <main>
           <Machines machines={machines} current={current} joining={joining} wanted={wanted}
             onOpen={m => select(m.id)} onForget={forget} onLink={link => {
-              const parsed = /#/.test(link) ? link.slice(link.indexOf("#")) : "";
-              if (!parsed) { notify("Paste the whole admin link (it has #?base=…&token=…)", "bad"); return; }
-              location.hash = parsed; // the hashchange handler redeems it, as if the link was opened
+              // Pasting it here is the confirmation.
+              const parsed = parseAdminLink(link);
+              if (!parsed?.token) { notify("Paste the whole admin link (it has #?base=…&token=…)", "bad"); return; }
+              void join(parsed.base, parsed.token);
             }} />
         </main>
         {toastView}

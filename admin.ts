@@ -40,7 +40,9 @@ export type AdminGrant = {
   createdAt: number; expiresAt?: number; revokedAt?: number;
   browser?: AdminBrowser;
 };
-export type AdminConfig = { version: 1; transports: AdminTransport[]; grants: AdminGrant[]; origins?: string[] };
+/** machine: a random id, so a page can tell two machines apart whatever their names (never a secret
+ *  that grants anything; a page uses it only to decide which of its stored keys a new one replaces). */
+export type AdminConfig = { version: 1; machine?: string; transports: AdminTransport[]; grants: AdminGrant[]; origins?: string[] };
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
@@ -109,6 +111,16 @@ export function normalizeAdminPrefix(value = "/"): string {
   return `/${value.replace(/^\/+|\/+$/g, "")}/`.replace(/\/+/g, "/");
 }
 
+const TAILNET_V4 = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./;
+/** Why an admin HTTP socket can't listen on this address, or null. The key crosses the socket in
+ *  the clear, so only loopback (put HTTPS in front with --public-url) and Tailscale (WireGuard
+ *  encrypts it) are allowed; anything else should use WebRTC (end-to-end encrypted). */
+export function adminHttpProblem(host: string): string | null {
+  if (/^127\./.test(host) || host === "::1" || host === "localhost") return null;
+  if (TAILNET_V4.test(host) || /^fd7a:115c:a1e0:/i.test(host)) return null;
+  return `An admin socket on ${host} would send its key unencrypted over that network. Use --webrtc (end-to-end encrypted, no open port), --listen tailscale, or a loopback socket behind HTTPS (--public-url).`;
+}
+
 export type TransportSpec =
   | { kind: "http"; host: string; port?: number; prefix?: string; publicUrl?: string; name?: string }
   | { kind: "webrtc"; signal: string; ice?: IceServer[]; name?: string };
@@ -124,6 +136,8 @@ export function addAdminTransport(config: AdminConfig, spec: TransportSpec, pick
     config.transports.push(transport);
     return { transport, added: true };
   }
+  const problem = adminHttpProblem(spec.host);
+  if (problem) throw new Error(problem);
   const existing = config.transports.find(x => x.kind === "http" && x.host === spec.host && (spec.port === undefined || x.port === spec.port));
   if (existing) {
     if (spec.publicUrl !== undefined && existing.kind === "http") existing.publicUrl = spec.publicUrl || undefined;
@@ -155,6 +169,7 @@ export type NewGrantOptions = { label?: string; expiresAt?: number; inviteTtlMs?
 
 export function createGrant(config: AdminConfig, opts: NewGrantOptions = {}): AdminGrant {
   const now = opts.now ?? Date.now();
+  config.machine ??= randomBytes(9).toString("base64url");
   let label = opts.label?.trim().toLowerCase();
   if (label !== undefined) {
     if (!NAME.test(label)) throw new Error(`Admin link names use a-z, 0-9, "-" and "_" (up to 40); got "${label}"`);
@@ -256,7 +271,8 @@ export function adminRtcCredentials(config: AdminConfig, now = Date.now()): Admi
 // ---- CORS ---------------------------------------------------------------------------------------
 
 /** Pages that may call an admin HTTP socket: rechrome.pages.dev, any listed in admin.json, and
- *  pages served from this machine's loopback (they could read admin.json anyway). */
+ *  pages served from loopback (for developing the page). Every call still needs an admin key: CORS
+ *  only keeps other sites' pages from even trying. */
 export function originAllowed(origin: string, config: Pick<AdminConfig, "origins">): boolean {
   if ([...DEFAULT_ADMIN_ORIGINS, ...(config.origins ?? [])].some(o => o.replace(/\/+$/, "") === origin)) return true;
   try {

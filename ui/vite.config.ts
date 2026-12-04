@@ -56,6 +56,7 @@ export default defineConfig(({ mode }) => ({
   // Relative, so the same build works from the app's embedded assets and from /admin/.
   base: "./",
   plugins: [react(), printKeyedLink(m)],
+  define: { __HOSTED__: JSON.stringify(mode === "admin") },
   server: {
     host: "127.0.0.1",
     port: 5173,

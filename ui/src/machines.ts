@@ -1,11 +1,12 @@
 // The hosted page's saved machines (https://rechrome.pages.dev/admin/): each is a base (where the
 // daemon answers: http(s)://…/api/ or webrtc[:<signal>]) and this browser's own admin key for it.
 // Kept in this site's localStorage so the page can switch between several machines. A link's
-// token is a single-use invite: it is traded for the key right away (redeemAdmin) and removed
-// from the address bar, which keeps only #?base=… so a reload stays on that machine.
+// token is a single-use invite: it is removed from the address bar at once (which keeps only
+// #?base=… so a reload stays on that machine) and traded for the key (redeemAdmin) once the person
+// confirms.
 import { adminLink, parseAdminLink } from "../../admin-client";
 
-export type Machine = { id: string; base: string; token: string; label: string; grant?: string; host?: string; addedAt: number; lastUsed?: number };
+export type Machine = { id: string; base: string; token: string; label: string; grant?: string; host?: string; machine?: string; addedAt: number; lastUsed?: number };
 
 const KEY = "rech-admin-machines";
 const CURRENT = "rech-admin-current";

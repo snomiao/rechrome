@@ -86,12 +86,14 @@ test("admin links: single use, own sockets and rooms, the management API only, n
   const redeemed = await redeemAdmin(parseAdminBase(base!)!, invite!, "Test browser", { fetch: fromPage });
   expect(redeemed.token).toStartWith("rech1_admin_");
   expect(redeemed.label).toBe("admin");
+  expect(redeemed.machine).toMatch(/^[\w-]{12}$/); // a random id, so the page tells machines apart by more than a name
   await expect(redeemAdmin(parseAdminBase(base!)!, invite!, "Someone else")).rejects.toThrow(/already used \(by Test browser\)/);
 
   const conn = openAdmin(parseAdminBase(base!)!, redeemed.token, { fetch: fromPage });
   const state = await conn.request("GET", "state");
   expect(state.status).toBe(200);
   expect(state.data.caller).toBe("admin");
+  expect(state.data.machine).toBe(redeemed.machine);
   expect(state.data.profiles.map((p: any) => p.key)).toEqual(["a@example.com"]);
   expect(state.data.admin.grants).toEqual([expect.objectContaining({ label: "admin", status: "in use", self: true, browser: expect.objectContaining({ name: "Test browser" }) })]);
   expect(state.data.admin.transports[0]).toMatchObject({ kind: "http", base });
@@ -102,7 +104,10 @@ test("admin links: single use, own sockets and rooms, the management API only, n
   expect(share.status).toBe(200);
   expect(share.data.links[0].link).toContain("#rech1_invite_");
   expect((await conn.request("POST", "admin/grants", {})).status).toBe(403);
-  expect((await conn.request("POST", "control", { profile: "a@example.com", command: "tab-list" })).data.stdout).toContain("as Profile 1");
+  // It grants profile access but never drives a browser itself, not even through the API.
+  const control = await conn.request("POST", "control", { profile: "a@example.com", command: "tab-list" });
+  expect(control.status).toBe(403);
+  expect(control.data.error).toContain("never drives a browser");
 
   // ...and never opens a browser session itself, on any listener.
   const asAdmin = { authorization: `Bearer ${bearerOf(redeemed.token)}`, "content-type": "application/json" };

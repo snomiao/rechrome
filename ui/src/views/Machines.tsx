@@ -17,7 +17,13 @@ export function Machines({ machines, current, joining, wanted, onOpen, onForget,
     <>
       {joining && (
         <div className={`card status-card ${joining.state === "failed" ? "join-failed" : ""}`} role="status">
-          {joining.state === "working"
+          {joining.state === "confirm"
+            ? <>
+              <p><strong>Add the machine at {joining.base ? describeAdminBase(joining.base) : "this link"} to this browser?</strong></p>
+              <p className="muted">This admin link gives this browser whole-computer access to that machine's rechrome: every share, listener and profile. It works once; only add it if you made it, on a machine you manage.</p>
+              <div className="row end"><Button kind="ghost" onClick={joining.cancel}>Cancel</Button><Button kind="primary" onClick={joining.accept}>Add machine</Button></div>
+            </>
+            : joining.state === "working"
             ? <p>Connecting to {describeAdminBase(joining.base)}… <span className="muted">(over WebRTC this can take a few seconds)</span></p>
             : <><p><strong>Couldn't add {joining.base ? describeAdminBase(joining.base) : "this machine"}.</strong></p><p className="muted">{joining.message}</p>
               {joining.retry && <div className="row end"><Button kind="primary" onClick={joining.retry}>Try again</Button></div>}</>}
