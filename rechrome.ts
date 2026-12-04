@@ -5011,27 +5011,38 @@ async function status(): Promise<void> {
 }
 
 
+/** The settings app (ui/src-tauri): RECH_UI_BIN, a build in this checkout, or one on PATH. */
+function findSettingsApp(): string | undefined {
+  const ext = IS_WINDOWS ? ".exe" : "";
+  const candidates = [
+    process.env.RECH_UI_BIN,
+    join(import.meta.dir, "ui", `rechrome-settings${ext}`),
+    join(import.meta.dir, "ui", "src-tauri", "target", "release", `rechrome-settings${ext}`),
+    join(import.meta.dir, "ui", "src-tauri", "target", "debug", `rechrome-settings${ext}`),
+  ].filter(Boolean) as string[];
+  for (const c of candidates) if (existsSync(c)) return c;
+  return Bun.which(`rechrome-settings${ext}`) ?? undefined;
+}
+
 /**
- * `rech ui`: the share web UI is served by this machine's daemon on its local management listener.
- * The link carries the management key in its #fragment, which the browser never sends anywhere.
+ * `rech ui`: rechrome's settings open in their own native window (Tauri), never in a browser. The
+ * window reads the management key itself, so no browser tab, extension or shared Chrome profile
+ * can reach it.
  */
-async function openUi(opts: { print?: boolean }): Promise<void> {
+async function openUi(): Promise<void> {
   const management = (await readListeners().catch(() => null))?.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
   if (!management) throw new Error("No local rech daemon is configured on this machine. Set one up first: rech setup");
-  const base = `http://${listenerAddress(management)}${normalizePrefix(management.prefix)}`;
-  const status = await fetch(`${base}ui/`, { signal: AbortSignal.timeout(3000) }).then(r => r.status).catch(() => 0);
-  if (status === 0) throw new Error(`The daemon isn't answering at ${base}. Start it with rech serve daemon, then check rech status.`);
-  if (status === 404) console.error(`[rech] the daemon at ${base} doesn't serve the web UI: it runs an older rechrome, or ui/dist isn't built (bun run ui:build). After updating, restart only the daemon: oxmgr restart rechrome`);
-  const link = `${base}ui/#key=${management.key}`;
-  if (opts.print) { console.log(link); return; }
-  console.error(`[rech] opening the share web UI (the link holds this machine's management key; don't share it):\n  ${link}`);
-  openInDefaultApp(link);
+  const bin = findSettingsApp();
+  if (!bin) throw new Error("The rechrome settings app isn't built in this install. In the repo: bun run ui:build && bun run ui:app:build (needs Rust), or point RECH_UI_BIN at the binary.");
+  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore" });
+  child.unref();
+  console.log("Opened rechrome settings.");
 }
 
 export type SetupOptions = { profile?: string; token?: string; listen?: string; prefix?: string; port?: number; yes?: boolean; /** Called from `rech share`, which shares the profile itself. */ skipShare?: boolean };
 export type RechHandlers = {
   serve(action?: "daemon"): Promise<void> | void;
-  ui(opts: { print?: boolean }): Promise<void>;
+  ui(): Promise<void>;
   status(): Promise<void>;
   listListeners(): Promise<void>;
   addListener(name: string, opts: { listen: string; profile: string[]; port?: number; prefix?: string }): Promise<void>;
@@ -5141,9 +5152,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("yes", { alias: "y", type: "boolean", default: false, describe: "Approve installing a missing oxmgr without prompting" }),
       a => handlers.setup({ profile: a.name ?? a.profile, token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
     .command("status", "Is it working? The URL in use, the daemon, and the current profile", {}, () => handlers.status())
-    .command("ui", "Open the share web UI (profiles, transports, shares, sessions, remote control) from this machine's daemon", y => y
-      .option("print", { type: "boolean", default: false, describe: "Print the link instead of opening it (it holds the management key: keep it private)" }),
-      a => handlers.ui({ print: a.print }))
+    .command("ui", "Open rechrome settings in its own window: shares, transports, profiles, sessions, remote control", {}, () => handlers.ui())
     .command(["profile [name] [target]", "profiles [name] [target]"], "List Chrome profiles; `profile rm <name>` removes one from rech", y => y
       .positional("name", { type: "string", describe: "ls/list lists all (the default); rm/remove <name> removes a profile" })
       .positional("target", { type: "string", describe: "The profile to remove (with rm)" })

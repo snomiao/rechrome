@@ -30,7 +30,7 @@ export function Transports({ state, refresh, notify }: ViewProps) {
         {management && (
           <article className="card">
             <header><h3>{management.name}</h3><Badge tone="muted">management</Badge><ExposureBadge exposure={management.exposure} /></header>
-            <p className="hint">{management.address} · this page and every local rech command use it. It never leaves this machine.</p>
+            <p className="hint">{management.address} · this page and every local <code>rech</code> command use it. It never leaves this machine.</p>
           </article>
         )}
         {http.length === 0 && adding !== "http" && <Empty>No HTTP listeners. Shares can still use WebRTC.</Empty>}

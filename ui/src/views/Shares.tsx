@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
-import { api, fmtAgo, fmtDate, type Exposure, type Link, type Share, type State } from "../api";
+import { Fragment, useMemo, useState } from "react";
+import { api, fmtAgo, fmtDate, fmtDay, type Exposure, type Link, type Share, type State } from "../api";
 import type { ViewProps } from "../App";
-import { Badge, Button, ConfirmButton, CopyButton, Empty, ExposureBadge, Field, Picker, Section, Toggle } from "../ui";
+import { Badge, Button, ConfirmButton, CopyButton, Empty, ExposureBadge, Field, Picker, Section, Toggle, useWide } from "../ui";
 
 const EXPIRY = [["1d", "1 day"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["never", "Never"]] as const;
 
@@ -19,8 +19,12 @@ export function previewExposure(state: State, via: string[]): Exposure {
 export function Shares({ state, refresh, notify }: ViewProps) {
   const [creating, setCreating] = useState(false);
   const [fresh, setFresh] = useState<{ label: string; links: Link[] } | null>(null);
+  const wide = useWide();
   const active = state.shares.filter(s => !s.revokedAt);
   const revoked = state.shares.filter(s => s.revokedAt);
+  const list = (shares: Share[]) => wide
+    ? <SharesTable shares={shares} state={state} refresh={refresh} notify={notify} onLinks={(label, links) => setFresh({ label, links })} />
+    : <div className="cards">{shares.map(s => <ShareCard key={s.id} share={s} state={state} refresh={refresh} notify={notify} onLinks={(label, links) => setFresh({ label, links })} />)}</div>;
   return (
     <>
       {fresh && <LinksPanel title={`Invite for "${fresh.label}"`} links={fresh.links} onClose={() => setFresh(null)} />}
@@ -31,11 +35,11 @@ export function Shares({ state, refresh, notify }: ViewProps) {
       >
         {creating && <NewShare state={state} onCancel={() => setCreating(false)} onCreated={async (label, links) => { setCreating(false); setFresh({ label, links }); notify(`Share "${label}" created`); await refresh(); }} notify={notify} />}
         {active.length === 0 && !creating && <Empty>Nothing is shared yet.</Empty>}
-        <div className="cards">{active.map(s => <ShareCard key={s.id} share={s} state={state} refresh={refresh} notify={notify} onLinks={(label, links) => setFresh({ label, links })} />)}</div>
+        {active.length > 0 && list(active)}
       </Section>
       {revoked.length > 0 && (
         <Section title="Revoked" hint="These no longer work. Remove them to tidy up.">
-          <div className="cards">{revoked.map(s => <ShareCard key={s.id} share={s} state={state} refresh={refresh} notify={notify} onLinks={() => {}} />)}</div>
+          {list(revoked)}
         </Section>
       )}
     </>
@@ -99,22 +103,91 @@ function NewShare({ state, onCancel, onCreated, notify }: { state: State; onCanc
   );
 }
 
-function ShareCard({ share, state, refresh, notify, onLinks }: { share: Share; state: State; refresh: () => Promise<void>; notify: ViewProps["notify"]; onLinks: (label: string, links: Link[]) => void }) {
+type ShareProps = { share: Share; state: State; refresh: () => Promise<void>; notify: ViewProps["notify"]; onLinks: (label: string, links: Link[]) => void; embedded?: boolean };
+
+/** When a device of the share last used it (devices report at most every 10 minutes). */
+export function lastUsed(share: Pick<Share, "devices">): number | null {
+  return share.devices.reduce<number | null>((m, d) => d.lastSeen && (!m || d.lastSeen > m) ? d.lastSeen : m, null);
+}
+
+const statusTone = (s: Share) => s.revokedAt ? "muted" : s.status.includes("waiting") ? "warn" : s.active ? "ok" : "bad";
+
+type SortKey = "label" | "status" | "exposure" | "devices" | "lastUsed" | "expires";
+const SORT_VALUE: Record<SortKey, (s: Share) => string | number> = {
+  label: s => s.label,
+  status: s => s.status,
+  exposure: s => s.exposure.level,
+  devices: s => s.devices.length,
+  lastUsed: s => lastUsed(s) ?? 0,
+  expires: s => s.expiresAt ?? Number.MAX_SAFE_INTEGER,
+};
+
+function SharesTable({ shares, ...props }: Omit<ShareProps, "share"> & { shares: Share[] }) {
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "lastUsed", dir: -1 });
+  const [open, setOpen] = useState<string | null>(null);
+  const rows = [...shares].sort((a, b) => {
+    const x = SORT_VALUE[sort.key](a), y = SORT_VALUE[sort.key](b);
+    return (x < y ? -1 : x > y ? 1 : a.label.localeCompare(b.label)) * sort.dir;
+  });
+  const th = (key: SortKey, label: string) => (
+    <th aria-sort={sort.key === key ? (sort.dir === 1 ? "ascending" : "descending") : undefined}>
+      <button className="sort" onClick={() => setSort(s => ({ key, dir: s.key === key ? (s.dir === 1 ? -1 : 1) : key === "label" ? 1 : -1 }))}>
+        {label}<span className="arrow">{sort.key === key ? (sort.dir === 1 ? "▲" : "▼") : ""}</span>
+      </button>
+    </th>
+  );
+  const links = async (s: Share) => {
+    try { const r = await api<{ links: Link[] }>("GET", `shares/${s.id}/links`); props.onLinks(s.label, r.links); }
+    catch (e) { props.notify(e instanceof Error ? e.message : String(e), "bad"); }
+  };
+  return (
+    <div className="table-wrap">
+      <table className="table shares-table">
+        <thead><tr>
+          {th("label", "Share")}{th("status", "Status")}{th("exposure", "Exposes")}<th>Profiles</th><th>Transports</th>
+          {th("devices", "Devices")}{th("lastUsed", "Last used")}{th("expires", "Expires")}<th />
+        </tr></thead>
+        <tbody>{rows.map(s => {
+          const used = lastUsed(s), pending = s.devices.filter(d => !d.approved).length, isOpen = open === s.id;
+          return (
+            <Fragment key={s.id}>
+              <tr className={`share-row ${isOpen ? "open" : ""}`} onClick={e => { if (!(e.target as HTMLElement).closest("button")) setOpen(isOpen ? null : s.id); }}>
+                <td><button className="link strong" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : s.id)}>{s.label}</button></td>
+                <td><Badge tone={statusTone(s)}>{s.status}</Badge></td>
+                <td><ExposureBadge exposure={s.exposure} short /></td>
+                <td className="clip" title={s.profiles.join(", ")}>{s.profiles.join(", ")}</td>
+                <td className="clip" title={s.via.join(", ")}>{s.via.join(", ")}</td>
+                <td className="nowrap">{s.devices.length}/{s.maxDevices}{pending > 0 && <span className="pending" title="waiting for approval"> · {pending} waiting</span>}</td>
+                <td className="nowrap" title={used ? fmtDate(used) : "No device has used it yet"}>{fmtAgo(used)}</td>
+                <td className="nowrap" title={fmtDate(s.expiresAt)}>{fmtDay(s.expiresAt)}</td>
+                <td className="actions">{!s.revokedAt && <Button kind="ghost" title="Each link holds the invite secret" onClick={() => links(s)}>Links</Button>}</td>
+              </tr>
+              {isOpen && <tr className="detail"><td colSpan={9}><ShareCard share={s} {...props} embedded /></td></tr>}
+            </Fragment>
+          );
+        })}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function ShareCard({ share, state, refresh, notify, onLinks, embedded }: ShareProps) {
   const [editing, setEditing] = useState(false);
   const [profiles, setProfiles] = useState(share.profiles);
   const act = async (method: string, path: string, body?: unknown, done?: string) => {
     try { const r = await api<{ links?: Link[] }>(method, path, body); if (r?.links) onLinks(share.label, r.links); if (done) notify(done); await refresh(); }
     catch (e) { notify(e instanceof Error ? e.message : String(e), "bad"); }
   };
-  const tone = share.revokedAt ? "muted" : share.status.includes("waiting") ? "warn" : share.active ? "ok" : "bad";
   const registered = state.profiles.filter(p => p.registered).map(p => p.key);
   return (
-    <article className={`card share ${share.revokedAt ? "dim" : ""}`}>
-      <header>
-        <h3>{share.label}</h3>
-        <Badge tone={tone}>{share.status}</Badge>
-        <ExposureBadge exposure={share.exposure} />
-      </header>
+    <article className={`card share ${share.revokedAt ? "dim" : ""} ${embedded ? "embedded" : ""}`}>
+      {embedded
+        ? <p className="hint exposure-line"><ExposureBadge exposure={share.exposure} /> {share.exposure.detail}</p>
+        : <header>
+            <h3>{share.label}</h3>
+            <Badge tone={statusTone(share)}>{share.status}</Badge>
+            <ExposureBadge exposure={share.exposure} />
+          </header>}
       <dl>
         <dt>Profiles</dt>
         <dd>{editing
@@ -125,6 +198,7 @@ function ShareCard({ share, state, refresh, notify, onLinks }: { share: Share; s
         <dt>Transports</dt><dd>{share.via.join(", ")}</dd>
         <dt>Invite</dt>
         <dd>{share.reusable ? `reusable, ${share.redeemed} of ${share.maxDevices} redeemed` : `single-use, ${share.invite.used} of ${share.invite.maxDevices} devices`} · {share.invite.state}{share.invite.expiresAt ? ` (unused until ${fmtDate(share.invite.expiresAt)})` : ""}</dd>
+        <dt>Last used</dt><dd>{fmtAgo(lastUsed(share))}</dd>
         <dt>Expires</dt><dd>{fmtDate(share.expiresAt)}</dd>
         {share.approve && <><dt>Approval</dt><dd>each new device waits for you</dd></>}
       </dl>

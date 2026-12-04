@@ -6,7 +6,7 @@ import { newToken } from "./secret.ts";
 
 const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "record.ts", "scoped-upload.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "secret-rules/gitleaks.toml"];
 
-test("the share web UI and its API: management listener only, CRUD on shares and transports, remote control", async () => {
+test("the settings API: management listener only, CRUD on shares and transports, remote control, no browser page", async () => {
   const root = await mkdtemp(join(tmpdir(), "rech-manage-ui-"));
   const free = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") }); const p = s.port!; s.stop(true); return p; };
   const [mgmtPort, lanPort] = [free(), free()];
@@ -93,18 +93,8 @@ test("the share web UI and its API: management listener only, CRUD on shares and
     const sessions = (await (await call("GET", "state")).json()).sessions;
     expect(sessions.some((s: any) => s.name === "ui" && s.profile === "b@example.com")).toBe(true);
 
-    // The built pages: a clear message without ui/dist, then served with a strict CSP.
-    const missing = await fetch(`${base}/ui/`);
-    expect(missing.status).toBe(404);
-    expect(await missing.text()).toContain("bun run ui:build");
-    await mkdir(join(root, "ui", "dist", "assets"), { recursive: true });
-    await writeFile(join(root, "ui", "dist", "index.html"), "<!doctype html><title>rech</title>");
-    const page = await fetch(`${base}/ui/`);
-    expect(page.status).toBe(200);
-    expect(page.headers.get("content-security-policy")).toContain("default-src 'self'");
-    expect(page.headers.get("cache-control")).toBe("no-store");
-    expect((await fetch(`${base}/ui/%2e%2e%2f%2e%2e%2f.rechrome%2flisteners.json`)).status).toBe(403);
-    expect((await fetch(`${base}/ui`, { redirect: "manual" })).status).toBe(308);
+    // No page for browsers: the settings window (ui/src-tauri) holds the key, never a browser tab.
+    for (const path of ["/ui/", "/ui", "/ui/index.html"]) expect((await fetch(`${base}${path}`)).status).toBe(404);
   } finally {
     child.kill();
     await child.exited;

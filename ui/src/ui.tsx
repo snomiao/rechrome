@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Exposure } from "./api";
 
 export function Button(props: { onClick?: () => unknown; children: ReactNode; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; title?: string }) {
@@ -22,8 +22,26 @@ export function ConfirmButton(props: { onConfirm: () => Promise<void> | void; ch
     : <Button kind="ghost" title={props.title} onClick={() => { setArmed(true); setTimeout(() => setArmed(false), 4000); }}>{props.children}</Button>;
 }
 
-export function ExposureBadge({ exposure, compact }: { exposure: Exposure; compact?: boolean }) {
-  return <span className={`exposure lvl${exposure.level}`} title={exposure.detail}>{compact ? `L${exposure.level}` : exposure.label}</span>;
+const SHORT: Record<number, string> = { 3: "While connected", 4: "Page data readable", 5: "Credentials can leave", 7: "Whole computer" };
+
+export function ExposureBadge({ exposure, compact, short }: { exposure: Exposure; compact?: boolean; short?: boolean }) {
+  const text = compact ? `L${exposure.level}` : short ? SHORT[exposure.level] ?? exposure.label : exposure.label;
+  return <span className={`exposure lvl${exposure.level}`} title={`${exposure.label}: ${exposure.detail}`}>{text}</span>;
+}
+
+/** True while the window is at least `minWidth` wide. */
+export function useWide(minWidth = 900): boolean {
+  const query = `(min-width: ${minWidth}px)`;
+  const [wide, setWide] = useState(() => typeof matchMedia === "function" && matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const m = matchMedia(query);
+    const on = () => setWide(m.matches);
+    on();
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, [query]);
+  return wide;
 }
 
 export function Badge({ children, tone }: { children: ReactNode; tone?: "ok" | "warn" | "bad" | "muted" }) {

@@ -43,9 +43,9 @@ test("setup parses options in both --opt value and --opt=value forms, keeping nu
   expect((await run(["setup", "-y"]))[0][1]).toMatchObject({ yes: true });
 });
 
-test("ui opens the web UI, or prints its link with --print", async () => {
-  expect(await run(["ui"])).toEqual([["ui", { print: false }]]);
-  expect(await run(["ui", "--print"])).toEqual([["ui", { print: true }]]);
+test("ui opens the settings window and has no browser-link option", async () => {
+  expect(await run(["ui"])).toEqual([["ui"]]);
+  await expect(run(["ui", "--print"])).rejects.toThrow(/Unknown argument/);
   await expect(run(["ui", "extra"])).rejects.toThrow(/Unknown argument/);
 });
 

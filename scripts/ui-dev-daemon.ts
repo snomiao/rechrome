@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// A throwaway rech daemon for developing the share web UI (ui/) without touching your real setup:
+// A throwaway rechrome daemon for developing the share web UI (ui/) without touching your real setup:
 // a temporary HOME with example profiles, listeners and shares, on free loopback ports, and a fake
 // browser CLI (no Chrome is opened; screenshots are a generated image). Nothing here contacts a
 // signal server: the example shares use HTTP listeners only.
@@ -107,9 +107,9 @@ for (let i = 0; i < 100; i++) {
   await Bun.sleep(100);
 }
 console.log(`
-rech UI dev daemon (throwaway, fake browser) — HOME=${home}
-  built UI:  http://127.0.0.1:${mgmtPort}/ui/#key=${management.key}   (after bun run ui:build)
-  Vite dev:  HOME=${home} bun run ui:dev
+rechrome UI dev daemon (throwaway, fake browser) — HOME=${home}
+  Vite dev:  HOME=${home} bun run ui:dev     (prints a browser link for this throwaway daemon)
+  App:       HOME=${home} bun run ui:app     (with ui:dev running)
 Ctrl-C stops it.`);
 process.on("SIGINT", () => { child.kill(); process.exit(0); });
 process.on("SIGTERM", () => { child.kill(); process.exit(0); });

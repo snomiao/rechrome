@@ -1,5 +1,5 @@
-// The management API behind the share web UI (ui/). Served by `rech serve` under /api/ on the local
-// management listener only, with the management key. Everything that needs the CLI module
+// The management API behind the rechrome settings app (ui/, ui/src-tauri). Served by `rech serve`
+// under /api/ on the local management listener only, with the management key. Everything that needs the CLI module
 // (rechrome.ts) is injected through ManageCtx, so this file bundles on its own (bun build) and is
 // testable without a daemon.
 import { existsSync, readFileSync } from "node:fs";
@@ -424,26 +424,4 @@ export async function handleManageApi(req: Request, pathname: string, ctx: Manag
 /** True when the management API and pages may be served on this listener: loopback, all profiles. */
 export function canManage(listener: Pick<Listener, "profiles" | "host">): boolean {
   return listener.profiles === "*" && isLoopback(listener.host);
-}
-
-// ---- the built pages (ui/dist) ---------------------------------------------------------------
-
-export const UI_DIR = resolve(import.meta.dir, "ui", "dist");
-const UI_HEADERS = {
-  "content-security-policy": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-  "referrer-policy": "no-referrer",
-  "x-content-type-options": "nosniff",
-};
-
-/** /ui/… from ui/dist; the page holds no secrets (the key stays in the #fragment and the tab). */
-export async function serveUi(pathname: string, dir = UI_DIR): Promise<Response> {
-  if (pathname === "/ui") return new Response(null, { status: 308, headers: { location: "/ui/" } });
-  const rel = decodeURIComponent(pathname.slice("/ui/".length)) || "index.html";
-  const path = resolve(dir, rel);
-  if (path !== dir && !path.startsWith(dir + sep)) return new Response("Forbidden", { status: 403 });
-  const file = Bun.file(existsSync(path) && !path.endsWith(sep) ? path : resolve(dir, "index.html"));
-  if (!(await file.exists()))
-    return new Response("The rech web UI isn't built in this install. In the repo: bun run ui:build (or develop with bun run ui:dev).\n", { status: 404 });
-  const immutable = rel.startsWith("assets/");
-  return new Response(file, { headers: { ...UI_HEADERS, "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-store" } });
 }

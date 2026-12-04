@@ -11,7 +11,7 @@ export function Profiles({ state, refresh, notify }: ViewProps) {
   ];
   return (
     <>
-      <Section title="Registered profiles" hint="Profiles rech can drive: the Playwright MCP Bridge extension is installed and its token is saved here.">
+      <Section title="Registered profiles" hint="Profiles rechrome can drive: the Playwright MCP Bridge extension is installed and its token is saved here.">
         {registered.length === 0 ? <Empty>None yet. Register one with <code>rech setup &lt;profile&gt;</code>.</Empty> : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>Profile</th><th>Chrome name</th><th>Folder</th><th>Used by</th><th /></tr></thead>

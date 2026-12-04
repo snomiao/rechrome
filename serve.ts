@@ -34,7 +34,7 @@ import {
   addRtcListenerTo,
   rechromeVersion,
 } from "./rechrome.ts";
-import { handleManageApi, serveUi, canManage, type ManageCtx } from "./manage-api.ts";
+import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 
@@ -814,8 +814,8 @@ export async function serve() {
       const res = await handle(new Request("http://127.0.0.1/run", {
         method: "POST",
         headers: { authorization: `Bearer ${management.key}`, "content-type": "application/json" },
-        body: JSON.stringify({ args: [...args, `-s=${session}`], identity: { key: "rech-ui", label: "rech ui", profile }, env }),
-      }), management, () => "rech ui");
+        body: JSON.stringify({ args: [...args, `-s=${session}`], identity: { key: "rech-ui", label: "settings", profile }, env }),
+      }), management, () => "settings");
       return await res.json();
     },
     outputDir: workDir,
@@ -864,12 +864,9 @@ export async function serve() {
         } catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 403 }); }
       }
 
-      // The share web UI (ui/) and its API: only on the local management listener, never through
-      // a share credential or a scoped/remote listener.
-      if (reqUrl.pathname === "/ui" || reqUrl.pathname.startsWith("/ui/")) {
-        if (cred || !canManage(listener) || req.method !== "GET") return new Response("rech server: nothing at this path\n", { status: 404 });
-        return serveUi(reqUrl.pathname);
-      }
+      // The management API behind the rechrome settings app (ui/src-tauri): only on the local
+      // management listener, never through a share credential or a scoped/remote listener. No page
+      // is served to browsers: the settings window holds the key, not a browser tab.
       if (reqUrl.pathname.startsWith("/api/")) {
         if (cred || !canManage(listener)) return new Response("rech server: nothing at this path\n", { status: 404 });
         const denied = authCheck(req, key);

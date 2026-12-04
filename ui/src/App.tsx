@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, forgetKey, takeKeyFromLocation, type State } from "./api";
+import { api, ApiError, forgetKey, inApp, takeKeyFromLocation, type State } from "./api";
 import { Shares } from "./views/Shares";
 import { Transports } from "./views/Transports";
 import { Profiles } from "./views/Profiles";
@@ -24,7 +24,7 @@ function initialTab(): Tab {
 }
 
 export function App() {
-  const [hasKey] = useState(() => !!takeKeyFromLocation());
+  const [hasKey] = useState(() => inApp || !!takeKeyFromLocation());
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState<{ status: number; message: string } | null>(null);
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -47,13 +47,13 @@ export function App() {
   }, [hasKey, refresh]);
   useEffect(() => { try { localStorage.setItem("rech-ui-tab", tab); } catch { /* storage blocked */ } }, [tab]);
 
-  if (!hasKey || error?.status === 401) return <NeedsLink rejected={error?.status === 401} />;
+  if (!inApp && (!hasKey || error?.status === 401)) return <NeedsLink rejected={error?.status === 401} />;
 
   const pending = state?.shares.reduce((n, s) => n + (s.revokedAt ? 0 : s.devices.filter(d => !d.approved).length), 0) ?? 0;
   return (
     <div className="app">
       <header className="top">
-        <div className="brand"><span className="logo" aria-hidden>◐</span> rech <span className="muted">shares</span></div>
+        <div className="brand"><span className="logo" aria-hidden>◐</span> rechrome</div>
         <nav className="tabs" role="tablist">
           {TABS.map(t => (
             <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
@@ -82,11 +82,11 @@ export function App() {
 function NeedsLink({ rejected }: { rejected: boolean }) {
   return (
     <div className="needs-link">
-      <h1>rech shares</h1>
-      <p>{rejected ? "This page's key was rejected; the daemon's management key may have changed." : "This page needs the link that holds this machine's management key."}</p>
+      <h1>rechrome</h1>
+      <p>{rejected ? "This page's key was rejected." : "rechrome's settings open in their own window, not in a browser."}</p>
       <p>In a terminal on this machine, run:</p>
       <pre>rech ui</pre>
-      <p className="muted">It opens this page with the key in the link's #fragment, which never leaves your browser.</p>
+      <p className="muted">A browser tab is only for developing the page against a throwaway daemon (scripts/ui-dev-daemon.ts). Keeping the panel out of the browser means no browser session, extension or shared profile can reach your management key.</p>
       {rejected && <button className="btn ghost" onClick={() => { forgetKey(); location.reload(); }}>Forget the old key</button>}
     </div>
   );

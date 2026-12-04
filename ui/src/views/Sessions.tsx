@@ -15,7 +15,7 @@ function ownerLabel(owner: string, shares: ViewProps["state"]["shares"]) {
 
 export function Sessions({ state, refresh, notify }: ViewProps) {
   return (
-    <Section title="Browser sessions" hint="Tab groups rech is driving since the daemon started. Closing one closes its tabs.">
+    <Section title="Browser sessions" hint="Tab groups rechrome is driving since the daemon started. Closing one closes its tabs.">
       {state.sessions.length === 0 ? <Empty>No sessions yet.</Empty> : (
         <div className="table-wrap"><table className="table">
           <thead><tr><th>Session</th><th>Profile</th><th>Who</th><th>Last used</th><th /></tr></thead>

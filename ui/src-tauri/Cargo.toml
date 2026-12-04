@@ -1,0 +1,27 @@
+[package]
+name = "rechrome-settings"
+version = "0.1.0"
+edition = "2021"
+description = "The rechrome settings window: shares, transports, profiles, sessions and remote control"
+license = "MIT"
+
+[[bin]]
+name = "rechrome-settings"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[features]
+# Release builds embed ui/dist (bun run ui:build first); without it the window loads the Vite dev server.
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

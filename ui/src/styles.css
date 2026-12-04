@@ -54,8 +54,10 @@ main { max-width: 1120px; margin: 0 auto; padding: 20px; }
 .card dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 10px; }
 .card dt { color: var(--muted); }
 .card dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.card footer.actions, td.actions, .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-td.actions { justify-content: flex-end; }
+.card footer.actions, .actions:not(td) { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+/* Cells stay table cells: their buttons sit inline, right-aligned. */
+td.actions { text-align: right; white-space: nowrap; }
+td.actions > * + * { margin-left: 6px; }
 .card footer.actions { padding-top: 10px; border-top: 1px solid var(--border); }
 
 .form { display: grid; gap: 12px; margin-bottom: 12px; }
@@ -104,6 +106,19 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
 .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .table { width: 100%; border-collapse: collapse; }
 .devices { width: 100%; border-collapse: collapse; margin-bottom: 4px; }
+.shares-table td { white-space: nowrap; }
+.shares-table td.clip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.shares-table tr.share-row { cursor: pointer; }
+.shares-table tr.share-row:hover td, .shares-table tr.open td { background: var(--surface-2); }
+.shares-table tr.detail > td { background: var(--surface-2); padding: 4px 16px 14px; }
+.shares-table .pending { color: var(--warn); }
+th .sort { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; }
+th .sort:focus-visible { outline: 2px solid var(--accent); }
+th .arrow { font-size: 10px; min-width: 8px; }
+.link.strong { font-weight: 600; }
+.nowrap { white-space: nowrap; }
+.card.embedded { border: 0; box-shadow: none; padding: 0; background: transparent; }
+.exposure-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--surface-2); }
 tr:last-child td { border-bottom: 0; }

@@ -1,6 +1,8 @@
-// Talks to the daemon's management API (manage-api.ts). The management key arrives once in the
-// page's #fragment (`rech ui` prints that link), is kept in this tab's sessionStorage, and is
-// removed from the address bar so it isn't left in history or screenshots.
+// Talks to the daemon's management API (manage-api.ts).
+// In the rechrome app (ui/src-tauri) every call goes through the app's `api` command: Rust adds
+// the management key, so this page never holds it. In a browser (development only, against a
+// throwaway daemon: scripts/ui-dev-daemon.ts) the key arrives once in the #fragment, is kept in
+// this tab's sessionStorage, and is removed from the address bar.
 
 export type Exposure = { level: number; label: string; detail: string };
 export type Profile = { key: string; dir: string; name: string; email: string; managed: boolean; registered: boolean };
@@ -24,6 +26,11 @@ export type State = {
   shares: Share[]; sessions: Session[]; networks: Network[]; levels: Exposure[];
 };
 export type Link = { via: string; link: string };
+
+type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+const tauri = (globalThis as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+/** Running inside the rechrome app, not a browser tab. */
+export const inApp = !!tauri;
 
 const STORE = "rech-ui-key";
 
@@ -50,6 +57,13 @@ export class ApiError extends Error {
 }
 
 export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  if (tauri) {
+    try { return await tauri.invoke("api", { method, path, body: body ?? null }) as T; }
+    catch (e) {
+      const err = e as { status?: number; error?: string };
+      throw new ApiError(err?.status ?? 0, err?.error ?? String(e));
+    }
+  }
   const key = takeKeyFromLocation();
   if (!key) throw new ApiError(401, "No key");
   // The page lives at <listener prefix>ui/; the API sits beside it at <listener prefix>api/.
@@ -65,6 +79,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return data as T;
 }
 
+export const fmtDay = (ms?: number | null) => ms ? new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" }) : "never";
 export const fmtDate = (ms?: number | null) => ms ? new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never";
 export const fmtAgo = (ms?: number | null) => {
   if (!ms) return "never";

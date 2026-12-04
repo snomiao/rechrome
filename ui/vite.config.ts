@@ -1,11 +1,12 @@
-// The rech share web UI. `bun run ui:dev` serves it with hot reload at http://127.0.0.1:5173/ui/
-// and proxies /api to this machine's daemon (its local management listener, from
-// ~/.rechrome/listeners.json, or RECH_UI_TARGET). `bun run ui:build` writes ui/dist, which
-// `rech serve` serves at /ui/ (open it with `rech ui`).
+// The rechrome settings page. It ships inside the rechrome app (ui/src-tauri), never as a page a
+// browser can open. `bun run ui:dev` serves it with hot reload at http://127.0.0.1:5173/ for the
+// app's dev window (`bun run ui:app`), and proxies /api to a daemon for browser-based development
+// against a throwaway daemon (scripts/ui-dev-daemon.ts). `bun run ui:build` writes ui/dist, which
+// the app embeds.
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { readFileSync, realpathSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -32,10 +33,14 @@ function printKeyedLink(m: Management): Plugin {
       server.httpServer?.once("listening", () => {
         const address = server.httpServer?.address();
         const port = typeof address === "object" && address ? address.port : 5173;
-        const link = `http://127.0.0.1:${port}/ui/${m.key ? `#key=${m.key}` : ""}`;
+        // Only a throwaway daemon's key (scripts/ui-dev-daemon.ts makes its HOME under the temp
+        // folder) goes into a browser link; your real one stays in the app.
+        const real = (() => { try { return !realpathSync(process.env.HOME || homedir()).startsWith(realpathSync(tmpdir())); } catch { return true; } })();
         setTimeout(() => {
-          console.log(`\n  rech daemon: ${m.target}`);
-          console.log(m.key ? `  Open (secret link, holds the management key):\n  ${link}\n` : "  No local management listener found; run rech setup first, or set RECH_UI_TARGET.\n");
+          console.log(`\n  rechrome daemon: ${m.target}`);
+          if (real) console.log("  This is your real setup: open the page in the app window (bun run ui:app), not a browser.\n");
+          else if (m.key) console.log(`  Throwaway daemon, browser link:\n  http://127.0.0.1:${port}/#key=${m.key}\n`);
+          else console.log("  No local management listener found; run rech setup first, or set RECH_UI_TARGET.\n");
         }, 50);
       });
     },
@@ -47,7 +52,8 @@ const prefix = m.prefix.endsWith("/") ? m.prefix : `${m.prefix}/`;
 
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
-  base: "/ui/",
+  // Relative, so the same build works from the app's embedded assets.
+  base: "./",
   plugins: [react(), printKeyedLink(m)],
   server: {
     host: "127.0.0.1",
