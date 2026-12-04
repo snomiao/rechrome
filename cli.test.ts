@@ -59,6 +59,7 @@ test("setup takes the local daemon's scheme, port and key only from a loopback d
   expect(localDaemonBase("http://fixture-key@127.0.0.1:14000/?profile=me%40example.com", false))
     .toEqual({ protocol: "http", port: 14000, key: "fixture-key" });
   expect(localDaemonBase("https://localhost:14001/#key=fixture-key", false)).toEqual({ protocol: "https", port: 14001, key: "fixture-key" });
+  expect(localDaemonBase("http://fixture-key@[::1]:14002/", false)).toEqual({ protocol: "http", port: 14002, key: "fixture-key" });
 });
 
 test("setup falls back to RECH_TOKEN and rejects a flag without a value or an unknown flag", async () => {

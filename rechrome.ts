@@ -3995,7 +3995,7 @@ export function localDaemonBase(saved: string, tls: boolean): { protocol: "http"
   try {
     if (!shareLinkParts(saved)) {
       const { host, port, protocol, key } = parseUrl(saved);
-      if (isLoopback(host) || host === "localhost") return { protocol, port, key: key || undefined };
+      if (isLoopback(host.replace(/^\[(.*)\]$/, "$1")) || host === "localhost") return { protocol, port, key: key || undefined };
     }
   } catch {}
   return { protocol: tls ? "https" : "http", port: DEFAULT_PORT };
