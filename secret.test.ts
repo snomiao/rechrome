@@ -74,16 +74,15 @@ test("redaction hides tokens and legacy keys; the scanner pattern finds tokens i
 });
 
 test("the token patterns copied into pages match every token kind, and only whole tokens", async () => {
-  // public/share/index.html, public/index.html and serve.ts's link page can't import token.ts.
+  // serve.ts's link page can't import token.ts (the share page is bundled with it: share-page.ts).
   const tokens = [...TOKEN_KINDS.map(k => newToken(k)), formatToken(new Uint8Array(16).fill(9))];
-  for (const file of ["public/share/index.html", "serve.ts", "invite-page.ts"]) {
+  for (const file of ["serve.ts"]) {
     const src = await Bun.file(new URL(file, import.meta.url)).text();
     const literals = [...src.matchAll(/\/(\^#\(?rech1_[^/\n]*?\$)\//g)].map(m => new RegExp(m[1]!));
     expect(literals.length).toBeGreaterThan(0);
     for (const re of literals) {
       const accepted = tokens.filter(t => re.test(`#${t}`));
-      // invite-page.ts only shows host details for invites; the pages take every kind (and say which).
-      expect(accepted.length).toBeGreaterThanOrEqual(file === "invite-page.ts" ? 3 : 4);
+      expect(accepted.length).toBeGreaterThanOrEqual(4); // every kind (the page says which)
       expect(re.test(`#${tokens[0]!.slice(0, -1)}`)).toBe(false);
     }
   }

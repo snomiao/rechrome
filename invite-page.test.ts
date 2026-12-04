@@ -2,9 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { deriveRoom, fetchInviteInfo, inviteLines, renderInvite, type InviteResult, type PingInfo } from "./invite-page.ts";
 import { newToken, roomAuthOf, roomOf } from "./secret.ts";
-import { BUNDLE, sourceHash } from "./scripts/build-invite-page.ts";
+import { BUNDLE, sourceHash } from "./scripts/build-share-page.ts";
 
-test("the committed bundle is built from the current sources (bun run build-invite-page)", async () => {
+test("the committed bundle is built from the current sources (bun run build-share-page)", async () => {
   expect(readFileSync(BUNDLE, "utf8").split("\n")[0]).toContain(`source-sha256: ${await sourceHash()}`);
 });
 
@@ -15,9 +15,11 @@ test("the page's derivations equal the CLI's", async () => {
   }
 });
 
-test("the bundle and the landing page never build HTML from host data, and don't log", () => {
-  const source = readFileSync(new URL("./invite-page.ts", import.meta.url), "utf8");
-  expect(source).not.toMatch(/innerHTML|insertAdjacentHTML|document\.write|console\./);
+test("the page never builds HTML from host data, and doesn't log", () => {
+  for (const file of ["invite-page.ts", "share-page.ts", "share-page-ui.ts", "share-client.ts"]) {
+    const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+    expect(source).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|console\.|\beval\(|new Function/);
+  }
 });
 
 const text = (r: InviteResult) => inviteLines(r).map(l => l.text).join("\n");
