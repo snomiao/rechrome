@@ -270,7 +270,7 @@ export function redeemInvite(config: ShareConfig, shareId: string, name: string,
   const token = newToken("device");
   const device: Device = {
     id: credentialIdOf(token),
-    name: (name || "device").replace(/[^\w .@-]/g, "").slice(0, 40) || "device",
+    name: (name || "device").replace(/[^\w .:@-]/g, "").trim().slice(0, 40) || "device",
     token, addedAt: now, approved: !share.approve,
   };
   share.devices.push(device);

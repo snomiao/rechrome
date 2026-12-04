@@ -1,0 +1,6 @@
+# rechrome.pages.dev. Share pages (/share/) are opened by people and AI agents with a link someone
+# gave them; the settings page (/admin/) is nobody's business but its owner's.
+User-agent: *
+Allow: /
+Allow: /share/
+Disallow: /admin/
