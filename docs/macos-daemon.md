@@ -13,9 +13,12 @@ binary has **Full Disk Access**.
 - Resolving a profile email to its folder (`Profile 2`). The daemon now resolves
   registered profiles from `~/.rechrome/profiles.yaml` first, so this step no
   longer needs the Chrome folder.
-- Before connecting, the Playwright relay checks that the extension is installed in
-  the profile. Without access it reports `Playwright Extension not found`, even
-  when the extension is installed.
+- Before a connection without an extension token (the Allow-click flow), the
+  Playwright relay checks that the extension is installed in the profile. Without
+  access it reports `Playwright Extension not found`, even when the extension is
+  installed. Profiles registered by `rech setup` connect with their token, which
+  the extension checks itself, so the relay skips this check for them and they
+  connect without the grant.
 
 When the daemon cannot read the folder, it says so in three places, naming the
 binary that needs the grant:
@@ -42,6 +45,8 @@ first. Starting the managed daemon can replace its existing registration.
    connect.
 
 Full Disk Access is how macOS lifts this restriction for a command-line binary.
+Without it, registered profiles still connect (see above), but resolving profile
+names from Chrome's own files does not, and the warnings above stay.
 The full launchd → Chrome connection with the grant in place has not been tested
 end to end yet. If `rech open` still fails after step 4, use option B.
 
