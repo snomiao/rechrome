@@ -5011,9 +5011,27 @@ async function status(): Promise<void> {
 }
 
 
+/**
+ * `rech ui`: the share web UI is served by this machine's daemon on its local management listener.
+ * The link carries the management key in its #fragment, which the browser never sends anywhere.
+ */
+async function openUi(opts: { print?: boolean }): Promise<void> {
+  const management = (await readListeners().catch(() => null))?.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
+  if (!management) throw new Error("No local rech daemon is configured on this machine. Set one up first: rech setup");
+  const base = `http://${listenerAddress(management)}${normalizePrefix(management.prefix)}`;
+  const status = await fetch(`${base}ui/`, { signal: AbortSignal.timeout(3000) }).then(r => r.status).catch(() => 0);
+  if (status === 0) throw new Error(`The daemon isn't answering at ${base}. Start it with rech serve daemon, then check rech status.`);
+  if (status === 404) console.error(`[rech] the daemon at ${base} doesn't serve the web UI: it runs an older rechrome, or ui/dist isn't built (bun run ui:build). After updating, restart only the daemon: oxmgr restart rechrome`);
+  const link = `${base}ui/#key=${management.key}`;
+  if (opts.print) { console.log(link); return; }
+  console.error(`[rech] opening the share web UI (the link holds this machine's management key; don't share it):\n  ${link}`);
+  openInDefaultApp(link);
+}
+
 export type SetupOptions = { profile?: string; token?: string; listen?: string; prefix?: string; port?: number; yes?: boolean; /** Called from `rech share`, which shares the profile itself. */ skipShare?: boolean };
 export type RechHandlers = {
   serve(action?: "daemon"): Promise<void> | void;
+  ui(opts: { print?: boolean }): Promise<void>;
   status(): Promise<void>;
   listListeners(): Promise<void>;
   addListener(name: string, opts: { listen: string; profile: string[]; port?: number; prefix?: string }): Promise<void>;
@@ -5046,7 +5064,7 @@ export type RechHandlers = {
 const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
-export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "setup", "tray", "provision-profile", "uninstall"]);
+export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "setup", "tray", "provision-profile", "uninstall", "ui"]);
 
 const portOption = { type: "number", requiresArg: true, describe: "Listener port (1-65535)" } as const;
 
@@ -5123,6 +5141,9 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("yes", { alias: "y", type: "boolean", default: false, describe: "Approve installing a missing oxmgr without prompting" }),
       a => handlers.setup({ profile: a.name ?? a.profile, token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
     .command("status", "Is it working? The URL in use, the daemon, and the current profile", {}, () => handlers.status())
+    .command("ui", "Open the share web UI (profiles, transports, shares, sessions, remote control) from this machine's daemon", y => y
+      .option("print", { type: "boolean", default: false, describe: "Print the link instead of opening it (it holds the management key: keep it private)" }),
+      a => handlers.ui({ print: a.print }))
     .command(["profile [name] [target]", "profiles [name] [target]"], "List Chrome profiles; `profile rm <name>` removes one from rech", y => y
       .positional("name", { type: "string", describe: "ls/list lists all (the default); rm/remove <name> removes a profile" })
       .positional("target", { type: "string", describe: "The profile to remove (with rm)" })
@@ -5296,6 +5317,7 @@ if (import.meta.main) {
       const { serve } = await import("./serve.ts"); await serve();
     }, // foreground serve intentionally keeps its watcher alive
     status,
+    ui: openUi,
     listListeners, addListener, addWebrtcListener, removeListener, printProfileUri,
     listProfiles: async () => {
       const raw = process.env[ENV_KEY];

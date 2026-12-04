@@ -25,7 +25,7 @@ async function run(argv: string[]) {
   const handlers = Object.fromEntries(["serve", "status", "listListeners", "addListener", "removeListener", "listProfiles",
     "printProfileUri", "setup", "tray", "provisionProfile", "uninstall",
     "urlList", "shareProfiles", "removeProfile", "connect", "listenerPort", "allowListener", "denyListener", "rotateKey", "setListener",
-    "shareNew", "shareList", "shareDevices", "shareEdit", "session", "signalServe", "bridge"].map(n => [n, record(n)])) as unknown as RechHandlers;
+    "shareNew", "shareList", "shareDevices", "shareEdit", "session", "signalServe", "bridge", "ui"].map(n => [n, record(n)])) as unknown as RechHandlers;
   await rechCli(argv, handlers).exitProcess(false).parseAsync();
   return calls;
 }
@@ -41,6 +41,12 @@ test("setup parses options in both --opt value and --opt=value forms, keeping nu
     .toEqual([["setup", { profile: "18", token: "t", listen: "tailscale", prefix: "rechrome", port: 13776, yes: false }]]);
   expect((await run(["setup", "--yes"]))[0][1]).toMatchObject({ yes: true });
   expect((await run(["setup", "-y"]))[0][1]).toMatchObject({ yes: true });
+});
+
+test("ui opens the web UI, or prints its link with --print", async () => {
+  expect(await run(["ui"])).toEqual([["ui", { print: false }]]);
+  expect(await run(["ui", "--print"])).toEqual([["ui", { print: true }]]);
+  await expect(run(["ui", "extra"])).rejects.toThrow(/Unknown argument/);
 });
 
 test("setup takes the profile as a positional too, and rejects two different ones", async () => {

@@ -307,6 +307,31 @@ A link's key opens **every** profile its listener allows (`?profile=` only picks
 so give a profile its own listener when a link should reach only that one. `rech share ls`
 points out keys that cover several profiles. The local management listener is never shared.
 
+### The web UI
+
+```bash
+rech ui            # opens it in your browser; rech ui --print prints the link instead
+```
+
+The daemon serves a page at `/ui/` on its local management listener for everything above:
+profiles, HTTP listeners and WebRTC signal servers, shares (invites, devices waiting for
+approval, revoke), live sessions, and simple remote control of a profile (screenshot, element
+list, click, type). The link holds this machine's management key in its `#fragment`: keep it to
+yourself. The page and its API answer only on the loopback management listener, never through a
+share or a scoped listener.
+
+Each listener and share is labelled by what it really exposes, not by its nominal scope:
+
+| Label | What the other machine can do |
+|---|---|
+| Whole profile, while connected | Use any site the profile is signed in to; stops when you revoke |
+| Whole profile, page data readable | Also read page data with `eval` and copy it out; copies survive revoke |
+| Whole profile, credentials can leave | Also take cookies, secrets or headers; sessions keep working after revoke |
+| Whole computer | The local management listener: any code, any file, every profile |
+
+Control of a browser tab can navigate it to any site the profile is signed in to, so rech doesn't
+offer a "one tab" level once input is allowed.
+
 ## Setup reference
 
 ```bash
@@ -684,6 +709,15 @@ cd rechrome
 bun install       # `prepare` also builds vendor/ from vendor-src/, so the checkout has a working CLI
 bun link          # makes this checkout the global rechrome / rech
 bun run test      # rechrome's own tests (plain `bun test` also finds the vendored forks' suites)
+```
+
+The web UI (`ui/`, Vite + React) is built into `ui/dist` on publish. To work on it:
+
+```bash
+bun run ui:dev                  # hot reload at http://127.0.0.1:5173/ui/, /api proxied to your daemon
+bun scripts/ui-dev-daemon.ts    # or: a throwaway daemon with example data and a fake browser,
+HOME=<printed dir> bun run ui:dev   #   so your real ~/.rechrome is never touched
+bun run ui:check && bun run ui:build
 ```
 
 To use a different playwright-cli, set `PLAYWRIGHT_CLI=<cmd>` in `.env.local` (for example a

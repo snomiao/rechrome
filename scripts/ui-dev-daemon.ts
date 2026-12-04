@@ -1,0 +1,116 @@
+#!/usr/bin/env bun
+// A throwaway rech daemon for developing the share web UI (ui/) without touching your real setup:
+// a temporary HOME with example profiles, listeners and shares, on free loopback ports, and a fake
+// browser CLI (no Chrome is opened; screenshots are a generated image). Nothing here contacts a
+// signal server: the example shares use HTTP listeners only.
+//
+//   bun scripts/ui-dev-daemon.ts          # prints the HOME to run Vite with, then keeps running
+//   HOME=<that dir> bun run ui:dev         # in another terminal: hot-reloading UI against it
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
+import { newToken } from "../secret.ts";
+
+const repo = join(import.meta.dir, "..");
+const home = mkdtempSync(join(tmpdir(), "rech-ui-dev-"));
+const rech = join(home, ".rechrome");
+mkdirSync(rech, { recursive: true });
+
+const freePort = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") }); const p = s.port!; s.stop(true); return p; };
+const key = () => crypto.getRandomValues(new Uint8Array(18)).reduce((s, b) => s + b.toString(16).padStart(2, "0"), "");
+const [mgmtPort, lanPort, proxyPort] = [freePort(), freePort(), freePort()];
+const management = { name: "local", host: "127.0.0.1", port: mgmtPort, key: key(), profiles: "*" };
+
+writeFileSync(join(rech, "profiles.json"), JSON.stringify({
+  "work@example.com": { profileDir: "Profile 1", extensionId: "a".repeat(32), token: "dev-token-work" },
+  "home@example.com": { profileDir: "Default", extensionId: "a".repeat(32), token: "dev-token-home" },
+}), { mode: 0o600 });
+writeFileSync(join(rech, "listeners.json"), JSON.stringify({
+  version: 1,
+  listeners: [
+    management,
+    { name: "office-lan", host: "127.0.0.1", port: lanPort, key: key(), profiles: ["work@example.com"], prefix: "/" },
+    { name: "proxied", host: "127.0.0.1", port: proxyPort, key: key(), profiles: ["home@example.com"], prefix: "/rechrome/", publicUrl: "https://host.example.ts.net/rechrome/", eval: true },
+  ],
+}, null, 2), { mode: 0o600 });
+const now = Date.now(), day = 86_400_000;
+writeFileSync(join(rech, "shares.json"), JSON.stringify({
+  version: 1,
+  shares: [
+    { id: "a1b2c3d4", label: "alice", invite: newToken("invite"), inviteExpiresAt: now + day, inviteTtlMs: day, profiles: ["work@example.com"], via: ["office-lan"], createdAt: now - 3 * day, expiresAt: now + 27 * day, maxDevices: 2, approve: true,
+      devices: [
+        { id: "dev1", name: "alice-laptop", token: newToken("device"), addedAt: now - 2 * day, lastSeen: now - 3600_000, approved: true },
+        { id: "dev2", name: "alice-phone", token: newToken("device"), addedAt: now - 600_000, approved: false },
+      ] },
+    { id: "e5f6a7b8", label: "ci-bot", invite: newToken("reusable"), inviteExpiresAt: now + 7 * day, inviteTtlMs: 7 * day, reusable: true, redeemed: 0, profiles: ["home@example.com"], via: ["proxied"], createdAt: now - day, maxDevices: 100, approve: false, devices: [] },
+  ],
+}, null, 2), { mode: 0o600 });
+
+// Chrome's profile list, so the Profiles page shows an unregistered one too.
+const chrome = join(home, "Library/Application Support/Google/Chrome");
+mkdirSync(chrome, { recursive: true });
+writeFileSync(join(chrome, "Local State"), JSON.stringify({ profile: { info_cache: {
+  "Default": { user_name: "home@example.com", name: "Home" },
+  "Profile 1": { user_name: "work@example.com", name: "Work" },
+  "Profile 2": { user_name: "", name: "Guest-ish" },
+} } }));
+
+// A fake browser CLI: answers like playwright-cli, opens nothing.
+const png = (w: number, h: number) => {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (buf: Buffer) => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 0xff]! ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+  const rows: Buffer[] = [];
+  for (let y = 0; y < h; y++) {
+    const row = Buffer.alloc(1 + w * 3);
+    for (let x = 0; x < w; x++) {
+      const bar = y < 56, card = x > 80 && x < w - 80 && y > 120 && y < 360;
+      const [r, g, b] = bar ? [47, 111, 219] : card ? [255, 255, 255] : [236, 240, 246];
+      row[1 + x * 3] = r; row[2 + x * 3] = g; row[3 + x * 3] = b;
+    }
+    rows.push(row);
+  }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.concat(rows))), chunk("IEND", Buffer.alloc(0))]);
+};
+writeFileSync(join(home, "screenshot.png"), png(960, 540));
+writeFileSync(join(home, "fake-cli.ts"), `
+  import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+  const args = process.argv.slice(2).filter(a => !a.startsWith("-s="));
+  const cmd = args[0];
+  const stamp = Date.now();
+  mkdirSync(".playwright-cli", { recursive: true });
+  if (cmd === "screenshot") {
+    copyFileSync(${JSON.stringify(join(home, "screenshot.png"))}, \`.playwright-cli/page-\${stamp}.png\`);
+    console.log(\`### Result\\n- [Screenshot of viewport](.playwright-cli/page-\${stamp}.png)\`);
+  } else if (cmd === "snapshot") {
+    writeFileSync(\`.playwright-cli/page-\${stamp}.yml\`, [
+      '- banner [ref=e1]:', '  - link "Example Domain" [ref=e2]', '- main [ref=e3]:', '  - heading "Example Domain" [level=1] [ref=e4]',
+      '  - textbox "Search" [ref=e5]', '  - button "Go" [ref=e6]', '  - link "More information..." [ref=e7]',
+    ].join("\\n"));
+    console.log(\`### Snapshot\\n- [Snapshot](.playwright-cli/page-\${stamp}.yml)\`);
+  } else if (cmd === "tab-list") {
+    console.log("### Open tabs\\n- 0: (current) [Example Domain](https://example.com/)");
+  } else {
+    console.log(\`### Ran Playwright code\\n\\\`\\\`\\\`js\\n// \${args.join(" ")}\\n\\\`\\\`\\\`\\n### Page\\n- Page URL: https://example.com/\`);
+  }
+`);
+
+const child = Bun.spawn([process.execPath, join(repo, "rechrome.ts"), "serve"], {
+  cwd: home,
+  env: { ...process.env, HOME: home, USERPROFILE: home, RECHROME_URL: `http://${management.key}@127.0.0.1:${mgmtPort}`, PLAYWRIGHT_CLI: `${process.execPath} ${join(home, "fake-cli.ts")}`, RECH_TRAY: "0", RECH_SETUP_AGENT: "none", RECH_SERVE_MANAGED: "1" },
+  stdin: "ignore", stdout: "inherit", stderr: "inherit",
+});
+for (let i = 0; i < 100; i++) {
+  if (await fetch(`http://127.0.0.1:${mgmtPort}/ping`, { headers: { authorization: `Bearer ${management.key}` } }).then(r => r.ok).catch(() => false)) break;
+  await Bun.sleep(100);
+}
+console.log(`
+rech UI dev daemon (throwaway, fake browser) — HOME=${home}
+  built UI:  http://127.0.0.1:${mgmtPort}/ui/#key=${management.key}   (after bun run ui:build)
+  Vite dev:  HOME=${home} bun run ui:dev
+Ctrl-C stops it.`);
+process.on("SIGINT", () => { child.kill(); process.exit(0); });
+process.on("SIGTERM", () => { child.kill(); process.exit(0); });
+await child.exited;

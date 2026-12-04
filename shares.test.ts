@@ -25,6 +25,16 @@ test("a share starts as an invite that may only ping and redeem", () => {
   expect(credentialForBearer(config, "rb_nope")).toBeNull();
 });
 
+test("a malformed token in shares.json matches nothing and breaks nothing", () => {
+  const config = empty();
+  const bad = createShare(config, { label: "hand-edited", profiles: ["p"], via: ["webrtc"], now: NOW });
+  bad.invite = "rech1_invite_" + "1".repeat(28); // right shape, wrong checksum
+  bad.devices.push({ id: "d1", name: "x", token: "not-a-token", addedAt: NOW, approved: true });
+  const good = createShare(config, { label: "fine", profiles: ["p"], via: ["webrtc"], now: NOW });
+  expect(credentialForBearer(config, "rb_anything")).toBeNull();
+  expect(credentialForBearer(config, bearerOf(good.invite))?.share.label).toBe("fine");
+});
+
 test("redeeming uses the invite up; the device credential works, the invite no longer does", () => {
   const config = empty();
   const share = createShare(config, { label: "alice", profiles: ["p"], via: ["webrtc"], now: NOW });
