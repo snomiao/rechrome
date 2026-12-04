@@ -1,6 +1,8 @@
 import { test, expect } from "bun:test";
 import { join } from "path";
-import { buildSetupHtml, createSetupGuide } from "./rechrome.ts";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { buildSetupHtml, createSetupGuide, OPEN_EXTENSIONS_SCRIPT } from "./rechrome.ts";
 
 test("guide remains reachable after non-TTY stdin closes", async () => {
   const modulePath = join(import.meta.dir, "rechrome.ts"); // URL.pathname is "/C:/…" on Windows
@@ -83,4 +85,23 @@ test("guide renders the three-stage flow and safely escapes profile and path", (
   expect(html).not.toContain('Click the extension icon');
   expect(html).toContain('&lt;script&gt;profile&lt;/script&gt;');
   expect(html).not.toContain('<script>profile</script>');
+});
+
+test("the Extensions opener survives tabs closing under it: scan errors poll again, ids address the hit", () => {
+  // Indexing "tab N of w" failed with "Invalid index" when another session closed a tab mid-scan.
+  expect(OPEN_EXTENSIONS_SCRIPT).not.toMatch(/tab tabNumber/);
+  expect(OPEN_EXTENSIONS_SCRIPT).toContain("set w to window id winId");
+  expect(OPEN_EXTENSIONS_SCRIPT).toContain("close (tab id tabId of w)");
+  const scan = OPEN_EXTENSIONS_SCRIPT.slice(OPEN_EXTENSIONS_SCRIPT.indexOf("    try"), OPEN_EXTENSIONS_SCRIPT.indexOf("    end try"));
+  expect(scan).toContain("repeat with t in tabs of w");
+});
+
+test.skipIf(process.platform !== "darwin" || !existsSync("/Applications/Google Chrome.app"))("the Extensions opener AppleScript compiles against Chrome's dictionary", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rech-osa-"));
+  try {
+    writeFileSync(join(dir, "open.applescript"), OPEN_EXTENSIONS_SCRIPT);
+    const r = Bun.spawnSync(["osacompile", "-o", join(dir, "open.scpt"), join(dir, "open.applescript")], { stderr: "pipe" });
+    expect(r.stderr.toString()).toBe("");
+    expect(r.exitCode).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
