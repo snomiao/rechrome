@@ -227,7 +227,7 @@ free tier is 1,000 GB/month) in the daemon's environment, or share `--tailscale`
 **Keep links out of git.** `rech status`, `rech connect` and `rech share --save` warn when the file
 holding `RECHROME_URL` is committed, staged, not git-ignored, or readable by other users. Links
 use a `rech1_` prefix and a checksum, so secret scanners can match them:
-`\brech1_(?:(?:invite|reusable|device)_)?[1-9A-HJ-NP-Za-km-z]{28}\b` (links made before the
+`\brech1_(?:(?:invite|reusable|device|admin)_)?[1-9A-HJ-NP-Za-km-z]{28}\b` (links made before the
 labels have none).
 
 #### Listener links (reverse proxies)
@@ -307,19 +307,47 @@ A link's key opens **every** profile its listener allows (`?profile=` only picks
 so give a profile its own listener when a link should reach only that one. `rech share ls`
 points out keys that cover several profiles. The local management listener is never shared.
 
-### The settings window
+### The settings window, or the settings page
 
 ```bash
-rech ui            # opens rechrome settings in its own window
+rech ui                  # rechrome settings in their own window (Tauri)
+rech admin link          # or: a link that opens them at https://rechrome.pages.dev/admin/
+rech admin link --webrtc # … reachable from anywhere: no public IP or open port
 ```
 
-One window for everything above: profiles, HTTP listeners and WebRTC signal servers, shares
-(invites, devices waiting for approval, revoke), live sessions, and simple remote control of a
-profile (screenshot, element list, click, type). It is a native app (Tauri), not a page in your
-browser, on purpose: the window reads this machine's management key itself and keeps it out of the
-page, so no browser tab, extension or shared Chrome profile can reach it. The daemon serves its API
-only on the loopback management listener, never through a share or a scoped listener, and serves no
-page to browsers at all.
+One panel for everything above: profiles, HTTP listeners and WebRTC signal servers, shares
+(invites, devices waiting for approval, revoke), live sessions, simple remote control of a profile
+(screenshot, element list, click, type), and which browsers have admin access.
+
+`rech ui` is a native window that reads this machine's management key itself and keeps it out of
+the page. `rech admin link` prints a link like
+`https://rechrome.pages.dev/admin/#?base=http://127.0.0.1:13777/api/&token=rech1_admin_…`: the
+`base` says where the page reaches the machine (an HTTP socket's `/api/`, or `webrtc` for a room on
+the signal server), and the token is a **single-use invite**. The page removes it from the address
+bar at once (keeping only `#?base=…`, so a reload stays on that machine), asks "Add the machine at
+…?", and on Add trades it for this browser's own key. A second use of the link says it was already
+used (and by which browser). The page remembers several machines in the browser; open a link with
+`#?base=…` to jump to one.
+
+Admin access is **whole computer** (it can change every share and listener, and a share it makes
+can run code), so it is kept apart from sharing:
+
+- its own keys (`rech1_admin_…`, in `~/.rechrome/admin.json`), never a listener key or a share's;
+- its own transports: an admin socket answers the settings API (`/api/`) and nothing else, and an
+  admin WebRTC room is a separate room; share listeners and share rooms never answer `/api/`;
+- an admin key opens no browser session: `/run` and every profile route refuse it, on every
+  listener, and the page has no Remote control with it. It can make shares (profile access), and
+  those get their own invite links;
+- new admin links are made only on the machine itself (`rech admin link`, or the window's Admin
+  access tab), so a lost key can't make itself new ones. `rech admin ls` lists every browser
+  with access and when it was last used; `rech admin revoke <name>` ends one within a second.
+
+Opening an `http://127.0.0.1` link from the hosted page makes Chrome ask once whether the page
+may reach apps on your device (Local Network Access): allow it. For another machine use
+`--webrtc` (end-to-end encrypted), `--listen tailscale`, or a loopback socket behind HTTPS
+(`tailscale serve`, then `rech admin link --public-url https://<host>.ts.net/…`). An admin socket on
+a plain LAN address is refused: the key would cross that network unencrypted. Pages other than
+rechrome.pages.dev and loopback pages are refused; list more in `admin.json` as `"origins": [...]`.
 
 Each listener and share is labelled by what it really exposes, not by its nominal scope:
 
@@ -328,7 +356,7 @@ Each listener and share is labelled by what it really exposes, not by its nomina
 | Whole profile, while connected | Use any site the profile is signed in to; stops when you revoke |
 | Whole profile, page data readable | Also read page data with `eval` and copy it out; copies survive revoke |
 | Whole profile, credentials can leave | Also take cookies, secrets or headers; sessions keep working after revoke |
-| Whole computer | The local management listener: any code, any file, every profile |
+| Whole computer | The local management listener, and admin access: any code, any file, every profile |
 
 Control of a browser tab can navigate it to any site the profile is signed in to, so rechrome
 doesn't offer a "one tab" level once input is allowed.
@@ -712,7 +740,8 @@ bun link          # makes this checkout the global rechrome / rech
 bun run test      # rechrome's own tests (plain `bun test` also finds the vendored forks' suites)
 ```
 
-The settings window is `ui/` (Vite + React) inside `ui/src-tauri` (Tauri; needs Rust). To work on it:
+The settings page is `ui/` (Vite + React): inside `ui/src-tauri` (Tauri; needs Rust) for `rech ui`, and
+built into `public/admin/` (committed; Cloudflare Pages serves it) for rechrome.pages.dev/admin. To work on it:
 
 ```bash
 bun run ui:dev                  # Vite with hot reload at http://127.0.0.1:5173/
@@ -722,6 +751,7 @@ bun scripts/ui-dev-api.ts       # optional: the API on your real ~/.rechrome nex
 bun scripts/ui-dev-daemon.ts    # or: a throwaway daemon with example data and a fake browser;
                                 #   HOME=<printed dir> bun run ui:dev prints a browser link for it
 bun run ui:check && bun run ui:app:build   # type check, then a release build with the page embedded
+bun run build-admin-page        # rebuild public/admin/ after changing ui/ (a test checks it is fresh)
 ```
 
 To use a different playwright-cli, set `PLAYWRIGHT_CLI=<cmd>` in `.env.local` (for example a

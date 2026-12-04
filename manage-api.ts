@@ -1,5 +1,7 @@
-// The management API behind the rechrome settings app (ui/, ui/src-tauri). Served by `rech serve`
-// under /api/ on the local management listener only, with the management key. Everything that needs the CLI module
+// The management API behind the rechrome settings page (ui/): the app window (ui/src-tauri) and the
+// hosted page (https://rechrome.pages.dev/admin/). Served by `rech serve` under /api/ on the local
+// management listener (with its key), and on the admin sockets and rooms of admin.ts (with an
+// admin key), never through a share or a profile listener. Everything that needs the CLI module
 // (rechrome.ts) is injected through ManageCtx, so this file bundles on its own (bun build) and is
 // testable without a daemon.
 import { existsSync, readFileSync } from "node:fs";
@@ -9,8 +11,12 @@ import {
   setPublicUrl, rtcListeners, shareRtcListeners, parseIceUrl, iceLabel, planProfileRemoval, DEFAULT_RTC, LEGACY_RTC,
   type Listener, type ListenerConfig, type RtcListener, type IceServer,
 } from "./listeners.ts";
-import { readShares, updateShares, createShare, findShare, findDevice, inviteLink, inviteState, shareProblem, inviteProblem, parseDuration, type Share } from "./shares.ts";
+import { readShares, updateShares, createShare, findShare, findDevice, inviteLink, inviteState, shareProblem, inviteProblem, parseDuration, DEFAULT_SIGNAL, type Share } from "./shares.ts";
 import { newToken } from "./secret.ts";
+import {
+  readAdmin, updateAdmin, createGrant, findGrant, grantLinks, grantView, transportView, addAdminTransport,
+  ADMIN_PAGE, ADMIN_EXPIRES, ADMIN_INVITE_TTL,
+} from "./admin.ts";
 
 export type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
 export type ChromeProfile = { user_name?: string; name?: string };
@@ -19,6 +25,15 @@ export type SessionRow = { id: string; name: string; profile?: string; client: s
 export type RunResult = { status: number; stdout: string; stderr: string; files?: string[] };
 
 export type ManageCtx = {
+  /** Who is asking: this machine (the app window, through the local management key) or an admin
+   *  key of the hosted page (admin.ts). Only this machine may make new admin links. */
+  caller: { kind: "local" } | { kind: "admin"; grant: string };
+  /** This machine's name, so the hosted page can tell several machines apart. */
+  hostname: string;
+  /** Apply admin.json now instead of on the next periodic reload. */
+  reloadAdmin(): Promise<void>;
+  /** A free loopback port for a new admin socket. */
+  freeAdminPort(): number;
   version: string;
   readRegistry(): Promise<Record<string, TokenEntry>>;
   writeRegistry(registry: Record<string, TokenEntry>): Promise<void>;
@@ -114,12 +129,13 @@ function shareView(s: Share, config: ListenerConfig | null, now: number) {
 }
 
 export async function manageState(ctx: ManageCtx) {
-  const [registry, chrome, config, shares, networks] = await Promise.all([
+  const [registry, chrome, config, shares, networks, admin] = await Promise.all([
     ctx.readRegistry().catch(() => ({} as Record<string, TokenEntry>)),
     ctx.readChromeProfiles().catch(() => null),
     readListeners().catch(() => null),
     readShares().catch(() => ({ version: 1 as const, shares: [] as Share[] })),
     ctx.listenChoices().catch(() => [] as ListenChoice[]),
+    readAdmin().catch(() => null),
   ]);
   const now = Date.now();
   const registered = Object.entries(registry).map(([key, e]) => ({
@@ -132,6 +148,9 @@ export async function manageState(ctx: ManageCtx) {
   }));
   return {
     version: ctx.version,
+    host: ctx.hostname,
+    machine: admin?.machine ?? null,
+    caller: ctx.caller.kind,
     chromeAccessProblem: ctx.chromeAccessProblem() ?? null,
     profiles: [...registered, ...unregistered],
     listeners: (config?.listeners ?? []).map(listenerView),
@@ -140,6 +159,12 @@ export async function manageState(ctx: ManageCtx) {
     sessions: ctx.sessions(),
     networks: networks.map(n => ({ kind: n.kind, address: n.address, label: n.label })),
     levels: Object.values(EXPOSURE),
+    admin: {
+      page: ADMIN_PAGE,
+      transports: (admin?.transports ?? []).map(transportView),
+      grants: (admin?.grants ?? []).map(g => ({ ...grantView(g, now), self: ctx.caller.kind === "admin" && ctx.caller.grant === g.id }))
+        .sort((a, b) => Number(!a.active) - Number(!b.active) || b.createdAt - a.createdAt),
+    },
   };
 }
 
@@ -336,6 +361,50 @@ async function unregisterProfile(ctx: ManageCtx, key: string) {
   return { removed: plan.keys, listeners: plan.listeners };
 }
 
+// ---- admin links (admin.ts) ------------------------------------------------------------------
+
+function localOnly(ctx: ManageCtx, what: string) {
+  if (ctx.caller.kind !== "local") throw new HttpError(403, `${what} only on the machine itself (the settings window, or rech admin in a terminal), so a lost admin key can't make itself new ones.`);
+}
+
+async function newGrant(ctx: ManageCtx, body: any) {
+  localOnly(ctx, "New admin links are made");
+  const expires = parseDuration(typeof body.expires === "string" && body.expires ? body.expires : ADMIN_EXPIRES);
+  const ttl = parseDuration(typeof body.inviteTtl === "string" && body.inviteTtl ? body.inviteTtl : ADMIN_INVITE_TTL);
+  const label = body.label ? str(body.label, "label") : undefined;
+  const result = await updateAdmin(c => {
+    if (body.webrtc) addAdminTransport(c, { kind: "webrtc", signal: typeof body.webrtc === "string" ? body.webrtc : DEFAULT_SIGNAL });
+    if (!c.transports.length || body.local) addAdminTransport(c, { kind: "http", host: "127.0.0.1" }, () => ctx.freeAdminPort());
+    const now = Date.now();
+    const grant = createGrant(c, { label, expiresAt: expires ? now + expires : undefined, inviteTtlMs: ttl, now });
+    return { grant: grantView(grant, now), links: grantLinks(grant, c) };
+  });
+  await ctx.reloadAdmin().catch(() => {});
+  return result;
+}
+
+async function editGrant(ctx: ManageCtx, id: string, action: "revoke" | "delete") {
+  const result = await updateAdmin(c => {
+    const grant = findGrant(c, id);
+    if (action === "delete") { c.grants = c.grants.filter(g => g !== grant); return { removed: grant.id }; }
+    grant.revokedAt ??= Date.now();
+    return { grant: grantView(grant) };
+  });
+  await ctx.reloadAdmin().catch(() => {});
+  return result;
+}
+
+async function removeAdminTransport(ctx: ManageCtx, name: string) {
+  localOnly(ctx, "Admin transports are removed");
+  const result = await updateAdmin(c => {
+    if (!c.transports.some(t => t.name === name)) throw new HttpError(404, `No admin transport "${name}"`);
+    c.transports = c.transports.filter(t => t.name !== name);
+    return { removed: name };
+  });
+  await ctx.reloadAdmin().catch(() => {});
+  return result;
+}
+
 // ---- remote control --------------------------------------------------------------------------
 
 /** What the page may ask for: browser commands only, never code or host paths. */
@@ -357,6 +426,8 @@ export function controlArgs(body: any): { profile: string; session: string; args
 }
 
 async function control(ctx: ManageCtx, body: any) {
+  // An admin key may grant profile access (a share), never use it itself.
+  if (ctx.caller.kind !== "local") throw new HttpError(403, "Remote control isn't available with an admin key: it never drives a browser itself. Make a share for the machine you want to drive from (Shares → New share).");
   const { profile, session, args } = controlArgs(body);
   const registry = await ctx.readRegistry();
   if (!registry[profile]) throw bad(`"${profile}" is not registered on this machine`);
@@ -413,6 +484,10 @@ export async function handleManageApi(req: Request, pathname: string, ctx: Manag
       result = { closed: name };
     }
     else if (area === "control" && method === "POST") result = await control(ctx, body);
+    else if (area === "admin" && name === "grants" && !action && method === "POST") result = await newGrant(ctx, body);
+    else if (area === "admin" && name === "grants" && action && sub === "revoke" && method === "POST") result = await editGrant(ctx, action, "revoke");
+    else if (area === "admin" && name === "grants" && action && !sub && method === "DELETE") result = await editGrant(ctx, action, "delete");
+    else if (area === "admin" && name === "transports" && action && !sub && method === "DELETE") result = await removeAdminTransport(ctx, action);
     else throw new HttpError(404, `No API at ${method} ${pathname}`);
     return Response.json(result, { headers: { "cache-control": "no-store" } });
   } catch (error) {
@@ -421,7 +496,8 @@ export async function handleManageApi(req: Request, pathname: string, ctx: Manag
   }
 }
 
-/** True when the management API and pages may be served on this listener: loopback, all profiles. */
+/** True when the management API may be served on this listener: loopback, all profiles. Admin
+ *  sockets and rooms (admin.ts) serve it too, with admin keys, through serve.ts's adminHandle. */
 export function canManage(listener: Pick<Listener, "profiles" | "host">): boolean {
   return listener.profiles === "*" && isLoopback(listener.host);
 }

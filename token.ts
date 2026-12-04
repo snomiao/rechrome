@@ -8,11 +8,12 @@ const BODY_LEN = 22, SUM_LEN = 6;
 export const SECRET_BYTES = 16;
 /** What a token is for, written into it so a person (and the invite page) can tell before
  *  anything is contacted: `rech1_invite_…` is used up as devices redeem it, `rech1_reusable_…`
- *  enrolls devices until it expires, `rech1_device_…` is one device's own credential. The label is
+ *  enrolls devices until it expires, `rech1_device_…` is one device's own credential, and
+ *  `rech1_admin_…` opens the settings page (admin.ts): never a browser session. The label is
  *  covered by the checksum but not by the derivations: it never changes the room or the bearer, and
  *  the host's records, not the label, decide what a token may do. Tokens minted before labels
  *  (`rech1_<28>`) stay valid. */
-export const TOKEN_KINDS = ["invite", "reusable", "device"] as const;
+export const TOKEN_KINDS = ["invite", "reusable", "device", "admin"] as const;
 export type TokenKind = (typeof TOKEN_KINDS)[number];
 const KIND = `(?:(?:${TOKEN_KINDS.join("|")})_)?`;
 /** Matches a token anywhere in text (logs, files); for scanners and redaction. The pages that
@@ -52,7 +53,7 @@ const CRC_TABLE = (() => {
 })();
 export function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
-  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff]! ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 const u32 = (n: number) => new Uint8Array([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);

@@ -1,6 +1,7 @@
 import { receiveUpload, readRequestJson } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
-import { readListeners, listenerAddress, listenerUrl, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, type Listener } from "./listeners.ts";
+import { readListeners, listenerAddress, listenerUrl, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
+import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
@@ -9,7 +10,7 @@ import { windowsSessionWarning } from "./daemon-manager.ts";
 import { createHash, randomBytes, X509Certificate } from "crypto";
 import { mkdirSync, lstatSync, statSync, chmodSync, unlinkSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
 import { join, resolve, relative, isAbsolute, sep } from "path";
-import { tmpdir } from "os";
+import { tmpdir, hostname } from "os";
 import {
   log,
   parseUrl,
@@ -753,6 +754,9 @@ export async function serve() {
   // Shares (shares.json) are reloaded with the listeners below. sessionOwners remembers which
   // credential drove each session, for `rech session ls` and for closing a revoked share's sessions.
   let shares: ShareConfig = { version: 1, shares: [] };
+  // Admin access (admin.ts, ~/.rechrome/admin.json): the hosted settings page's own tokens,
+  // sockets and rooms. Reloaded with the shares below.
+  let admin: AdminConfig = emptyAdmin();
   const sessionOwners = new Map<string, { owner: string; label: string; profile?: string; name: string; lastUsed: number }>();
   const deviceSeen = new Map<string, number>();
   const noteDeviceUse = (cred: Credential & { kind: "device" }) => {
@@ -777,7 +781,14 @@ export async function serve() {
 
   // What the management API (manage-api.ts) needs from this daemon. `management` is the listener
   // the request came in on; UI remote control runs through it like a local client would.
-  const manageCtx = (management: Listener): ManageCtx => ({
+  const manageCtx = (management: Listener, caller: ManageCtx["caller"]): ManageCtx => ({
+    caller,
+    hostname: hostname().replace(/\.local$/, ""),
+    reloadAdmin: () => reloadAdmin(),
+    freeAdminPort: () => {
+      const used = admin.transports.flatMap(t => t.kind === "http" ? [{ port: t.port }] : []);
+      return freeListenerPort({ listeners: [...policies.values(), ...used] as Listener[] });
+    },
     version: rechromeVersion(),
     readRegistry: () => readTokenRegistry(),
     writeRegistry: registry => writeTokenRegistry(registry),
@@ -839,6 +850,12 @@ export async function serve() {
       // share credential (an invite or a device, see shares.ts) offered on this transport. A
       // share narrows the listener to the share's own profiles.
       const presented = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+      // An admin key (admin.ts) only ever reaches the settings API on its own sockets and rooms:
+      // it may mint profile access, but is never itself a way into a profile or a browser session.
+      if (presented && !safeEqual(presented, listener.key) && adminCredentialForBearer(admin, presented)) {
+        const message = "This is a management key for the settings page (rechrome.pages.dev/admin); it never opens a browser session. Make a share for that: rech share <profile>.";
+        return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, error: message }, { status: 403 });
+      }
       const cred = presented && !safeEqual(presented, listener.key) ? credentialForBearer(shares, presented) : null;
       if (cred) {
         const route = reqUrl.pathname === "/ping" ? "ping" : reqUrl.pathname === "/redeem" ? "redeem" : "use";
@@ -871,7 +888,7 @@ export async function serve() {
         if (cred || !canManage(listener)) return new Response("rech server: nothing at this path\n", { status: 404 });
         const denied = authCheck(req, key);
         if (denied) return denied;
-        return handleManageApi(req, reqUrl.pathname, manageCtx(listener));
+        return handleManageApi(req, reqUrl.pathname, manageCtx(listener, { kind: "local" }));
       }
 
       if (reqUrl.pathname === "/profiles") {
@@ -941,7 +958,7 @@ export async function serve() {
         if (scoped || !reqUrl.searchParams.get("deep"))
           return Response.json({
             ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem,
-            ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError } : {}),
+            ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError, adminApi: 1 } : {}),
             ...(cred ? {
               share: cred.share.label, kind: cred.kind, ...(cred.kind === "device" ? { device: { id: cred.device.id, name: cred.device.name, approved: cred.device.approved } } : { invite: inviteState(cred.share) }), expiresAt: cred.share.expiresAt,
               profileInfo: await profileInfo(cred.share.profiles), sessions: shareSessions(cred.share, sessionOwners, liveSessions()),
@@ -1589,6 +1606,103 @@ export async function serve() {
     return handle(new Request(req, { headers }), webrtcListener(listenerName), () => "webrtc");
   }, log);
 
+  // ---- admin access (admin.ts): the hosted settings page, on its own sockets and rooms ----------
+  // Nothing here goes through handle(): an admin socket or room answers /api/* and nothing else,
+  // and only to an admin key. Share credentials and listener keys are unknown here.
+  const localManagement = () => [...policies.values()].find(l => l.profiles === "*" && isLoopback(l.host));
+  const adminSeen = new Map<string, number>();
+  const noteAdminUse = (cred: AdminCredential) => {
+    if (cred.kind !== "browser") return;
+    const now = Date.now();
+    if (now - (adminSeen.get(cred.grant.id) ?? cred.browser.lastSeen ?? 0) < 10 * 60_000) return;
+    adminSeen.set(cred.grant.id, now);
+    void updateAdmin(c => { const g = c.grants.find(x => x.id === cred.grant.id); if (g?.browser) g.browser.lastSeen = now; })
+      .catch(error => log(`could not record admin use: ${error}`));
+  };
+  const adminHandle = async (req: Request, via: { name: string; prefix?: string }, rtcToken?: string): Promise<Response> => {
+    const origin = req.headers.get("origin");
+    const cors = origin && originAllowed(origin, admin) ? corsHeaders(origin, req) : undefined;
+    const reply = (res: Response) => { if (cors) for (const [k, v] of Object.entries(cors)) res.headers.set(k, v); res.headers.set("cache-control", "no-store"); return res; };
+    // A page from anywhere else is refused even with a key: only the settings page drives this.
+    if (origin && !cors) return new Response(`rech admin: pages from ${origin} may not use this. To allow one, add it to "origins" in ~/.rechrome/admin.json.\n`, { status: 403 });
+    if (req.method === "OPTIONS") return reply(new Response(null, { status: 204 }));
+    let path = new URL(req.url).pathname;
+    const prefix = normalizeAdminPrefix(via.prefix);
+    if (prefix !== "/" && path.startsWith(prefix)) path = "/" + path.slice(prefix.length);
+    if (!path.startsWith("/api/")) return reply(new Response("rech admin: nothing here; this address only serves the settings API (/api/)\n", { status: 404 }));
+    const presented = rtcToken ? bearerOf(rtcToken) : req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+    const cred = adminCredentialForBearer(admin, presented);
+    if (!cred) return reply(Response.json({ error: "Not an admin key for this machine: it was revoked or removed, or it belongs to another machine." }, { status: 401 }));
+    const route = path === "/api/redeem" ? "redeem" : "api";
+    const denial = authorizeAdmin(cred, route);
+    if (denial) return reply(Response.json({ error: denial.message }, { status: denial.status }));
+    if (route === "redeem") {
+      if (req.method !== "POST") return reply(Response.json({ error: "Redeem with POST." }, { status: 405 }));
+      const { name } = await req.json().catch(() => ({})) as { name?: string };
+      try {
+        const redeemed = await updateAdmin(c => redeemGrant(c, cred.grant.id, String(name ?? "")));
+        // Open the browser key's room now, not on the next 1 s reload: the page uses it right away.
+        await reloadAdmin().catch(error => log(`admin.json reload rejected: ${error}`));
+        log(`admin link ${redeemed.grant.label} opened by ${redeemed.name} via ${via.name}`);
+        return reply(Response.json({ token: redeemed.token, id: redeemed.grant.id, label: redeemed.grant.label, host: hostname().replace(/\.local$/, ""), machine: admin.machine ?? null }));
+      } catch (error) { return reply(Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 403 })); }
+    }
+    noteAdminUse(cred);
+    const management = localManagement();
+    if (!management) return reply(Response.json({ error: "This machine has no local management listener; run rech setup on it." }, { status: 503 }));
+    return reply(await handleManageApi(req, path, manageCtx(management, { kind: "admin", grant: cred.grant.id })));
+  };
+  const adminRtc = new WebrtcHost((req, token, listenerName) => adminHandle(req, { name: listenerName ?? "webrtc" }, token), log);
+  const adminServers = new Map<string, { server: ReturnType<typeof Bun.serve>; transport: AdminHttp }>();
+  const adminBindErrors = new Map<string, string>();
+  const adminAddress = (t: AdminHttp) => `${t.host.includes(":") ? `[${t.host}]` : t.host}:${t.port}`;
+  const reconcileAdmin = () => {
+    const wanted = new Map(admin.transports.filter((t): t is AdminHttp => t.kind === "http").map(t => [adminAddress(t), t]));
+    for (const [address, entry] of adminServers) {
+      if (!wanted.has(address)) { entry.server.stop(false); adminServers.delete(address); log(`admin: stopped serving ${address}`); }
+    }
+    for (const [address, transport] of wanted) {
+      const live = adminServers.get(address);
+      if (live) { live.transport = transport; continue; }
+      try {
+        if (servers.has(address)) throw new Error("a listener already uses this address");
+        const unsafe = adminHttpProblem(transport.host);
+        if (unsafe) throw new Error(unsafe);
+        const entry = { transport } as { server: ReturnType<typeof Bun.serve>; transport: AdminHttp };
+        entry.server = Bun.serve({
+          hostname: transport.host, port: transport.port,
+          error(err) { log(`admin: unhandled error: ${err.message}`); return Response.json({ error: err.message }, { status: 500 }); },
+          fetch: req => adminHandle(req, entry.transport),
+        });
+        adminServers.set(address, entry);
+        adminBindErrors.delete(address);
+        log(`admin: settings API on ${address} (${transport.name})`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (adminBindErrors.get(address) !== message) log(`admin: can't serve "${transport.name}" on ${address}: ${message}`);
+        adminBindErrors.set(address, message);
+      }
+    }
+  };
+  let appliedAdmin = "";
+  const reloadAdmin = async () => {
+    const next = await readAdmin();
+    const now = Date.now();
+    // Expiry is time-based: fold "live right now" into the fingerprint, as for shares.
+    const fingerprint = JSON.stringify(next) + JSON.stringify(next.grants.map(g => [!!grantProblem(g, now), !!(g.inviteExpiresAt && now >= g.inviteExpiresAt)]));
+    const unbound = next.transports.some(t => t.kind === "http" && !adminServers.has(adminAddress(t)));
+    if (fingerprint === appliedAdmin && !unbound) return;
+    admin = next;
+    appliedAdmin = fingerprint;
+    reconcileAdmin();
+    const rtc = next.transports.flatMap(t => t.kind === "webrtc" ? [t] : []);
+    const rooms = adminRtcCredentials(next, now).flatMap(c => rtc.map(t => ({
+      token: c.token, signal: t.signal, listener: t.name, ...(t.ice?.length ? { ice: t.ice } : {}),
+      label: `admin ${c.grant.label}${c.kind === "invite" ? " (link)" : ""} via ${t.name}`,
+    })));
+    adminRtc.sync(rooms);
+  };
+
   const startServer = (initial: Listener, reusePort = false) => Bun.serve({
     hostname: initial.host,
     port: initial.port,
@@ -1711,6 +1825,8 @@ export async function serve() {
   };
   await reload(true);
   await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
+  await reloadAdmin().catch(error => log(`admin.json rejected: ${error}`));
+  let adminError = "";
   let reloading = false;
   let lastError = "";
   setInterval(async () => {
@@ -1718,6 +1834,8 @@ export async function serve() {
     reloading = true;
     // Independent: a broken listeners.json must not freeze revocations (and vice versa).
     try { await reloadShares(); } catch (error) { log(`shares.json reload rejected; previous shares retained: ${error}`); }
+    try { await reloadAdmin(); adminError = ""; }
+    catch (error) { if (String(error) !== adminError) log(`admin.json reload rejected; previous admin access retained: ${error}`); adminError = String(error); }
     try { await reload(); lastError = ""; }
     catch (error) {
       const message = String(error);

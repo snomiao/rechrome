@@ -148,12 +148,20 @@ tr:last-child td { border-bottom: 0; }
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); padding: 10px 16px; border-radius: var(--radius); background: var(--text); color: var(--bg); box-shadow: 0 4px 16px rgba(0, 0, 0, .2); z-index: 10; }
 .toast.bad { background: var(--bad); color: #fff; }
 
+.switcher { width: auto; max-width: 280px; padding: 5px 8px; font-size: 13px; }
+.help pre { background: var(--surface-2); border: 1px solid var(--border); padding: 10px 12px; border-radius: var(--radius); overflow-x: auto; }
+.help p { margin: 6px 0; }
+.status-card { margin-bottom: 20px; }
+.status-card p { margin: 4px 0; }
+.join-failed { border-color: var(--bad); }
+tr.dim td { opacity: .65; }
 .needs-link { max-width: 520px; margin: 12vh auto; padding: 0 16px; }
 .needs-link pre { background: var(--surface); border: 1px solid var(--border); padding: 10px 12px; border-radius: var(--radius); }
 
 @media (max-width: 760px) {
   .top { flex-wrap: wrap; padding: 10px 16px; gap: 8px; }
   .tabs { order: 3; flex-basis: 100%; }
+  .switcher { max-width: none; flex: 1; }
   main { padding: 16px; }
   .control { grid-template-columns: 1fr; }
   .card dl { grid-template-columns: 1fr; }

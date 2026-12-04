@@ -1,8 +1,9 @@
-// The rechrome settings page. It ships inside the rechrome app (ui/src-tauri), never as a page a
-// browser can open. `bun run ui:dev` serves it with hot reload at http://127.0.0.1:5173/ for the
-// app's dev window (`bun run ui:app`), and proxies /api to a daemon for browser-based development
+// The rechrome settings page. It ships twice: inside the rechrome app (ui/src-tauri), and as the
+// hosted page https://rechrome.pages.dev/admin/, which reaches a machine with an admin link
+// (admin.ts). `bun run ui:dev` serves it with hot reload at http://127.0.0.1:5173/ for the app's
+// dev window (`bun run ui:app`), and proxies /api to a daemon for browser-based development
 // against a throwaway daemon (scripts/ui-dev-daemon.ts). `bun run ui:build` writes ui/dist, which
-// the app embeds.
+// the app embeds; `bun run build-admin-page` (vite --mode admin) writes public/admin/ for Pages.
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { readFileSync, realpathSync } from "node:fs";
@@ -50,11 +51,12 @@ function printKeyedLink(m: Management): Plugin {
 const m = management();
 const prefix = m.prefix.endsWith("/") ? m.prefix : `${m.prefix}/`;
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   root: fileURLToPath(new URL(".", import.meta.url)),
-  // Relative, so the same build works from the app's embedded assets.
+  // Relative, so the same build works from the app's embedded assets and from /admin/.
   base: "./",
   plugins: [react(), printKeyedLink(m)],
+  define: { __HOSTED__: JSON.stringify(mode === "admin") },
   server: {
     host: "127.0.0.1",
     port: 5173,
@@ -62,5 +64,8 @@ export default defineConfig({
       "/api": { target: m.target, changeOrigin: true, rewrite: path => prefix === "/" ? path : `${prefix.slice(0, -1)}${path}` },
     },
   },
-  build: { outDir: "dist", emptyOutDir: true, sourcemap: false },
-});
+  build: mode === "admin"
+    // The hosted page is committed (Pages serves public/ as is): stable names keep its diffs small.
+    ? { outDir: "../public/admin", emptyOutDir: true, sourcemap: false, rollupOptions: { output: { entryFileNames: "assets/admin.js", chunkFileNames: "assets/[name].js", assetFileNames: "assets/admin[extname]" } } }
+    : { outDir: "dist", emptyOutDir: true, sourcemap: false },
+}));
