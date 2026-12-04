@@ -12,15 +12,16 @@ Built on top of [playwright-multi-tab](https://github.com/snomiao/playwright-mul
 - **Session isolation** — each git worktree gets its own browser session (tab group) automatically
 - **Per-project files** — screenshots, downloads and tab recordings land in `<project>/.rechrome/output/`
 - **Share through any proxy** — Tailscale Serve, Caddy, nginx, cloudflared; one command on the client to connect
-- **Security** — per-listener keys and profile allowlists, scoped remote commands, path traversal protection ([read this first](#security))
+- **Security** — per-listener keys and profile allowlists, scoped remote commands, path traversal protection ([read this first](#share-security))
 
-## Security
+## Share security
 
 > [!WARNING]
-> **rechrome is a developer tool, not for people without a technical background.** It hands control
-> of a real, signed-in Chrome profile to whoever holds one of its keys, and its admin access reaches
-> the whole computer. Don't install it unless you have a security model in mind: who gets which key,
-> what that key can reach, and how you take it back.
+> **rechrome is a developer tool, not for people without a technical background.** Its job is to share
+> a real, signed-in Chrome profile with agents and other machines: whoever holds one of its keys
+> controls that profile, and its admin access reaches the whole computer. Don't install it unless
+> you have a security model in mind: who gets which key, what that key can reach, and how you take
+> it back.
 >
 > **The risk is per Chrome profile.** Whoever drives a profile through rechrome (you, a script, an AI
 > agent, a teammate on a share link) acts as every account signed in to it. So the person who owns
