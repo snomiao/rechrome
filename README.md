@@ -46,6 +46,12 @@ Built on top of [playwright-multi-tab](https://github.com/snomiao/playwright-mul
 - **An invite link works from any browser.** Its page (rechrome.pages.dev/share/) has a Connect
   button, so anyone holding the link, an AI agent included, can control the profile from any
   browser with nothing to install ([details](#let-an-online-agent-use-your-chrome)).
+- **What a link holder does is audited**, from the terminal or that page alike. Every command
+  (which share and device, the page it acted on, ok / error / refused), every refused key (a flood
+  from one address is one entry and a count) and every change to a share or admin link is recorded
+  on this computer only, without typed text or secrets. Review it in the **Audit** tab of the
+  settings (`rech ui`, or `rech admin link` → rechrome.pages.dev/admin/); see
+  [Audit](#the-settings-window-or-the-settings-page).
 
 **Chrome's own prompts.** Tested through the extension bridge on Chromium:
 
@@ -188,7 +194,7 @@ rech read-cookie d acme.slack.com --allow-domain acme.slack.com | slack auth coo
 | Where | What |
 | --- | --- |
 | `<project>/.rechrome/` | this project's `.env.local` (its `RECHROME_URL`) and `output/` (screenshots, downloads). Git-ignores itself. |
-| `~/.rechrome/` | machine-wide: registered profiles, listeners and keys, the extension, daemon logs |
+| `~/.rechrome/` | machine-wide: registered profiles, listeners and keys, the extension, daemon logs, the audit trail (`audit.jsonl`) |
 
 `<project>` is the git worktree root (submodules count as their parent project), or the current
 directory outside git. rechrome reads `RECHROME_URL` from the nearest `.rechrome/.env.local` or
@@ -390,7 +396,7 @@ rech admin link --webrtc # … reachable from anywhere: no public IP or open por
 
 One panel for everything above: profiles, HTTP listeners and WebRTC signal servers, shares
 (invites, devices waiting for approval, revoke), live sessions, simple remote control of a profile
-(screenshot, element list, click, type), and which browsers have admin access.
+(screenshot, element list, click, type), the audit trail, and which browsers have admin access.
 
 `rech ui` is a native window that reads this machine's management key itself and keeps it out of
 the page. `rech admin link` prints a link like
@@ -421,6 +427,28 @@ may reach apps on your device (Local Network Access): allow it. For another mach
 (`tailscale serve`, then `rech admin link --public-url https://<host>.ts.net/…`). An admin socket on
 a plain LAN address is refused: the key would cross that network unencrypted. Pages other than
 rechrome.pages.dev and loopback pages are refused; list more in `admin.json` as `"origins": [...]`.
+
+**Audit.** The Audit tab shows what every client did with this computer's Chrome, newest first, and
+refreshes while it is open. Filter it by share, device and profile; each row links to its share,
+and a share's **Activity** button opens its rows. It records:
+
+- each browser command: when, which share and device (or which listener key), the transport
+  (LAN, Tailscale, WebRTC, this machine, or a proxy) and address, the profile and session, the
+  command with its non-secret arguments (refs, keys, URLs with query values masked), the page it
+  acted on, and the result: ok, error, or refused with the reason (a revoked share, a device
+  waiting for approval, a command the listener doesn't allow, an unknown key, an admin key);
+- secret-handling commands (`fill-secret`, `read-secret`, `read-cookie`, `read-storage`,
+  `read-headers`, uploads) as events with names only;
+- share and admin-link changes: created, new invite, renewed, revoked, expired, deleted; an invite
+  redeemed or refused (a second use means the link leaked); devices approved and removed; admin
+  links made, opened and revoked; and every change an admin key makes, with which key.
+
+Never recorded: tokens, keys, passwords, cookie or storage values, the text typed with `fill`,
+`type` and the like (only its length), URL query values. The daemon's log uses the same masking.
+The trail stays on this computer in `~/.rechrome/audit.jsonl` (mode 0600, append-only; it rotates at
+8 MB and keeps three older files; entries older than 90 days are no longer shown). Only the settings
+window and admin keys can read it (`GET /api/audit?share=&device=&profile=&kind=&since=&before=&limit=`);
+share listeners and share rooms never serve it.
 
 Each listener and share is labelled by what it really exposes, not by its nominal scope:
 

@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { api, fmtAgo, fmtDate, fmtDay, type Exposure, type Link, type Share, type State } from "../api";
 import type { ViewProps } from "../App";
 import { Badge, Button, ConfirmButton, CopyButton, Empty, ExposureBadge, Field, Picker, Section, Toggle, useWide } from "../ui";
@@ -16,15 +16,22 @@ export function previewExposure(state: State, via: string[]): Exposure {
   return worst;
 }
 
-export function Shares({ state, refresh, notify }: ViewProps) {
+export function Shares({ state, refresh, notify, go, focus }: ViewProps) {
   const [creating, setCreating] = useState(false);
   const [fresh, setFresh] = useState<{ label: string; links: Link[] } | null>(null);
   const wide = useWide();
+  // Another tab (Audit) asked to show one share: open it and bring it into view.
+  const focused = focus?.split("@")[0] ?? null;
+  useEffect(() => {
+    if (!focused) return;
+    const t = setTimeout(() => document.getElementById(`share-${focused}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
+    return () => clearTimeout(t);
+  }, [focus]);
   const active = state.shares.filter(s => !s.revokedAt);
   const revoked = state.shares.filter(s => s.revokedAt);
   const list = (shares: Share[]) => wide
-    ? <SharesTable shares={shares} state={state} refresh={refresh} notify={notify} onLinks={(label, links) => setFresh({ label, links })} />
-    : <div className="cards">{shares.map(s => <ShareCard key={s.id} share={s} state={state} refresh={refresh} notify={notify} onLinks={(label, links) => setFresh({ label, links })} />)}</div>;
+    ? <SharesTable shares={shares} state={state} refresh={refresh} notify={notify} go={go} focused={focused} onLinks={(label, links) => setFresh({ label, links })} />
+    : <div className="cards">{shares.map(s => <ShareCard key={s.id} share={s} state={state} refresh={refresh} notify={notify} go={go} focused={focused === s.id} onLinks={(label, links) => setFresh({ label, links })} />)}</div>;
   return (
     <>
       {fresh && <LinksPanel title={`Invite for "${fresh.label}"`} links={fresh.links} onClose={() => setFresh(null)} />}
@@ -103,7 +110,7 @@ function NewShare({ state, onCancel, onCreated, notify }: { state: State; onCanc
   );
 }
 
-type ShareProps = { share: Share; state: State; refresh: () => Promise<void>; notify: ViewProps["notify"]; onLinks: (label: string, links: Link[]) => void; embedded?: boolean };
+type ShareProps = { share: Share; state: State; refresh: () => Promise<void>; notify: ViewProps["notify"]; onLinks: (label: string, links: Link[]) => void; embedded?: boolean; go?: ViewProps["go"]; focused?: boolean };
 
 /** When a device of the share last used it (devices report at most every 10 minutes). */
 export function lastUsed(share: Pick<Share, "devices">): number | null {
@@ -122,9 +129,10 @@ const SORT_VALUE: Record<SortKey, (s: Share) => string | number> = {
   expires: s => s.expiresAt ?? Number.MAX_SAFE_INTEGER,
 };
 
-function SharesTable({ shares, ...props }: Omit<ShareProps, "share"> & { shares: Share[] }) {
+function SharesTable({ shares, focused, ...props }: Omit<ShareProps, "share" | "focused"> & { shares: Share[]; focused: string | null }) {
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "lastUsed", dir: -1 });
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(focused);
+  useEffect(() => { if (focused && shares.some(s => s.id === focused)) setOpen(focused); }, [focused]);
   const rows = [...shares].sort((a, b) => {
     const x = SORT_VALUE[sort.key](a), y = SORT_VALUE[sort.key](b);
     return (x < y ? -1 : x > y ? 1 : a.label.localeCompare(b.label)) * sort.dir;
@@ -151,7 +159,7 @@ function SharesTable({ shares, ...props }: Omit<ShareProps, "share"> & { shares:
           const used = lastUsed(s), pending = s.devices.filter(d => !d.approved).length, isOpen = open === s.id;
           return (
             <Fragment key={s.id}>
-              <tr className={`share-row ${isOpen ? "open" : ""}`} onClick={e => { if (!(e.target as HTMLElement).closest("button")) setOpen(isOpen ? null : s.id); }}>
+              <tr id={`share-${s.id}`} className={`share-row ${isOpen ? "open" : ""} ${focused === s.id ? "focused" : ""}`} onClick={e => { if (!(e.target as HTMLElement).closest("button")) setOpen(isOpen ? null : s.id); }}>
                 <td><button className="link strong" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : s.id)}>{s.label}</button></td>
                 <td><Badge tone={statusTone(s)}>{s.status}</Badge></td>
                 <td><ExposureBadge exposure={s.exposure} short /></td>
@@ -171,7 +179,7 @@ function SharesTable({ shares, ...props }: Omit<ShareProps, "share"> & { shares:
   );
 }
 
-function ShareCard({ share, state, refresh, notify, onLinks, embedded }: ShareProps) {
+function ShareCard({ share, state, refresh, notify, onLinks, embedded, go, focused }: ShareProps) {
   const [editing, setEditing] = useState(false);
   const [profiles, setProfiles] = useState(share.profiles);
   const act = async (method: string, path: string, body?: unknown, done?: string) => {
@@ -180,7 +188,7 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded }: SharePr
   };
   const registered = state.profiles.filter(p => p.registered).map(p => p.key);
   return (
-    <article className={`card share ${share.revokedAt ? "dim" : ""} ${embedded ? "embedded" : ""}`}>
+    <article id={embedded ? undefined : `share-${share.id}`} className={`card share ${share.revokedAt ? "dim" : ""} ${embedded ? "embedded" : ""} ${focused ? "focused" : ""}`}>
       {embedded
         ? <p className="hint exposure-line"><ExposureBadge exposure={share.exposure} /> {share.exposure.detail}</p>
         : <header>
@@ -220,6 +228,7 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded }: SharePr
         </table>
       )}
       <footer className="actions">
+        {go && <Button kind="ghost" title="What its devices did, in the Audit tab" onClick={() => go("audit", share.id)}>Activity</Button>}
         {!share.revokedAt && <>
           <Button kind="ghost" onClick={() => act("GET", `shares/${share.id}/links`)} title="Each link holds the invite secret">Show invite links</Button>
           <ConfirmButton confirm="New invite? Old link stops" onConfirm={() => act("POST", `shares/${share.id}/rotate`, undefined, "New invite made; the old link no longer works")}>New invite</ConfirmButton>

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { newToken } from "../secret.ts";
+import { appendAudit, type NewAuditEntry } from "../audit.ts";
 
 const repo = join(import.meta.dir, "..");
 const home = mkdtempSync(join(tmpdir(), "rech-ui-dev-"));
@@ -46,6 +47,26 @@ writeFileSync(join(rech, "shares.json"), JSON.stringify({
     { id: "e5f6a7b8", label: "ci-bot", invite: newToken("reusable"), inviteExpiresAt: now + 7 * day, inviteTtlMs: 7 * day, reusable: true, redeemed: 0, profiles: ["home@example.com"], via: ["proxied"], createdAt: now - day, maxDevices: 100, approve: false, devices: [] },
   ],
 }, null, 2), { mode: 0o600 });
+
+// An audit trail to look at in the Audit tab: what alice's laptop did, a refusal, lifecycle events.
+const lan = { listener: "office-lan", transport: "lan" as const, addr: "192.0.2.10" };
+const laptop = { auth: "device" as const, share: { id: "a1b2c3d4", label: "alice" }, device: { id: "dev1", name: "alice-laptop" }, profile: "work@example.com", session: "3f9a1c2e-review", client: "repo#review@main" };
+const seed: NewAuditEntry[] = [
+  { t: now - 3 * day, kind: "share", event: "created", share: laptop.share, by: { kind: "terminal" }, detail: "profiles work@example.com; via office-lan; expires in 30 days" },
+  { t: now - 2 * day, kind: "share", event: "redeemed", share: laptop.share, device: laptop.device, by: { kind: "invite" }, ...lan, detail: "device added, waiting for approval" },
+  { t: now - 2 * day + 60_000, kind: "share", event: "approved", share: laptop.share, device: laptop.device, by: { kind: "settings" } },
+  { t: now - 3600_000, kind: "command", ...lan, ...laptop, cmd: "open", args: ["https://mail.example.com/?tab=…"], url: "https://mail.example.com/inbox", result: "ok", ms: 1840 },
+  { t: now - 3590_000, kind: "command", ...lan, ...laptop, cmd: "snapshot", args: [], url: "https://mail.example.com/inbox", result: "ok", ms: 420, files: ["page-2026-12-05T10-00-00.yml"] },
+  { t: now - 3580_000, kind: "command", ...lan, ...laptop, cmd: "fill", args: ["e14", "[typed: 18 chars]"], url: "https://mail.example.com/inbox", result: "ok", ms: 260 },
+  { t: now - 3570_000, kind: "command", ...lan, ...laptop, cmd: "fill-secret", args: ["e21", "--allow-domain=login.example.com"], secret: true, result: "ok", ms: 610 },
+  { t: now - 3560_000, kind: "command", ...lan, ...laptop, cmd: "eval", args: ["() => document.cookie"], result: "refused", reason: "Command is unavailable on profile-scoped listeners; use the local management listener for arbitrary code or host access", ms: 3 },
+  { t: now - 3550_000, kind: "command", ...lan, ...laptop, cmd: "click", args: ["e99"], url: "https://mail.example.com/inbox", result: "error", reason: "Ref e99 not found in the current page snapshot. Try capturing new snapshot.", ms: 190 },
+  { t: now - 600_000, kind: "share", event: "redeemed", share: laptop.share, device: { id: "dev2", name: "alice-phone" }, by: { kind: "invite" }, ...lan, detail: "device added, waiting for approval" },
+  { t: now - 300_000, kind: "command", listener: "office-lan", transport: "lan", addr: "198.51.100.7", auth: "unknown", result: "refused", reason: "a key this machine doesn't know (revoked, rotated or wrong)" },
+  { t: now - 120_000, kind: "admin", event: "api", listener: "admin-local", transport: "loopback", auth: "admin", admin: { id: "g1", label: "phone", name: "Safari on iPhone" }, detail: "POST /api/shares/e5f6a7b8/rotate", result: "ok" },
+  { t: now - 119_000, kind: "share", event: "rotated", share: { id: "e5f6a7b8", label: "ci-bot" }, by: { kind: "admin", id: "g1", label: "phone", name: "Safari on iPhone" }, detail: "a new invite link; the old one stopped working" },
+];
+for (const e of seed) appendAudit(e, { path: join(rech, "audit.jsonl") });
 
 // Chrome's profile list, so the Profiles page shows an unregistered one too.
 const chrome = join(home, "Library/Application Support/Google/Chrome");

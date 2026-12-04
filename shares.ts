@@ -10,6 +10,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
 import { bearerOf, credentialIdOf, newToken, parseToken, safeEqual } from "./secret.ts";
+import { recordChanges, shareEvents, type AuditMeta } from "./audit.ts";
 
 export const WEBRTC = "webrtc";
 export const DEFAULT_SIGNAL = "https://rechrome.pages.dev/";
@@ -71,13 +72,17 @@ export async function writeShares(config: ShareConfig, path = SHARES_FILE): Prom
 
 /**
  * Read-modify-write under a lock directory, so the daemon (redeeming invites, noting device
- * use) and the CLI (allow, revoke, approve) can't drop each other's changes.
+ * use) and the CLI (allow, revoke, approve) can't drop each other's changes. What changed is
+ * recorded in the audit trail (audit.ts) as made by `audit.by` (this machine's terminal unless
+ * said otherwise).
  */
-export async function updateShares<T>(fn: (config: ShareConfig) => T | Promise<T>, path = SHARES_FILE): Promise<T> {
+export async function updateShares<T>(fn: (config: ShareConfig) => T | Promise<T>, path = SHARES_FILE, audit?: AuditMeta): Promise<T> {
   return withFileLock(path, async () => {
     const config = await readShares(path);
+    const before = structuredClone(config);
     const result = await fn(config);
     await writeShares(config, path);
+    recordChanges(shareEvents(before, config), path, audit);
     return result;
   });
 }

@@ -18,6 +18,7 @@ import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { randomBytes } from "crypto";
 import { bearerOf, credentialIdOf, newToken, safeEqual } from "./secret.ts";
 import { withFileLock, normalizeSignal, DEFAULT_SIGNAL, type Denial } from "./shares.ts";
+import { adminEvents, recordChanges, type AuditMeta } from "./audit.ts";
 import { ADMIN_PAGE, adminLink, formatAdminBase, type AdminBase } from "./admin-client.ts";
 
 export { ADMIN_PAGE } from "./admin-client.ts";
@@ -83,11 +84,14 @@ export async function writeAdmin(config: AdminConfig, path = ADMIN_FILE): Promis
   await rename(temp, path);
 }
 
-export async function updateAdmin<T>(fn: (config: AdminConfig) => T | Promise<T>, path = ADMIN_FILE): Promise<T> {
+/** Read-modify-write under the lock; what changed goes into the audit trail (see updateShares). */
+export async function updateAdmin<T>(fn: (config: AdminConfig) => T | Promise<T>, path = ADMIN_FILE, audit?: AuditMeta): Promise<T> {
   return withFileLock(path, async () => {
     const config = await readAdmin(path);
+    const before = structuredClone(config);
     const result = await fn(config);
     await writeAdmin(config, path);
+    recordChanges(adminEvents(before, config), path, audit);
     return result;
   });
 }

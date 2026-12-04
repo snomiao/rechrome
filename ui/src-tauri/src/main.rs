@@ -62,12 +62,15 @@ fn daemon() -> Result<Daemon, String> {
     Ok(Daemon { base, key })
 }
 
+/// A plain API path, optionally with a plain query string (the Audit tab's filters: audit?share=…).
 fn valid_path(path: &str) -> bool {
-    !path.is_empty()
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    !route.is_empty()
         && path.len() < 512
         && !path.starts_with('/')
         && !path.contains("..")
-        && path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.@%".contains(c))
+        && route.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.@%".contains(c))
+        && query.chars().all(|c| c.is_ascii_alphanumeric() || "-_.@%=&+".contains(c))
 }
 
 fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value, Value> {
@@ -124,7 +127,11 @@ mod tests {
         assert!(valid_path("profiles/me%40example.com"));
         assert!(!valid_path("../files/x"));
         assert!(!valid_path("/run"));
-        assert!(!valid_path("state?x=1"));
+        assert!(valid_path("audit?share=a1b2&profile=me%40example.com&limit=100"));
+        assert!(!valid_path("audit?x=1#y"));
+        assert!(!valid_path("audit?x=1/../run"));
+        assert!(!valid_path("audit?x=a b"));
+        assert!(!valid_path("?x=1"));
         assert!(!valid_path(""));
     }
 

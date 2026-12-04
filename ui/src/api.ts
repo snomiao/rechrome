@@ -40,6 +40,18 @@ export type State = {
   admin?: { page: string; transports: AdminTransport[]; grants: AdminGrant[] };
 };
 export type Link = { via: string; link: string };
+/** One line of the audit trail (audit.ts AuditEntry). */
+export type AuditEntry = {
+  id: string; t: number; kind: "command" | "share" | "admin"; event?: string;
+  result?: "ok" | "error" | "refused"; reason?: string;
+  share?: { id: string; label: string }; device?: { id: string; name: string }; admin?: { id: string; label: string; name?: string };
+  auth?: "device" | "invite" | "listener" | "admin" | "unknown"; listener?: string;
+  transport?: "loopback" | "lan" | "tailscale" | "webrtc" | "proxy"; addr?: string; client?: string;
+  by?: { kind: "terminal" | "settings" | "daemon" | "invite" } | { kind: "admin"; id: string; label: string; name?: string };
+  profile?: string; session?: string; cmd?: string; args?: string[]; url?: string; host?: string; secret?: true;
+  upload?: { name: string | null; size: number | null; sha256: string | null; mode?: string }; files?: string[]; ms?: number; detail?: string;
+};
+export type AuditReply = { entries: AuditEntry[]; more: boolean; file?: string };
 
 type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
 const tauri = (globalThis as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
