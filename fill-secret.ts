@@ -371,31 +371,40 @@ export function fillSecretOnSession(opts: { socketRoot: string; session: string;
 // logged, is masked in every later output, and the client writes it raw to a pipe only, never
 // to a terminal. On a profile-scoped listener it is refused unless the host turned it on.
 
-export const READ_SECRET_USAGE = `Usage: rech read-secret <ref|selector> --allow-domain <glob> [--allow-domain <glob>]... | <vault command>
-  Writes the field's current value, raw and without a newline, to stdout, which must be a pipe
-  into the program that stores it (never a terminal or a file). The value is never logged and
-  is masked in later outputs.
-  --allow-domain GLOB   required: refuse unless the field's page host matches, e.g. app.slack.com`;
+export const READ_SECRET_USAGE = `Usage: rech read-secret <ref|selector> --allow-domain <glob> --exec <command> [args...]
+  Reads and validates the field before starting the command, then writes the value only to its
+  stdin (never argv or environment). A refused, failed or empty read never starts the command.
+  The command is spawned directly, without a shell; put all read options before --exec.
+  Legacy raw output is available without --exec when stdout is a pipe. Direct pipelines into
+  secret-writing commands are unsafe: the writer can run after a failed read; pipefail does not
+  prevent it from starting. Use --exec or capture/check success and nonempty input first.
+  --allow-domain GLOB   required: refuse unless the field's page host matches.`;
 
 /** Client args → the wire args (same shape); --allow-domain is required. */
-export function parseReadSecretArgs(args: string[]): { ref: string; allowDomains: string[] } {
+export function parseReadSecretArgs(args: string[]): { ref: string; allowDomains: string[]; exec?: string[] } {
   const [cmd, ...rest] = args;
   if (cmd !== "read-secret") throw new Error("Expected read-secret");
   let ref: string | undefined;
   const allowDomains: string[] = [];
+  let exec: string[] | undefined;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
+    if (a === "--exec") {
+      exec = rest.slice(i + 1);
+      if (!exec.length || !exec[0] || exec[0].startsWith("-")) throw new Error("read-secret --exec needs a command and its arguments");
+      break;
+    }
     if (a === "--allow-domain" || a.startsWith("--allow-domain=")) {
       const v = a === "--allow-domain" ? rest[++i] : a.slice("--allow-domain=".length);
       if (!v) throw new Error("--allow-domain got an empty host");
       for (const d of v.split(",")) { domainGlobToRegExp(d.trim()); allowDomains.push(d.trim()); }
-    } else if (a.startsWith("-")) throw new Error(`read-secret: unknown option ${a}`);
+    } else if (a.startsWith("-")) throw new Error("read-secret: unknown option (use --help)");
     else if (ref === undefined) ref = a;
     else throw new Error("read-secret takes one target");
   }
   if (!ref) throw new Error("read-secret needs a target ref (from rech snapshot) or a selector");
   if (!allowDomains.length) throw new Error("read-secret needs --allow-domain: name the site the secret must come from");
-  return { ref, allowDomains };
+  return { ref, allowDomains, ...(exec ? { exec } : {}) };
 }
 
 export function readSecretWireArgs(req: { ref: string; allowDomains: string[] }): string[] {
@@ -951,4 +960,64 @@ export const hasSnapshot = (text: string) => /### Snapshot|\.ya?ml\b/.test(text)
 const PASSWORD_LINE = /^(\s*-\s*textbox\s+"[^"\n]*(?:password|passwd|passcode|\bpin\b|パスワード|暗証)[^"\n]*"[^\n:]*):[ \t]+\S.*$/gim;
 export function maskPasswordLines(text: string): string {
   return text.replace(PASSWORD_LINE, `$1: ${SECRET_MASK}`);
+}
+
+
+/** Mandatory snapshot scrub on the server, including artifacts, independent of client options. */
+export function maskSnapshotSecrets(text: string): string {
+  const lines = text.split(/\r?\n/), out: string[] = [];
+  const sensitive = /^(\s*)-\s*textbox\s+"[^"\n]*(?:\b(?:password|passwd|passcode|pin|access[ _-]*token|api[ _-]*key|client[ _-]*secret|secret|private[ _-]*key|auth[ _-]*token|token)\b|パスワード|暗証)[^"\n]*"[^\n:]*:[ \t]+(.*)$/i;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!, match = sensitive.exec(line);
+    if (!match || !match[2]?.trim()) { out.push(line); continue; }
+    out.push(line.slice(0, line.length - match[2]!.length).trimEnd() + " " + SECRET_MASK);
+    if (/^[|>]/.test(match[2].trim())) {
+      const indent = match[1]!.length;
+      while (i + 1 < lines.length && (!lines[i + 1]!.trim() || /^\s*/.exec(lines[i + 1]!)![0].length > indent)) i++;
+    }
+  }
+  return redact(maskPasswordLines(out.join("\n"))).text;
+}
+
+/** The consumer is not even spawned until the read has succeeded with a nonempty value. */
+export async function runSecretSink(read: () => Promise<string>, argv: string[], timeoutMs = 60_000, sourceEnv: Record<string, string | undefined> = process.env): Promise<{ status: number; stdout: string; stderr: string }> {
+  if (!argv.length || !argv[0]) throw new Error("read-secret --exec needs a command");
+  const value = await read();
+  if (!value || !value.trim()) throw new Error("read-secret: refusing an empty secret; command was not started");
+  const env = { ...sourceEnv };
+  const internalCredentials = new Set(["RECHROME_URL", "RECH_CONNECT_URL", "PLAYWRIGHT_MCP_EXTENSION_TOKEN", "RECH_TOKEN"]);
+  for (const name of Object.keys(env)) if (internalCredentials.has(name.toUpperCase())) delete env[name];
+  let child: ReturnType<typeof Bun.spawn>;
+  try { child = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env }); }
+  catch { throw new Error("read-secret: could not start secret sink"); }
+  const mask = (text: string) => {
+    const lit = JSON.stringify(value).slice(1, -1);
+    return redact(text.replaceAll(value, SECRET_MASK).replaceAll(lit, SECRET_MASK)).text;
+  };
+  const readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
+  const capture = async (stream: ReadableStream<Uint8Array>) => {
+    const reader = stream.getReader(); readers.add(reader); let text = "", bytes = 0; const decoder = new TextDecoder();
+    try { for (;;) { const part = await reader.read(); if (part.done) break; bytes += part.value.byteLength; if (bytes > 1024 * 1024) throw Error("output limit"); text += decoder.decode(part.value, { stream: true }); } return text + decoder.decode(); }
+    finally { readers.delete(reader); reader.releaseLock(); }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(Error("sink timeout")); }, timeoutMs); });
+  try {
+    const io = (async () => {
+      const stdout = capture(child.stdout as ReadableStream<Uint8Array>), stderr = capture(child.stderr as ReadableStream<Uint8Array>);
+      const input = (async () => { const sink = child.stdin as import("bun").FileSink; sink.write(value); await sink.end(); })();
+      const [status, out, err] = await Promise.all([child.exited, stdout, stderr, input]);
+      return { status, stdout: mask(out), stderr: mask(err) };
+    })();
+    return await Promise.race([io, deadline]);
+  } catch {
+    // This is only the child started above, never another daemon/process. A sink may
+    // ignore SIGTERM, so enforce its resource bound rather than leave the CLI alive.
+    try { child.kill("SIGKILL"); } catch {}
+    for (const reader of readers) void reader.cancel().catch(() => {});
+    await Promise.race([child.exited.catch(() => {}), Bun.sleep(1000)]);
+    child.unref();
+    throw new Error("read-secret: secret sink failed or exceeded its limits; check the destination before retrying");
+  }
+  finally { clearTimeout(timer); }
 }

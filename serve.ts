@@ -28,7 +28,7 @@ import {
   inspectWindowsSession,
   interactiveServeHint,
 } from "./rechrome.ts";
-import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskSnapshotSecrets, withholdSnapshots } from "./fill-secret.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
@@ -861,7 +861,7 @@ export async function serve() {
           // Synchronous from the last check on: no await, so no new run can start and write here.
           if (deniedFiles.has(real)) return new Response("Forbidden", { status: 403 });
           if (!existsSync(real)) return new Response("Not found", { status: 404 }); // withheld
-          return new Response(maskPasswordLines(secretMasker.mask(readFileSync(real, "utf8"))));
+          return new Response(maskSnapshotSecrets(secretMasker.mask(readFileSync(real, "utf8"))));
         }
         return new Response(f);
       }
@@ -1383,8 +1383,8 @@ export async function serve() {
           log(`snapshot withheld: ${secretMasker.mask(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
         }
       }
-      stdout = maskPasswordLines(secretMasker.mask(stdout));
-      stderr = maskPasswordLines(secretMasker.mask(stderr));
+      stdout = maskSnapshotSecrets(secretMasker.mask(stdout));
+      stderr = maskSnapshotSecrets(secretMasker.mask(stderr));
       if (withheld) { stdout = withholdSnapshots(stdout, withheld); stderr = withholdSnapshots(stderr, withheld); }
       log(`exit: ${status}${stdout.trim() ? ` | ${stdout.trim().slice(0, 200)}` : ""}`);
 
@@ -1474,7 +1474,7 @@ export async function serve() {
       // can't be checked or scrubbed is deleted, or, failing that, never served.
       // The command's own --filename targets count even when the output doesn't name them.
       const ownTargets = ownFilenames.filter(n => isUnderDir(runWorkDir, n) && existsSync(join(runWorkDir, n)));
-      if (snapshotOut || secretMasker.active) for (const f of [...new Set([...outputFiles, ...ownTargets])]) {
+      for (const f of [...new Set([...outputFiles, ...ownTargets])]) {
         const ownFile = ownFilenames.some(n => resolve(runWorkDir, n) === resolve(runWorkDir, f));
         if (!ownFile && !CLI_TEXT_ARTIFACT.test(f.replaceAll("\\", "/"))) continue;
         const path = join(runWorkDir, f);
@@ -1488,7 +1488,7 @@ export async function serve() {
           const bytes = new Uint8Array(await file(path).arrayBuffer());
           if (bytes.subarray(0, 8192).includes(0)) continue; // binary (e.g. a screenshot)
           const text = new TextDecoder().decode(bytes);
-          const masked = maskPasswordLines(secretMasker.mask(text));
+          const masked = maskSnapshotSecrets(secretMasker.mask(text));
           if (masked !== text) await Bun.write(path, masked);
         } catch {
           try { unlinkSync(path); } catch { try { deniedFiles.add(realpathSync(path)); } catch {} }
