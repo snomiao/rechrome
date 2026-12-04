@@ -1,0 +1,243 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="560" viewBox="0 0 960 560" role="img" aria-labelledby="t d">
+<title id="t">rechrome: let an online AI agent use your Chrome</title>
+<desc id="d">1. On the computer with Chrome, run rech share to make a share link for one profile. 2. Paste the link to an AI agent that has a real browser. 3. The agent opens the link and connects, end-to-end encrypted over WebRTC. 4. It drives your signed-in Chrome: it opens example.com in a new tab group in your Chrome and reads the title. 5. Every action shows in the Audit tab of the rechrome settings, and rech share revoke ends the agent's access.</desc>
+<style>.f{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.s1{opacity:0;animation:ks1 26.0s linear infinite}@keyframes ks1{0%,0.962%{opacity:0}1.923%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s2{opacity:0;animation:ks2 26.0s linear infinite}@keyframes ks2{0%,4.808%{opacity:0}5.769%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s3{opacity:0;animation:ks3 26.0s linear infinite}@keyframes ks3{0%,5.962%{opacity:0}6.923%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s4{opacity:0;animation:ks4 26.0s linear infinite}@keyframes ks4{0%,7.115%{opacity:0}8.077%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s5{opacity:0;animation:ks5 26.0s linear infinite}@keyframes ks5{0%,85.962%{opacity:0}86.923%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s6{opacity:0;animation:ks6 26.0s linear infinite}@keyframes ks6{0%,88.654%{opacity:0}89.615%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s7{opacity:0;animation:ks7 26.0s linear infinite}@keyframes ks7{0%,62.115%{opacity:0}63.077%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s8{opacity:0;animation:ks8 26.0s linear infinite}@keyframes ks8{0%,62.308%{opacity:1}63.269%,100%{opacity:0}}.s9{opacity:0;animation:ks9 26.0s linear infinite}@keyframes ks9{0%,62.115%{opacity:0}63.077%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s10{opacity:0;animation:ks10 26.0s linear infinite}@keyframes ks10{0%,44.808%{opacity:0}45.769%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s11{opacity:0;animation:ks11 26.0s linear infinite}@keyframes ks11{0%,62.308%{opacity:1}63.269%,100%{opacity:0}}.s12{opacity:0;animation:ks12 26.0s linear infinite}@keyframes ks12{0%,62.115%{opacity:0}63.077%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s13{opacity:0;animation:ks13 26.0s linear infinite}@keyframes ks13{0%,78.269%{opacity:0}79.231%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s14{opacity:0;animation:ks14 26.0s linear infinite}@keyframes ks14{0%,79.423%{opacity:0}80.385%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s15{opacity:0;animation:ks15 26.0s linear infinite}@keyframes ks15{0%,80.769%{opacity:0}81.731%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s16{opacity:0;animation:ks16 26.0s linear infinite}@keyframes ks16{0%,82.115%{opacity:0}83.077%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s17{opacity:0;animation:ks17 26.0s linear infinite}@keyframes ks17{0%,83.462%{opacity:0}84.423%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s18{opacity:0;animation:ks18 26.0s linear infinite}@keyframes ks18{0%,89.423%{opacity:0}90.385%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s19{opacity:0;animation:ks19 26.0s linear infinite}@keyframes ks19{0%,37.692%{opacity:1}38.654%,100%{opacity:0}}.s20{opacity:0;animation:ks20 26.0s linear infinite}@keyframes ks20{0%,37.500%{opacity:0}38.462%,78.462%{opacity:1}79.423%,100%{opacity:0}}.s21{opacity:0;animation:ks21 26.0s linear infinite}@keyframes ks21{0%,78.269%{opacity:0}79.231%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s22{opacity:0;animation:ks22 26.0s linear infinite}@keyframes ks22{0%,37.692%{opacity:1}38.654%,100%{opacity:0}}.s23{opacity:0;animation:ks23 26.0s linear infinite}@keyframes ks23{0%,18.269%{opacity:0}19.231%,37.692%{opacity:1}38.654%,100%{opacity:0}}.s24{opacity:0;animation:ks24 26.0s linear infinite}@keyframes ks24{0%,24.423%{opacity:0}25.385%,37.692%{opacity:1}38.654%,100%{opacity:0}}.s25{opacity:0;animation:ks25 26.0s linear infinite}@keyframes ks25{0%,78.269%{opacity:0}79.231%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s26{opacity:0;animation:ks26 26.0s linear infinite}@keyframes ks26{0%,89.808%{opacity:0}90.769%,98.462%{opacity:1}99.423%,100%{opacity:0}}.s27{opacity:0;animation:ks27 26.0s linear infinite}@keyframes ks27{0%,37.500%{opacity:0}38.462%,56.923%{opacity:1}57.885%,100%{opacity:0}}.s28{opacity:0;animation:ks28 26.0s linear infinite}@keyframes ks28{0%,44.423%{opacity:0}45.385%,56.923%{opacity:1}57.885%,100%{opacity:0}}.s29{opacity:0;animation:ks29 26.0s linear infinite}@keyframes ks29{0%,56.731%{opacity:0}57.692%,78.462%{opacity:1}79.423%,100%{opacity:0}}.s30{opacity:0;animation:ks30 26.0s linear infinite}@keyframes ks30{0%,58.654%{opacity:0}59.615%,78.462%{opacity:1}79.423%,100%{opacity:0}}.s31{opacity:0;animation:ks31 26.0s linear infinite}@keyframes ks31{0%,62.885%{opacity:0}63.846%,78.462%{opacity:1}79.423%,100%{opacity:0}}.s32{opacity:0;animation:ks32 26.0s linear infinite}@keyframes ks32{0%,64.808%{opacity:0}65.769%,78.462%{opacity:1}79.423%,100%{opacity:0}}.s33{opacity:0;animation:ks33 26.0s linear infinite}@keyframes ks33{0%,66.731%{opacity:0}67.692%,78.462%{opacity:1}79.423%,100%{opacity:0}}.s34{opacity:0;animation:ks34 26.0s linear infinite}@keyframes ks34{0%,12.885%{opacity:0}13.846%,19.615%{opacity:1}20.577%,100%{opacity:0}}.fly{animation:kfly 26.0s ease-in-out infinite}@keyframes kfly{0%{transform:translate(150px,140px)}13.846%{transform:translate(150px,140px)}18.846%{transform:translate(630px,150px)}100%{transform:translate(630px,150px)}}.s35{opacity:0;animation:ks35 26.0s linear infinite}@keyframes ks35{0%,39.038%{opacity:0}40.000%,63.077%{opacity:1}64.038%,100%{opacity:0}}.ptr{animation:kptr 26.0s ease-in-out infinite}@keyframes kptr{0%{transform:translate(720px,420px)}40.000%{transform:translate(720px,420px)}43.077%{transform:translate(556px,288px)}44.231%{transform:translate(556px,288px)}57.692%{transform:translate(556px,288px)}61.154%{transform:translate(885px,180px)}63.077%{transform:translate(885px,180px)}100%{transform:translate(885px,180px)}}.ptr>path{transform-box:fill-box}.s36{opacity:0;animation:ks36 26.0s linear infinite}@keyframes ks36{0%,18.269%{opacity:1}19.231%,100%{opacity:0}}.s37{opacity:0;animation:ks37 26.0s linear infinite}@keyframes ks37{0%,18.269%{opacity:0}19.231%,37.500%{opacity:1}38.462%,100%{opacity:0}}.s38{opacity:0;animation:ks38 26.0s linear infinite}@keyframes ks38{0%,37.500%{opacity:0}38.462%,56.731%{opacity:1}57.692%,100%{opacity:0}}.s39{opacity:0;animation:ks39 26.0s linear infinite}@keyframes ks39{0%,56.731%{opacity:0}57.692%,78.269%{opacity:1}79.231%,100%{opacity:0}}.s40{opacity:0;animation:ks40 26.0s linear infinite}@keyframes ks40{0%,78.269%{opacity:0}79.231%,98.462%{opacity:1}99.423%,100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){*{animation-delay:-17.8s!important;animation-play-state:paused!important}}</style>
+<rect x="0.5" y="0.5" width="959" height="559" rx="16" fill="#0d1117" stroke="#30363d" class="" />
+<text x="24" y="36" class="f " font-size="11" fill="#7ee2a8" font-weight="600" text-anchor="start" letter-spacing="2">YOUR COMPUTER</text>
+<text x="496" y="36" class="f " font-size="11" fill="#58a6ff" font-weight="600" text-anchor="start" letter-spacing="2">AN AI AGENT&#x27;S BROWSER, ANYWHERE</text>
+<rect x="24" y="48" width="440" height="176" rx="10" fill="#161b22" stroke="#30363d" class="" />
+<path d="M24 74h440" stroke="#30363d"/>
+<circle cx="38" cy="61" r="4.5" fill="#f85149" opacity=".85"/>
+<circle cx="52" cy="61" r="4.5" fill="#d29922" opacity=".85"/>
+<circle cx="66" cy="61" r="4.5" fill="#3fb950" opacity=".85"/>
+<text x="244.0" y="65" class="f " font-size="11.5" fill="#8b949e" font-weight="400" text-anchor="middle" >Terminal</text>
+<g class="s1">
+<text x="38" y="94" class="m " font-size="12.5" fill="#e6edf3" font-weight="400" text-anchor="start" >$ rech share you@example.com --webrtc --name agent</text>
+</g>
+<g class="s2">
+<text x="38" y="114" class="m " font-size="12.5" fill="#8b949e" font-weight="400" text-anchor="start" >Share &quot;agent&quot;: you@example.com</text>
+</g>
+<g class="s3">
+<text x="38" y="134" class="m " font-size="12.5" fill="#8b949e" font-weight="400" text-anchor="start" >Invite for one device:</text>
+</g>
+<g class="s4">
+<text x="38" y="154" class="m " font-size="12.5" fill="#7ee2a8" font-weight="400" text-anchor="start" >https://rechrome.pages.dev/share/#rech1_invite_7fQx…</text>
+</g>
+<g class="s5">
+<text x="38" y="184" class="m " font-size="12.5" fill="#e6edf3" font-weight="400" text-anchor="start" >$ rech share revoke agent</text>
+</g>
+<g class="s6">
+<text x="38" y="204" class="m " font-size="12.5" fill="#8b949e" font-weight="400" text-anchor="start" >Revoked &quot;agent&quot;: its access ends now.</text>
+</g>
+<rect x="24" y="238" width="440" height="246" rx="10" fill="#161b22" stroke="#30363d" class="" />
+<circle cx="38" cy="252" r="4.5" fill="#f85149" opacity=".85"/>
+<circle cx="52" cy="252" r="4.5" fill="#d29922" opacity=".85"/>
+<circle cx="66" cy="252" r="4.5" fill="#3fb950" opacity=".85"/>
+<rect x="82" y="243" width="96" height="20" rx="6" fill="#0d1117" stroke="none" class="" />
+<text x="92" y="257" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >Mail</text>
+<rect x="182" y="243" width="70" height="20" rx="6" fill="#0d1117" stroke="none" class="" />
+<text x="192" y="257" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >Docs</text>
+<g class="s7">
+<rect x="258" y="245" width="44" height="16" rx="8" fill="#238636" stroke="none" class="" />
+<text x="280" y="257" class="f " font-size="10" fill="#fff" font-weight="600" text-anchor="middle" >agent</text>
+<rect x="306" y="243" width="132" height="20" rx="6" fill="#21262d" stroke="#238636" class="" />
+<text x="316" y="257" class="f " font-size="11" fill="#e6edf3" font-weight="400" text-anchor="start" >Example Domain</text>
+</g>
+<rect x="34" y="270" width="420" height="22" rx="11" fill="#0d1117" stroke="none" class="" />
+<g class="s8">
+<text x="48" y="285" class="f " font-size="11.5" fill="#8b949e" font-weight="400" text-anchor="start" >mail.example.com</text>
+</g>
+<g class="s9">
+<text x="48" y="285" class="f " font-size="11.5" fill="#e6edf3" font-weight="400" text-anchor="start" >example.com</text>
+</g>
+<g class="s10">
+<rect x="25" y="298" width="438" height="24" rx="0" fill="#1f2a37" stroke="none" class="" />
+<text x="38" y="314" class="f " font-size="11" fill="#a5d6ff" font-weight="400" text-anchor="start" >&quot;rechrome&quot; started debugging this browser</text>
+</g>
+<g class="s11">
+<rect x="44" y="336" width="18" height="18" rx="9" fill="#21262d" stroke="none" class="" />
+<rect x="70" y="338" width="120" height="6" rx="3" fill="#30363d" stroke="none" class="" />
+<rect x="70" y="348" width="220" height="5" rx="2.5" fill="#21262d" stroke="none" class="" />
+<rect x="44" y="362" width="18" height="18" rx="9" fill="#21262d" stroke="none" class="" />
+<rect x="70" y="364" width="157" height="6" rx="3" fill="#30363d" stroke="none" class="" />
+<rect x="70" y="374" width="197" height="5" rx="2.5" fill="#21262d" stroke="none" class="" />
+<rect x="44" y="388" width="18" height="18" rx="9" fill="#21262d" stroke="none" class="" />
+<rect x="70" y="390" width="194" height="6" rx="3" fill="#30363d" stroke="none" class="" />
+<rect x="70" y="400" width="174" height="5" rx="2.5" fill="#21262d" stroke="none" class="" />
+<rect x="44" y="414" width="18" height="18" rx="9" fill="#21262d" stroke="none" class="" />
+<rect x="70" y="416" width="141" height="6" rx="3" fill="#30363d" stroke="none" class="" />
+<rect x="70" y="426" width="151" height="5" rx="2.5" fill="#21262d" stroke="none" class="" />
+<rect x="44" y="440" width="18" height="18" rx="9" fill="#21262d" stroke="none" class="" />
+<rect x="70" y="442" width="178" height="6" rx="3" fill="#30363d" stroke="none" class="" />
+<rect x="70" y="452" width="198" height="5" rx="2.5" fill="#21262d" stroke="none" class="" />
+</g>
+<g class="s12">
+<text x="244.0" y="366" class="f " font-size="20" fill="#e6edf3" font-weight="700" text-anchor="middle" >Example Domain</text>
+<rect x="94.0" y="384" width="300" height="6" rx="3" fill="#30363d" stroke="none" class="" />
+<rect x="104.0" y="398" width="280" height="6" rx="3" fill="#30363d" stroke="none" class="" />
+<rect x="124.0" y="412" width="240" height="6" rx="3" fill="#30363d" stroke="none" class="" />
+<text x="244.0" y="444" class="f " font-size="12" fill="#58a6ff" font-weight="400" text-anchor="middle" >Learn more</text>
+</g>
+<g class="s13">
+<rect x="24" y="238" width="440" height="246" rx="10" fill="#161b22" stroke="#3fb950" class="" />
+<text x="40" y="262" class="f " font-size="11.5" fill="#8b949e" font-weight="400" text-anchor="start" >rechrome settings</text>
+<text x="448" y="262" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="end" >rechrome.pages.dev/admin</text>
+<rect x="40" y="274" width="68" height="22" rx="11" fill="#21262d" stroke="none" class="" />
+<text x="74" y="289" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="middle" >Shares</text>
+<rect x="116" y="274" width="68" height="22" rx="11" fill="#21262d" stroke="none" class="" />
+<text x="150" y="289" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="middle" >Profiles</text>
+<rect x="192" y="274" width="68" height="22" rx="11" fill="#238636" stroke="none" class="" />
+<text x="226" y="289" class="f " font-size="11" fill="#fff" font-weight="600" text-anchor="middle" >Audit</text>
+<g class="s14">
+<rect x="40" y="307" width="408" height="24" rx="5" fill="#0d1117" stroke="none" class="" />
+<text x="50" y="323" class="m " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >18:51:02</text>
+<text x="116" y="323" class="m " font-size="11.5" fill="#e6edf3" font-weight="400" text-anchor="start" >agent · connected</text>
+<text x="438" y="323" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="end" >web: Chrome on Linux</text>
+</g>
+<g class="s15">
+<rect x="40" y="337" width="408" height="24" rx="5" fill="#0d1117" stroke="none" class="" />
+<text x="50" y="353" class="m " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >18:51:09</text>
+<text x="116" y="353" class="m " font-size="11.5" fill="#e6edf3" font-weight="400" text-anchor="start" >agent · open https://example.com</text>
+<text x="438" y="353" class="f " font-size="11" fill="#7ee2a8" font-weight="400" text-anchor="end" >ok</text>
+</g>
+<g class="s16">
+<rect x="40" y="367" width="408" height="24" rx="5" fill="#0d1117" stroke="none" class="" />
+<text x="50" y="383" class="m " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >18:51:10</text>
+<text x="116" y="383" class="m " font-size="11.5" fill="#e6edf3" font-weight="400" text-anchor="start" >agent · screenshot</text>
+<text x="438" y="383" class="f " font-size="11" fill="#7ee2a8" font-weight="400" text-anchor="end" >ok</text>
+</g>
+<g class="s17">
+<rect x="40" y="397" width="408" height="24" rx="5" fill="#0d1117" stroke="none" class="" />
+<text x="50" y="413" class="m " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >18:51:12</text>
+<text x="116" y="413" class="m " font-size="11.5" fill="#e6edf3" font-weight="400" text-anchor="start" >agent · snapshot</text>
+<text x="438" y="413" class="f " font-size="11" fill="#7ee2a8" font-weight="400" text-anchor="end" >ok</text>
+</g>
+<g class="s18">
+<rect x="40" y="427" width="408" height="24" rx="5" fill="#0d1117" stroke="none" class="" />
+<text x="50" y="443" class="m " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >18:51:20</text>
+<text x="116" y="443" class="m " font-size="11.5" fill="#ff7b72" font-weight="400" text-anchor="start" >agent · revoked</text>
+<text x="438" y="443" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="end" >by you</text>
+</g>
+</g>
+<rect x="496" y="48" width="440" height="436" rx="10" fill="#161b22" stroke="#30363d" class="" />
+<circle cx="510" cy="62" r="4.5" fill="#f85149" opacity=".85"/>
+<circle cx="524" cy="62" r="4.5" fill="#d29922" opacity=".85"/>
+<circle cx="538" cy="62" r="4.5" fill="#3fb950" opacity=".85"/>
+<rect x="554" y="52" width="370" height="20" rx="10" fill="#0d1117" stroke="none" class="" />
+<g class="s19">
+<text x="566" y="66" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >agent.example.ai</text>
+</g>
+<g class="s20">
+<text x="566" y="66" class="f " font-size="11" fill="#e6edf3" font-weight="400" text-anchor="start" >rechrome.pages.dev/share/</text>
+</g>
+<g class="s21">
+<text x="566" y="66" class="f " font-size="11" fill="#8b949e" font-weight="400" text-anchor="start" >agent.example.ai</text>
+</g>
+<g class="s22">
+<text x="716.0" y="118" class="f " font-size="15" fill="#8b949e" font-weight="400" text-anchor="middle" >What can I do for you?</text>
+</g>
+<g class="s23">
+<rect x="566" y="144" width="356" height="84" rx="10" fill="#1f6feb" stroke="none" class="" />
+<text x="578" y="164" class="f " font-size="12" fill="#fff" font-weight="400" text-anchor="start" >Here&#x27;s a link to my Chrome:</text>
+<text x="578" y="181" class="m " font-size="12" fill="#cde4ff" font-weight="400" text-anchor="start" >…/share/#rech1_invite_7fQx…</text>
+<text x="578" y="198" class="f " font-size="12" fill="#fff" font-weight="400" text-anchor="start" >Open example.com there and tell me</text>
+<text x="578" y="215" class="f " font-size="12" fill="#fff" font-weight="400" text-anchor="start" >the page title.</text>
+</g>
+<g class="s24">
+<rect x="510" y="244" width="300" height="33" rx="10" fill="#21262d" stroke="none" class="" />
+<text x="522" y="264" class="f " font-size="12" fill="#e6edf3" font-weight="400" text-anchor="start" >Opening your link in my browser…</text>
+</g>
+<g class="s25">
+<rect x="566" y="100" width="356" height="84" rx="10" fill="#1f6feb" stroke="none" class="" />
+<text x="578" y="120" class="f " font-size="12" fill="#fff" font-weight="400" text-anchor="start" >Here&#x27;s a link to my Chrome:</text>
+<text x="578" y="137" class="m " font-size="12" fill="#cde4ff" font-weight="400" text-anchor="start" >…/share/#rech1_invite_7fQx…</text>
+<text x="578" y="154" class="f " font-size="12" fill="#fff" font-weight="400" text-anchor="start" >Open example.com there and tell me</text>
+<text x="578" y="171" class="f " font-size="12" fill="#fff" font-weight="400" text-anchor="start" >the page title.</text>
+<rect x="510" y="200" width="330" height="50" rx="10" fill="#21262d" stroke="none" class="" />
+<text x="522" y="220" class="f " font-size="12" fill="#e6edf3" font-weight="400" text-anchor="start" >Done. The page title is &quot;Example Domain&quot;.</text>
+<text x="522" y="237" class="f " font-size="12" fill="#e6edf3" font-weight="400" text-anchor="start" >I opened it in your Chrome over rechrome.</text>
+</g>
+<g class="s26">
+<rect x="510" y="262" width="412" height="30" rx="8" fill="#2d1416" stroke="#f8514966" class="" />
+<text x="522" y="282" class="f " font-size="12" fill="#ff7b72" font-weight="400" text-anchor="start" >rechrome: this link was revoked. Access ended.</text>
+</g>
+<g class="s27">
+<text x="516" y="104" class="f " font-size="10" fill="#7ee2a8" font-weight="600" text-anchor="start" letter-spacing="2">RECHROME</text>
+<text x="516" y="132" class="f " font-size="18" fill="#e6edf3" font-weight="700" text-anchor="start" >Someone shared a Chrome with you</text>
+<text x="516" y="158" class="f " font-size="12" fill="#8b949e" font-weight="400" text-anchor="start" >This link controls the Chrome profile</text>
+<text x="516" y="176" class="f " font-size="12" fill="#8b949e" font-weight="400" text-anchor="start" >you@example.com on the computer &quot;my-mac&quot;.</text>
+<text x="516" y="194" class="f " font-size="12" fill="#8b949e" font-weight="400" text-anchor="start" >It needs a real browser with JavaScript and WebRTC.</text>
+<rect x="516" y="224" width="400" height="30" rx="6" fill="#0d1117" stroke="#30363d" class="" />
+<text x="528" y="244" class="f " font-size="11.5" fill="#8b949e" font-weight="400" text-anchor="start" >Name for this browser: web: Chrome on Linux</text>
+<rect x="516" y="268" width="88" height="32" rx="6" fill="#0f2a1a" stroke="#3fb950" class="" />
+<text x="560" y="289" class="f " font-size="13" fill="#7ee2a8" font-weight="600" text-anchor="middle" >Connect</text>
+</g>
+<g class="s28">
+<rect x="516" y="318" width="260" height="28" rx="14" fill="#0f2a1a" stroke="none" class="" />
+<text x="530" y="337" class="f " font-size="12" fill="#7ee2a8" font-weight="400" text-anchor="start" >● Connected (end-to-end encrypted)</text>
+</g>
+<g class="s29">
+<text x="516" y="108" class="f " font-size="18" fill="#e6edf3" font-weight="700" text-anchor="start" >Shared Chrome</text>
+<text x="516" y="130" class="f " font-size="11.5" fill="#7ee2a8" font-weight="400" text-anchor="start" >● Connected (end-to-end encrypted) · you@example.com</text>
+<text x="516" y="156" class="f " font-size="11" fill="#8b949e" font-weight="600" text-anchor="start" >Address</text>
+<rect x="516" y="164" width="330" height="28" rx="6" fill="#0d1117" stroke="#30363d" class="" />
+<rect x="854" y="164" width="62" height="28" rx="6" fill="#0f2a1a" stroke="#3fb950" class="" />
+<text x="885" y="183" class="f " font-size="12" fill="#7ee2a8" font-weight="600" text-anchor="middle" >Open</text>
+</g>
+<g class="s30">
+<text x="526" y="183" class="m " font-size="12" fill="#e6edf3" font-weight="400" text-anchor="start" >https://example.com</text>
+</g>
+<g class="s31">
+<text x="516" y="220" class="f " font-size="11" fill="#8b949e" font-weight="600" text-anchor="start" >Current page</text>
+<text x="516" y="240" class="f " font-size="12.5" fill="#8b949e" font-weight="400" text-anchor="start" >Title</text>
+<text x="556" y="240" class="f " font-size="12.5" fill="#e6edf3" font-weight="400" text-anchor="start" >Example Domain</text>
+</g>
+<g class="s32">
+<text x="516" y="270" class="f " font-size="11" fill="#8b949e" font-weight="600" text-anchor="start" >Screenshot</text>
+<rect x="516" y="278" width="200" height="130" rx="6" fill="#0d1117" stroke="#30363d" class="" />
+<text x="616" y="334" class="f " font-size="12" fill="#e6edf3" font-weight="700" text-anchor="middle" >Example Domain</text>
+<rect x="541.0" y="346" width="150" height="4" rx="2" fill="#30363d" stroke="none" class="" />
+<rect x="551.0" y="356" width="130" height="4" rx="2" fill="#30363d" stroke="none" class="" />
+<text x="616" y="384" class="f " font-size="9" fill="#58a6ff" font-weight="400" text-anchor="middle" >Learn more</text>
+</g>
+<g class="s33">
+<text x="732" y="270" class="f " font-size="11" fill="#8b949e" font-weight="600" text-anchor="start" >Elements on the page</text>
+<rect x="732" y="278" width="184" height="30" rx="6" fill="#0d1117" stroke="#30363d" class="" />
+<text x="742" y="298" class="m " font-size="11.5" fill="#7ee2a8" font-weight="400" text-anchor="start" >e13</text>
+<text x="770" y="298" class="f " font-size="11.5" fill="#e6edf3" font-weight="400" text-anchor="start" >link  Learn more</text>
+</g>
+<g class="s34">
+<g class="fly">
+<rect x="0" y="0" width="150" height="22" rx="11" fill="#0f2a1a" stroke="#3fb950" class="" />
+<text x="75" y="15" class="m " font-size="11" fill="#7ee2a8" font-weight="400" text-anchor="middle" >rech1_invite_7fQx…</text>
+</g>
+</g>
+<g class="s35">
+<g class="ptr">
+<path d="M0 0 L0 18 L5 13 L9 21 L12 20 L8 12 L15 12 Z" fill="#fff" stroke="#0d1117" stroke-width="1"/>
+</g>
+</g>
+<rect x="24" y="498" width="912" height="44" rx="10" fill="#161b22" stroke="none" class="" />
+<g class="s36">
+<text x="48" y="526" class="f " font-size="16" fill="#7ee2a8" font-weight="700" text-anchor="start" >1</text>
+<text x="70" y="526" class="f " font-size="16" fill="#e6edf3" font-weight="500" text-anchor="start" >On the computer with Chrome, make a share link for one profile</text>
+</g>
+<g class="s37">
+<text x="48" y="526" class="f " font-size="16" fill="#7ee2a8" font-weight="700" text-anchor="start" >2</text>
+<text x="70" y="526" class="f " font-size="16" fill="#e6edf3" font-weight="500" text-anchor="start" >Paste the link to an AI agent that has a real browser</text>
+</g>
+<g class="s38">
+<text x="48" y="526" class="f " font-size="16" fill="#7ee2a8" font-weight="700" text-anchor="start" >3</text>
+<text x="70" y="526" class="f " font-size="16" fill="#e6edf3" font-weight="500" text-anchor="start" >The agent opens it and connects, end-to-end encrypted over WebRTC</text>
+</g>
+<g class="s39">
+<text x="48" y="526" class="f " font-size="16" fill="#7ee2a8" font-weight="700" text-anchor="start" >4</text>
+<text x="70" y="526" class="f " font-size="16" fill="#e6edf3" font-weight="500" text-anchor="start" >It drives your signed-in Chrome: open pages, click, type, read the screen</text>
+</g>
+<g class="s40">
+<text x="48" y="526" class="f " font-size="16" fill="#7ee2a8" font-weight="700" text-anchor="start" >5</text>
+<text x="70" y="526" class="f " font-size="16" fill="#e6edf3" font-weight="500" text-anchor="start" >You see every action in the Audit tab, and revoking the link ends it</text>
+</g>
+</svg>

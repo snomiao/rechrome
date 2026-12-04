@@ -2,6 +2,8 @@
 
 [![npm](https://img.shields.io/npm/v/rechrome)](https://www.npmjs.com/package/rechrome)
 
+<p align="center"><a href="#let-an-online-agent-use-your-chrome"><img src="docs/demo.svg" width="880" alt="How rechrome lets an online AI agent use your Chrome: on your computer, rech share makes a link for one Chrome profile; you paste it to an AI agent that has a real browser; the agent opens the link and connects, end-to-end encrypted over WebRTC; it opens example.com in a new tab group of your signed-in Chrome and reads the title; every action shows in the Audit tab, and rech share revoke ends its access."></a></p>
+
 CLI proxy for running [Playwright](https://playwright.dev/) commands on a shared remote browser. Run a server on a machine with a browser, then send commands from any client.
 
 Built on top of [playwright-multi-tab](https://github.com/snomiao/playwright-multi-tab) — a patched Playwright fork with multi-tab and multi-session browser automation.
