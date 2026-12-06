@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   SecretMasker, base32Decode, buildFillCode, daemonSessionSockets, domainGlobToRegExp, fillSecretWireArgs, hostAllowed,
   hasSnapshot, maskPasswordLines, parseScanResult, withholdSnapshots,
+  orderSocketsByFreshness,
   parseDotenv, parseFillSecretArgs, parseFillSecretWire, readSecretSource, sessionSocketCandidates, totpCode, totpWaitMs,
 } from "./fill-secret.ts";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { authorizeProfileRequest } from "./listeners.ts";
@@ -125,6 +126,32 @@ describe("sessionSocketCandidates", () => {
       writeFileSync(join(hashDir, "aaaaaaaa.session"), JSON.stringify({ name: "aaaaaaaa", socketPath: "\\\\.\\pipe\\pw-c509fc7f-cli-0123456789abcdef-aaaaaaaa" }));
       writeFileSync(join(hashDir, "bbbbbbbb-aaaaaaaa.session"), JSON.stringify({ name: "bbbbbbbb-aaaaaaaa", socketPath: "\\\\.\\pipe\\pw-c509fc7f-cli-0123456789abcdef-bbbbbbbb-aaaaaaaa" }));
       expect(daemonSessionSockets("aaaaaaaa", { PLAYWRIGHT_DAEMON_SESSION_DIR: dir })).toEqual(["\\\\.\\pipe\\pw-c509fc7f-cli-0123456789abcdef-aaaaaaaa"]);
+    } finally { rmSync(dir, { recursive: true }); }
+  });
+});
+
+describe("orderSocketsByFreshness", () => {
+  test("prefers the newest socket (the reopened cliDaemon) and skips a stale one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rech-fresh-"));
+    try {
+      const stale = join(dir, "0123456789abcdef-aaaaaaaa.sock");
+      const fresh = join(dir, "fedcba9876543210-aaaaaaaa.sock");
+      writeFileSync(stale, "");
+      writeFileSync(fresh, "");
+      utimesSync(stale, new Date(10_000), new Date(10_000)); // older mtime: the lingering pre-reopen daemon
+      utimesSync(fresh, new Date(20_000), new Date(20_000)); // newer mtime: the current browser's daemon
+      // Pass stale-first (readdir order is arbitrary) to prove ordering, not input order, decides.
+      expect(orderSocketsByFreshness([stale, fresh])).toEqual([fresh, stale]);
+    } finally { rmSync(dir, { recursive: true }); }
+  });
+  test("un-stattable paths (named pipes / missing files) sort last, keeping their relative order", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rech-fresh-"));
+    try {
+      const real = join(dir, "0123456789abcdef-aaaaaaaa.sock");
+      writeFileSync(real, "");
+      const pipe = "\\\\.\\pipe\\pw-c509fc7f-cli-0123456789abcdef-aaaaaaaa";
+      const gone = join(dir, "does-not-exist.sock");
+      expect(orderSocketsByFreshness([pipe, gone, real])).toEqual([real, pipe, gone]);
     } finally { rmSync(dir, { recursive: true }); }
   });
 });

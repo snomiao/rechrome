@@ -13,7 +13,7 @@
 //     SECRET_MASK_TTL_MS.
 import { createHmac } from "crypto";
 import { connect } from "net";
-import { readdirSync, readFileSync } from "fs";
+import { readdirSync, readFileSync, statSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { redact } from "./redact.ts";
@@ -300,6 +300,22 @@ export function daemonSessionSockets(session: string, env: Record<string, string
   return [...new Set(out)];
 }
 
+/**
+ * Order cliDaemon sockets newest-first by their file mtime. When a session's last tab closes and
+ * `open` reopens the browser, the old cliDaemon can linger (alive, still holding the pre-reopen page)
+ * alongside the new one, leaving two live sockets for the same session name. The *OnSession helpers
+ * below take the first socket that responds, so without an order they can bind the STALE daemon and
+ * drive/record the old tab. The reopened daemon binds a newer socket file, so newest-first makes them
+ * prefer the current browser. Un-stattable paths (e.g. Windows named pipes, not real files) sort last
+ * but keep their relative order; dead sockets still get skipped when the request fails to connect.
+ */
+export function orderSocketsByFreshness(paths: string[]): string[] {
+  return paths
+    .map((p, i) => { let m = -Infinity; try { m = statSync(p).mtimeMs; } catch {} return { p, i, m }; })
+    .sort((a, b) => b.m - a.m || a.i - b.i)
+    .map(x => x.p);
+}
+
 /** One request/response over a cliDaemon socket (newline-delimited JSON). */
 export function socketRequest(path: string, method: string, params: unknown, timeoutMs = 30_000): Promise<{ result?: any; error?: string }> {
   return new Promise((resolve, reject) => {
@@ -323,7 +339,7 @@ export function socketRequest(path: string, method: string, params: unknown, tim
 
 /** Run a run-code function on the session's live browser over its cliDaemon socket (no child argv). */
 export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number }): Promise<{ isError: boolean; text: string }> {
-  const candidates = [...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])];
+  const candidates = orderSocketsByFreshness([...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])]);
   if (!candidates.length) throw new Error("no browser is open in this session; run `rech open <url>` first");
   const errors: string[] = [];
   for (const path of candidates) {
@@ -343,7 +359,7 @@ export async function runCodeOnSession(opts: { socketRoot: string; session: stri
 
 /** Run a plain CLI command (e.g. tab-list, tab-select) on the session's browser over its socket. */
 export async function runCliOnSession(opts: { socketRoot: string; session: string; cwd: string }, cliArgs: string[]): Promise<{ isError: boolean; text: string }> {
-  const candidates = [...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])];
+  const candidates = orderSocketsByFreshness([...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])]);
   for (const path of candidates) {
     let reply: { result?: any; error?: string };
     try { reply = await socketRequest(path, "run", { args: { _: cliArgs }, cwd: opts.cwd }); }
