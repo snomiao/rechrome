@@ -2441,13 +2441,30 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     await ensureProjectDir(identity.dataDir);
     mkdirSync(dlDir, { recursive: true });
     for (const name of files) {
-      const fileRes = await fetch(serviceUrl(url, `files/${name}`), {
-        headers: { Authorization: `Bearer ${parseUrl(url).key}` },
-      });
-      if (!fileRes.ok) continue;
       const dest = join(dlDir, basename(name));
-      await Bun.write(dest, await fileRes.arrayBuffer());
-      console.error(`[rech] downloaded: ${dest}`);
+      // Snapshot/console files are best-effort. A busy daemon (many lanes) can reset or time out
+      // this GET; retry a few times with a per-try timeout. A final failure is a visible warning
+      // and must NOT change the command's exit status — the open/eval/command result above stands.
+      const attempts = 3;
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+          const fileRes = await fetch(serviceUrl(url, `files/${name}`), {
+            headers: { Authorization: `Bearer ${parseUrl(url).key}` },
+            signal: AbortSignal.timeout(15_000),
+          });
+          if (!fileRes.ok) break; // not served / not found: retrying will not help
+          await Bun.write(dest, await fileRes.arrayBuffer());
+          console.error(`[rech] downloaded: ${dest}`);
+          break;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (attempt < attempts) {
+            await Bun.sleep(300 * attempt);
+            continue;
+          }
+          console.error(`[rech] warning: could not download ${name} after ${attempts} attempts (${message}); the command result above is unaffected`);
+        }
+      }
     }
   }
 
