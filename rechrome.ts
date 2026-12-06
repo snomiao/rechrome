@@ -2383,7 +2383,8 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     try { return redact(s).text; } catch { return s; } // missing rules must not swallow output
   };
   const { files, existingSession } = served;
-  const status = served.status, stdout = scrub(served.stdout), stderr = scrub(served.stderr);
+  const status = served.status;
+  let stdout = scrub(served.stdout ?? ""), stderr = scrub(served.stderr ?? "");
   if (!opts.bridgeRetried && isBridgeTimeout(args, { status, stderr })) {
     // Close the failed session so the retry gets a fresh cliDaemon and relay. callServe re-reads
     // the extension's live token from the profile, so a re-minted token heals here too.
@@ -2405,6 +2406,25 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     console.error(hint);
     process.exit(status || 1);
   }
+  const missingSession = /^(?:the )?browser '[^'\r\n]*' is not open\b/im;
+  if (!opts.verbatim && status !== 0 && (missingSession.test(stdout) || missingSession.test(stderr))) {
+    // The daemon prefixes the session name it gives playwright-cli. Reuse the client's selectors.
+    const hintArg = (value: string, placeholder: string) => {
+      if (/^[\w.@+-]+$/.test(value)) return value;
+      if (/^[\w .@+-]+$/.test(value)) return `"${value}"`;
+      return placeholder;
+    };
+    const profile = overrideEnv?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
+    const session = args.findLast(a => a.startsWith("-s="))?.slice(3);
+    const command = ["rech"];
+    if (profile) command.push("--profile", hintArg(profile, "<profile>"));
+    if (session) command.push(`-s=${hintArg(session, "<session>")}`);
+    command.push("open", "<url>");
+    const vendorSuggestion = /^[ \t]*playwright-cli(?:[ \t]+-s=[^\r\n]+)?[ \t]+open \[params\][ \t]*(?:\r?\n|$)/gm;
+    stdout = stdout.replace(vendorSuggestion, "");
+    stderr = stderr.replace(vendorSuggestion, "");
+    console.error(`[rech] From this worktree, run \`${command.join(" ")}\` to open the session. If the extension times out, reload Playwright MCP Bridge at chrome://extensions and retry.`);
+  }
   if (stderr) {
     if (stderr.includes('Extension connection timeout')) {
       // The daemon resolves registered profiles' bridge tokens itself and then asks for a reload;
@@ -2417,13 +2437,6 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
           `or run \`rech setup${profileArg}\`, which re-detects the extension and token and verifies the connection.`
         : `  -> extension[not installed]  (run: rech setup${profileArg})`;
       console.error(`[rech] rech-client -> rech-server[ok] -> playwright[ok]\n${last}`);
-    }
-    if (stderr.includes("Browser '") && stderr.includes("is not open")) {
-      console.error(
-        `[rech] the session id is derived from this worktree and profile; it is not a persisted stale id. ` +
-        `The preceding open did not finish. Retry \`rech open <url>\`; if it reports an extension timeout, ` +
-        `reload Playwright MCP Bridge at chrome://extensions and retry.`,
-      );
     }
     process.stderr.write(stderr);
   }
