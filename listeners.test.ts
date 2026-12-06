@@ -37,6 +37,13 @@ test("reading or clearing the page's console is as page-scoped as a snapshot", (
   expect(() => authorizeProfileRequest(listener, request(["console", "--filename=../x.log"]))).toThrow(/option overrides/);
 });
 
+test("emulating the page color scheme is as page-scoped as resize", () => {
+  for (const scheme of ["light", "dark", "system"])
+    expect(authorizeProfileRequest(listener, request(["color-scheme", scheme]))).toBe("qa");
+  // no CLI option overrides allowed (the value is a positional, never a flag)
+  expect(() => authorizeProfileRequest(listener, request(["color-scheme", "--scheme=dark"]))).toThrow(/option overrides/);
+});
+
 test("a dialog (alert, prompt, beforeunload) can be answered, or it blocks the tab", () => {
   expect(authorizeProfileRequest(listener, request(["dialog-accept"]))).toBe("qa");
   expect(authorizeProfileRequest(listener, request(["dialog-accept", "my answer"]))).toBe("qa");
