@@ -107,6 +107,12 @@
   "release": {
     "branches": [
       "main"
+    ],
+    "plugins": [
+      "@semantic-release/commit-analyzer",
+      "@semantic-release/release-notes-generator",
+      "./scripts/stable-release.cjs",
+      "@semantic-release/github"
     ]
   },
   "dependencies": {
