@@ -398,6 +398,31 @@ test("a non-daemon reply (e.g. a proxy 404 under the URL's path prefix) is repor
   } finally { server.stop(true); }
 });
 
+test.each(["headers", "body"] as const)("status reports a reachable link when the auth probe times out waiting for %s", async (delay) => {
+  const home = mkdtempSync(join(tmpdir(), "rech-status-probe-"));
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    if (new URL(req.url).pathname !== "/ping") return new Response(null, { status: 401 });
+    if (delay === "headers") return new Promise<Response>(() => {});
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"ok":')); },
+    }));
+  } });
+  try {
+    mkdirSync(join(home, ".rechrome"));
+    const local = { name: "local", host: "127.0.0.1", port: 1, key: "local-listener-for-test", profiles: "*" };
+    writeFileSync(join(home, ".rechrome", "listeners.json"), JSON.stringify({ version: 1, listeners: [local] }));
+    const { code, stdout } = await runRech(["status"], {
+      HOME: home, USERPROFILE: home, PATH: home, RECHROME_URL: server.url.href,
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain(`reachable  ${server.url.href}`);
+    expect(stdout).toContain("HTTP 401");
+    expect(stdout).toContain("auth probe timed out");
+    expect(stdout).toContain("rech status");
+    expect(stdout).not.toMatch(/fresh link|key rejected|stale:/);
+  } finally { server.stop(true); rmSync(home, { recursive: true, force: true }); }
+});
+
 test("status on a daemon host without oxmgr or pm2 reports it instead of throwing", async () => {
   const home = mkdtempSync(join(tmpdir(), "rech-status-"));
   const emptyPath = join(home, "bin");

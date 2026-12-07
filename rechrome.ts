@@ -4941,8 +4941,9 @@ async function status(): Promise<void> {
   const parsed = parseUrl(url);
   const ping = await fetch(serviceUrl(url), { signal: AbortSignal.timeout(2000) }).catch(() => null);
   // The authenticated /ping reports which listener answered, its bind, and the profiles it allows.
+  const authProbeTimeout = AbortSignal.timeout(2000);
   const pingResponse = ping
-    ? await fetch(serviceUrl(url, "ping"), { headers: { Authorization: `Bearer ${parsed.key}` }, signal: AbortSignal.timeout(2000) }).catch(() => null)
+    ? await fetch(serviceUrl(url, "ping"), { headers: { Authorization: `Bearer ${parsed.key}` }, signal: authProbeTimeout }).catch(() => null)
     : null;
   const pingBody = pingResponse?.ok || pingResponse?.status === 403
     ? await pingResponse.json().catch(() => null) as { windowsSession?: WindowsDesktopSession; windowsSessionHint?: string; windowsSessionError?: string; bind?: string; listener?: string; profiles?: string[] | "*"; degraded?: boolean; consecutiveTimeouts?: number; chromeAccessProblem?: string; share?: string; kind?: string; device?: { id: string; name: string; approved: boolean }; expiresAt?: number; error?: string } | null
@@ -4952,9 +4953,16 @@ async function status(): Promise<void> {
   // Any HTTP answer is not the daemon: a proxy's 404/502 means the link's listener is gone or moved.
   // A 200 that isn't the /ping JSON is another listener's catch-all: its port was reused.
   const answered = (pingResponse?.ok && !!pingBody) || pingResponse?.status === 401 || (pingResponse?.status === 403 && !!pingBody?.error);
-  console.log(`serve:    ${!ping ? `not reachable at ${serviceUrl(url)}`
-    : answered ? `running  ${serviceUrl(url)}${details ? `  (${details})` : ""}`
-    : `✗ ${serviceUrl(url)} answers HTTP ${pingResponse?.status ?? ping.status}, not a rechrome daemon — this link's listener was likely removed or moved; ask its host for a fresh link (\`rech share <profile>\`), then \`rech connect '<url>'\``}`);
+  if (!ping) {
+    console.log(`serve:    not reachable at ${serviceUrl(url)}`);
+  } else if (answered) {
+    console.log(`serve:    running  ${serviceUrl(url)}${details ? `  (${details})` : ""}`);
+  } else if (!pingResponse || authProbeTimeout.aborted) {
+    const reason = authProbeTimeout.aborted ? "timed out" : "did not get a response";
+    console.log(`serve:    reachable  ${serviceUrl(url)}  (HTTP ${ping.status}). The auth probe ${reason}. Rerun \`rech status\`.`);
+  } else {
+    console.log(`serve:    ✗ ${serviceUrl(url)} answers HTTP ${pingResponse.status}, not a rechrome daemon — this link's listener was likely removed or moved; ask its host for a fresh link (\`rech share <profile>\`), then \`rech connect '<url>'\``);
+  }
   if (rechromeUrlSource) console.log(`config:   ${rechromeUrlSource === "environment" ? "RECHROME_URL from the environment" : rechromeUrlSource}${rechromeUrlSource === GLOBAL_ENV_FILE ? "  (machine-wide)" : ""}`);
   if (rechromeUrlSource && rechromeUrlSource !== "environment")
     for (const w of await secretFileWarnings(rechromeUrlSource).catch(() => [])) console.log(`secret:   ⚠ ${w}`);
@@ -4963,7 +4971,7 @@ async function status(): Promise<void> {
   if (pingResponse?.status === 403 && pingBody?.error) console.log(`auth:     ✗ ${pingBody.error}`);
   if (pingResponse?.status === 401)
     console.log(`auth:     ✗ key rejected — ask the host for a fresh URL (\`rech share <profile>\`), then \`rech connect '<url>'\``);
-  const stale = ping && !pingBody ? await localStaleLinkHint(url) : null;
+  const stale = pingResponse && !authProbeTimeout.aborted && !pingBody ? await localStaleLinkHint(url) : null;
   if (stale) console.log(`stale:    ✗ ${stale}`);
   // daemonManager().id — there is no PM_BIN constant. Referencing one threw a
   // ReferenceError that took down the whole of `rech status`, so the one command
