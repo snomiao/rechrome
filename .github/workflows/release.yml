@@ -21,36 +21,106 @@ permissions:
   id-token: write
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_next && 'publish-rust-next' || github.run_id }}
+  group: ${{ github.event_name == 'push' && 'publish-stable' || inputs.publish_next && 'publish-rust-next' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  plan-stable:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # semantic-release checks push access in dry-run mode
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
-
-      # vendor-src/ must be built from the pinned lib/ commits; refresh-vendor.yml fixes a mismatch.
       - run: bash scripts/check-vendor-src.sh
-
       - run: bun install
-
       - run: bun run test
-
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
-          registry-url: https://registry.npmjs.org
-
-      - run: npx semantic-release
+      - name: Plan the stable version
+        id: plan
+        run: npx --yes semantic-release@26.0.1 --dry-run
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RECHROME_RELEASE_PLAN: 'true'
+
+  build-stable:
+    needs: plan-stable
+    if: needs.plan-stable.outputs.version != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust-npm-release.yml
+    with:
+      version: ${{ needs.plan-stable.outputs.version }}
+      npm_tag: latest
+
+  release:
+    needs: [plan-stable, build-stable]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      tagged: ${{ steps.confirm.outputs.tagged }}
+    env:
+      PLANNED_VERSION: ${{ needs.plan-stable.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: Tag the tested commit and publish its GitHub release
+        run: npx --yes semantic-release@26.0.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Confirm the tested commit was tagged
+        id: confirm
+        shell: bash
+        run: |
+          tag="refs/tags/v$PLANNED_VERSION"
+          if git show-ref --verify --quiet "$tag"; then
+            test "$(git rev-parse "$tag^{commit}")" = "$GITHUB_SHA"
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No release tag for this commit. A newer main push may have taken its place."
+          fi
+
+  publish-stable:
+    needs: [plan-stable, release]
+    if: needs.release.outputs.tagged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check this is still the current stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLANNED_VERSION: ${{ needs.plan-stable.outputs.version }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v$PLANNED_VERSION"
+      - uses: snomiao/rustify/actions/publish@releases/v1
+
+  verify-stable:
+    needs: publish-stable
+    permissions:
+      contents: read
+    uses: snomiao/rustify/.github/workflows/rust-npm-verify.yml@releases/v1
+    with:
+      smoke: rech --version
+      smoke-extra: |
+        rechrome --help => rechrome (rech)
 
   candidate:
     if: github.event_name == 'workflow_dispatch'
@@ -80,6 +150,7 @@ jobs:
     uses: ./.github/workflows/rust-npm-release.yml
     with:
       version: ${{ inputs.rust_version }}
+      npm_tag: next
 
   publish-candidate:
     needs: build-candidate
