@@ -445,10 +445,12 @@ native("r2a: a download answered 204 with a Content-Length", ["screenshot"], sho
 native("r2a: a download answered 205 with a body", ["screenshot"], shot({ "a.png": head("HTTP/1.1 205 Reset Content", [], "PNG") }));
 native("r2a: a download with a chunk size bun refuses", ["screenshot"], shot({ "a.png": head("HTTP/1.1 200 OK", ["Transfer-Encoding: chunked"], "3 \r\nPNG\r\n0\r\n\r\n") }));
 
+// (Pipes even in the --tty pass: the wrapper replaces stdout with its own pipe,
+// and a terminal capture of 300 KB is lossy on macOS runners.)
 // ---- 11. A stdout pipe in non-blocking mode (shared with a parent that set O_NONBLOCK,
 // read slowly): bun waits for the pipe and writes everything; the binary's write_all
 // stops at EAGAIN and the rest of the output is lost (here 64 KiB of 300 KB arrive).
-native("r2a: a non-blocking stdout pipe and 300 KB of output", ["snapshot"], { skip: { win32: "no O_NONBLOCK pipe from python on Windows" }, env: { PARITY_NONBLOCK_STDOUT: "1", PARITY_STUB: "@<ROOT>/big-stub.json" }, files: { "gen-big.mjs": 'process.stdout.write(JSON.stringify({ run: { "*": [{ status: 200, json: { status: 0, stdout: "row\\n".repeat(75000), stderr: "" } }] } }));\n' }, setup: ["node gen-big.mjs > <ROOT>/big-stub.json"], normalize: [["(?:row\\n){1000}", "<1000 rows>\n"], ["(?:row\\n)+", "<fewer rows>\n"]] });
+native("r2a: a non-blocking stdout pipe and 300 KB of output", ["snapshot"], { tty: false, skip: { win32: "no O_NONBLOCK pipe from python on Windows" }, env: { PARITY_NONBLOCK_STDOUT: "1", PARITY_STUB: "@<ROOT>/big-stub.json" }, files: { "gen-big.mjs": 'process.stdout.write(JSON.stringify({ run: { "*": [{ status: 200, json: { status: 0, stdout: "row\\n".repeat(75000), stderr: "" } }] } }));\n' }, setup: ["node gen-big.mjs > <ROOT>/big-stub.json"], normalize: [["(?:row\\n){1000}", "<1000 rows>\n"], ["(?:row\\n)+", "<fewer rows>\n"]] });
 
 // ---- 12. Transfer-Encoding and Content-Encoding as bun reads them.
 native("r2a: 204 with Transfer-Encoding: gzip (bun: no body)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 204 No Content", ["Transfer-Encoding: gzip"], "")] }));

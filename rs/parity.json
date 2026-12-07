@@ -4082,6 +4082,7 @@
       "args": [
         "snapshot"
       ],
+      "tty": false,
       "skip": {
         "win32": "no O_NONBLOCK pipe from python on Windows"
       },
