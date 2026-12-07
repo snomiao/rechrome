@@ -3,7 +3,7 @@
 # (x64 and arm64) that `bun i -g` / `npm i -g` gives working `rech` and
 # `rechrome` commands.
 #
-# It does not publish. Releases still go through release.yml.
+# release.yml can publish the tested npm-dist artifact in a manual candidate run.
 #
 # The pipeline lives in https://github.com/snomiao/rustify.
 
@@ -15,6 +15,12 @@ on:
       - "rs/**"
       - "package.json"
       - ".github/workflows/rust-npm-release.yml"
+      - ".github/workflows/release.yml"
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -29,6 +35,7 @@ jobs:
       manifest: rs/Cargo.toml
       bins: rechrome
       version: ${{ inputs.version }}
+      npm-tag: next
       # What `npm publish` runs today: vendors the playwright CLI, builds the
       # .js twins and checks that every shipped import is in the tarball.
       js-build: bun install && bun run prepublishOnly

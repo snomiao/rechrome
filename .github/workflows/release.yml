@@ -3,6 +3,16 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      rust_version:
+        description: "Rust npm candidate version, e.g. 1.55.2-rc.0"
+        required: true
+        type: string
+      publish_next:
+        description: "Publish the tested candidate to npm under next (main only)"
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -10,8 +20,13 @@ permissions:
   pull-requests: write
   id-token: write
 
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_next && 'publish-rust-next' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,3 +51,53 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  candidate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the candidate version and publishing ref
+        shell: bash
+        env:
+          VERSION: ${{ inputs.rust_version }}
+          PUBLISH: ${{ inputs.publish_next }}
+        run: |
+          number='(0|[1-9][0-9]*)'
+          if ! [[ "$VERSION" =~ ^${number}\.${number}\.${number}-rc\.${number}$ ]]; then
+            echo 'Expected a version of the form X.Y.Z-rc.N' >&2
+            exit 1
+          fi
+          if [[ "$PUBLISH" == true && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo 'Start the publishing run from main.' >&2
+            exit 1
+          fi
+
+  build-candidate:
+    needs: candidate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust-npm-release.yml
+    with:
+      version: ${{ inputs.rust_version }}
+
+  publish-candidate:
+    needs: build-candidate
+    if: github.ref == 'refs/heads/main' && inputs.publish_next
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: snomiao/rustify/actions/publish@releases/v1
+
+  verify-candidate:
+    needs: publish-candidate
+    permissions:
+      contents: read
+    uses: snomiao/rustify/.github/workflows/rust-npm-verify.yml@releases/v1
+    with:
+      smoke: rech --version
+      smoke-extra: |
+        rechrome --help => rechrome (rech)
