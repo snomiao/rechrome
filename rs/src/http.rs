@@ -150,17 +150,19 @@ fn read_response(stream: &mut TcpStream, deadline: Option<Instant>) -> Fetch {
             if size == 0 {
                 break;
             }
-            while body.len() < at + size + 2 {
+            let Some(end) = at.checked_add(size) else { return Fetch::Broken };
+            let Some(next) = end.checked_add(2) else { return Fetch::Broken };
+            while body.len() < next {
                 match more(stream, &mut body) {
                     Ok(true) => {}
                     _ => return Fetch::Broken,
                 }
             }
-            out.extend_from_slice(&body[at..at + size]);
-            if &body[at + size..at + size + 2] != b"\r\n" {
+            if &body[end..next] != b"\r\n" {
                 return Fetch::Broken;
             }
-            at += size + 2;
+            out.extend_from_slice(&body[at..end]);
+            at = next;
         }
         return Fetch::Response { status, headers, body: out };
     }
