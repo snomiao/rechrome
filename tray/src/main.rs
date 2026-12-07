@@ -133,6 +133,17 @@ mod imp {
     mod tests {
         use super::*;
 
+        #[cfg(unix)]
+        #[test]
+        fn clipboard_retries_when_a_helper_starts_but_fails() {
+            let tools: &[&[&str]] = &[
+                &["sh", "-c", "cat >/dev/null; exit 1"],
+                &["sh", "-c", r#"test "$(cat)" = 'clipboard fixture'"#],
+            ];
+            assert!(copy_with_tools("clipboard fixture", tools));
+            assert!(!copy_with_tools("different text", tools));
+        }
+
         #[test]
         fn prefixed_urls_keep_path_without_credentials_or_query() {
             let p = parse_url("http://secret@localhost:13776/rechrome?profile=qa").unwrap();
@@ -270,8 +281,7 @@ mod imp {
     }
 
     fn copy_to_clipboard(text: &str) {
-        // The first clipboard tool that starts wins. Linux has none built in:
-        // wl-copy on Wayland, xclip or xsel on X11.
+        // Prefer a Wayland clipboard when available, then try the X11 tools.
         let tools: &[&[&str]] = if cfg!(target_os = "macos") {
             &[&["pbcopy"]]
         } else if cfg!(target_os = "windows") {
@@ -279,6 +289,10 @@ mod imp {
         } else {
             &[&["wl-copy"], &["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]]
         };
+        copy_with_tools(text, tools);
+    }
+
+    fn copy_with_tools(text: &str, tools: &[&[&str]]) -> bool {
         for tool in tools {
             if tool[0] == "wl-copy" && std::env::var_os("WAYLAND_DISPLAY").is_none() {
                 continue;
@@ -286,13 +300,18 @@ mod imp {
             let mut cmd = Command::new(tool[0]);
             cmd.args(&tool[1..]).stdin(std::process::Stdio::piped());
             if let Ok(mut child) = cmd.spawn() {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(text.as_bytes());
+                let written = child.stdin.take().is_some_and(|mut stdin| {
+                    stdin.write_all(text.as_bytes()).is_ok()
+                });
+                // Reap even after a broken pipe. A helper can also read everything
+                // and then fail to connect to the display.
+                let exited_ok = child.wait().is_ok_and(|status| status.success());
+                if written && exited_ok {
+                    return true;
                 }
-                let _ = child.wait();
-                return;
             }
         }
+        false
     }
 
     fn make_icon(health: Health) -> Icon {
