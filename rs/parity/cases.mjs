@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+// Writes rs/parity.json, the parity cases of the Rust binary against rechrome.ts:
+//
+//   node rs/parity/cases.mjs            write it
+//   node rs/parity/cases.mjs --check    fail unless rs/parity.json is what this writes
+//
+// Every case runs behind rs/parity/with-stub.mjs (a stand-in daemon on a free
+// 127.0.0.1 port; see there), on both sides. Native cases print the stub's request
+// log as it is; cases that go back to the JavaScript may reach the stub twice (the
+// binary once, then the JavaScript), so they print it with `sort -u`.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const out = path.join(here, "..", "parity.json");
+
+const KEY = "k1234567890abcdef";
+const URL = `http://127.0.0.1:{port}/#key=${KEY}`;
+const LOG = "cat <ROOT>/requests.log 2>/dev/null || true";
+const LOG_U = "sort -u <ROOT>/requests.log 2>/dev/null || true";
+const WIN = { win32: "every command goes back to the JavaScript on Windows in this release" };
+const TOKEN = "rech1_1NmYDJfwYj6ttvjUabHmAs1eFBfU";
+const DAMAGED = "rech1_device_1NmYDJfwYj6ttvjUabHmAs1eFBfU";
+
+const reply = (json, extra = {}) => ({ status: 200, json, ...extra });
+const stub = (run, files) => JSON.stringify({ run, ...(files ? { files } : {}) });
+const ok = (stdout = "ok\n", stderr = "", status = 0, more = {}) => reply({ status, stdout, stderr, ...more });
+
+const cases = [];
+/** Cases whose output has bytes a pipe would show as U+FFFD: compared byte for byte. */
+const BYTES = { capture: "files" };
+/** A case the binary answers itself (on Linux and macOS). */
+function native(name, args, opts = {}) {
+  cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG], handback: opts.handback ?? WIN });
+}
+/** A case meant to reach the JavaScript everywhere. */
+function back(name, why, args, opts = {}) {
+  cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG_U], handback: why });
+}
+
+// ---- rech --version --------------------------------------------------------------
+native("version: --version", ["--version"]);
+native("version: --VERSION", ["--VERSION"]);
+native("version: extra arguments are ignored", ["--version", "x", "--help"]);
+native("version: not connected does not matter", ["--version"], { env: { PARITY_URL: null } });
+for (const [label, text] of [
+  ["a version", '{"name":"rechrome","version":"1.2.3"}'],
+  ["no version", '{"name":"rechrome"}'],
+  ["version null", '{"version":null}'],
+  ["version twice", '{"version":"1","version":"2.0.0-rc.1"}'],
+  ["broken JSON", '{"version":'],
+  ["an array", "[1]"],
+  ["null", "null"],
+  ["a byte order mark", '﻿{"version":"9.9.9"}'],
+  ["a lone surrogate", '{"version":"1\\ud800x"}'],
+  ["non-ASCII", '{"version":"1.0.0-é漢"}'],
+]) native(`version: package.json with ${label}`, ["--version"], { ...BYTES, env: { PARITY_PACKAGE_JSON: text } });
+back("version: a number goes back", "console.log formats a non-string version", ["--version"], { env: { PARITY_PACKAGE_JSON: '{"version":5}' } });
+back("version: RECHROME_NO_NATIVE=1", "the way out hands everything back", ["--version"], { env: { RECHROME_NO_NATIVE: "1" } });
+
+// ---- not connected -----------------------------------------------------------------
+native("not connected: no RECHROME_URL", ["snapshot"], { env: { PARITY_URL: null } });
+native("not connected: RECHROME_URL empty", ["click", "e1"], { env: { PARITY_URL: null, RECHROME_URL: "" } });
+native("not connected: a special command too", ["upload", "x.png"], { env: { PARITY_URL: null } });
+native("not connected: upper-case command", ["SNAPSHOT"], { env: { PARITY_URL: null } });
+native("not connected: an empty .rechrome/.env.local", ["snapshot"], { env: { PARITY_URL: null }, files: { ".rechrome/.env.local": "# nothing\n" } });
+native("not connected: export prefix is part of the key", ["snapshot"], { env: { PARITY_URL: null }, files: { ".rechrome/.env.local": `export RECHROME_URL=http://127.0.0.1:9/#key=${KEY}\n` } });
+
+// ---- what bun does before the program: handed back ---------------------------------
+for (const file of [".env", ".env.local", ".env.development", ".env.production.local", ".env.test", "bunfig.toml"])
+  back(`gate: ${file} in the directory`, "bun loads it before rechrome.ts starts", ["snapshot"], { files: { [file]: "PARITY_X=1\n" } });
+back("gate: ~/.bunfig.toml", "bun reads it", ["snapshot"], { setup: ["printf '' > <HOME>/.bunfig.toml"] });
+back("gate: a BUN_ variable", "bun reads it", ["snapshot"], { env: { BUN_CONFIG_NO_CLEAR_TERMINAL_ON_RELOAD: "1" } });
+back("gate: NODE_OPTIONS", "bun reads it", ["snapshot"], { env: { NODE_OPTIONS: "" } });
+back("gate: a package.json bun warns about", "bun reads package.json up the tree", ["snapshot"], { files: { "package.json": '{"type":"Module"}' } });
+back("gate: a tsconfig.json with extends above", "bun reads tsconfig.json up the tree", ["snapshot"], { setup: ["printf '{\"extends\":\"./x.json\"}' > ../tsconfig.json"] });
+back("gate: a proxy variable", "bun's fetch reads it", ["snapshot"], { env: { NO_PROXY: "*" } });
+back("gate: FORCE_COLOR", "bun colours console.error on a pipe too", ["snapshot"], { env: { FORCE_COLOR: "1", PARITY_STUB: stub({ "*": [ok("", "Unknown command: x\n", 1)] }) } });
+native("gate: NO_COLOR stays native", ["snapshot"], { env: { NO_COLOR: "1" } });
+back("gate: stdout a terminal", "bun colours console.error on a terminal", ["snapshot"], { tty: "stdout", skip: { win32: "no terminal on Windows" } });
+native("gate: BUN_INSTALL stays native", ["snapshot"], { env: { BUN_INSTALL: "<HOME>/.bun" } });
+native("gate: a plain package.json stays native", ["snapshot"], { files: { "package.json": '{"name":"x","type":"module"}' } });
+native("gate: .envrc stays native", ["snapshot"], { files: { ".envrc": "X=1\n" } });
+
+// ---- where RECHROME_URL and the other settings come from -----------------------------
+const fill = (files, extra = {}) => ({ env: { PARITY_URL: null, PARITY_FILL: Object.keys(files).filter((f) => !f.startsWith("<")).join(","), ...extra }, files });
+native("env: RECHROME_URL from .rechrome/.env.local", ["snapshot"], fill({ ".rechrome/.env.local": `RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\n` }));
+native("env: quoted, with spaces and CRLF", ["snapshot"], fill({ ".rechrome/.env.local": `# saved\r\n  RECHROME_URL  =  "http://127.0.0.1:{port}/#key=${KEY}'  \r\nRECH_IDENTITY='cwd\r\n` }));
+native("env: the first file wins, inherited wins over files", ["snapshot"], {
+  env: { PARITY_URL: URL, PARITY_FILL: ".rechrome/.env.local", RECH_IDENTITY: "worktree" },
+  files: { ".rechrome/.env.local": "RECHROME_URL=http://127.0.0.1:9/#key=wrong\nRECH_IDENTITY=cwd\nPLAYWRIGHT_MCP_PROFILE_DIRECTORY=from-file\n" },
+  setup: ["printf 'PLAYWRIGHT_MCP_PROFILE_DIRECTORY=from-parent\\nRECHROME_PROFILE=later\\n' > ../.env.local"],
+});
+native("env: a parent's .env.local, from a subdirectory", ["snapshot"], {
+  env: { PARITY_URL: null, PARITY_CD: "a/b", PARITY_FILL: ".env.local.in" },
+  files: { "a/b/.keep": "", ".env.local.in": `RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\n` },
+  setup: ["mkdir -p a/b"],
+  after: [],
+});
+// The parent's file must be filled with the port too: copy it into place first.
+cases[cases.length - 1].env.PARITY_FILL = "a/.env.local";
+cases[cases.length - 1].files = { "a/b/.keep": "", "a/.env.local": `RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\n` };
+native("env: ~/.rechrome/.env.local comes last", ["snapshot"], {
+  env: { PARITY_URL: null, PARITY_FILL: "<HOME>/.rechrome/.env.local" },
+  setup: [`mkdir -p <HOME>/.rechrome && printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\\nRECH_IDENTITY=cwd\\n' > <HOME>/.rechrome/.env.local`],
+});
+native("env: RECH_REDACT=0 from a file", ["snapshot"], fill({ ".rechrome/.env.local": `RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\nRECH_REDACT=0\n` }, { PARITY_STUB: stub({ "*": [ok("see ?token=abcdefghijkl here\n")] }) }));
+native("env: a .env.local that is a directory reads as empty", ["snapshot"], { setup: ["mkdir -p .rechrome/.env.local"] });
+native("env: a line the regex skips", ["snapshot"], { files: { ".rechrome/.env.local": "=x\n#RECH_IDENTITY=cwd\nRECH_IDENTITY=a\rb\nX#Y=1\n" } });
+back("env: a byte order mark", "bun's decoding is not reproduced", ["snapshot"], { files: { ".rechrome/.env.local": "﻿RECH_IDENTITY=cwd\n" } });
+back("env: a proxy from a file", "bun's fetch may read it", ["snapshot"], { files: { ".rechrome/.env.local": "NO_PROXY=*\n" } });
+back("env: a BUN_ variable from a file", "bun may read it", ["snapshot"], { files: { ".rechrome/.env.local": "BUN_PARITY=1\n" } });
+
+// ---- the URL ------------------------------------------------------------------------
+native("url: key as the user name", ["snapshot"], { env: { PARITY_URL: `http://${KEY}@127.0.0.1:{port}/` } });
+native("url: key after #?", ["snapshot"], { env: { PARITY_URL: `http://127.0.0.1:{port}/#?key=${KEY}` } });
+native("url: no key at all", ["snapshot"], { env: { PARITY_URL: "http://127.0.0.1:{port}/" } });
+native("url: a path prefix", ["snapshot"], { env: { PARITY_URL: `http://127.0.0.1:{port}//rechrome/x/?a=1#key=${KEY}` } });
+native("url: profile in the query", ["click", "e1"], { env: { PARITY_URL: `http://127.0.0.1:{port}/?profile=you%40example.com#key=${KEY}` } });
+native("url: the fragment's profile wins", ["click", "e1"], { env: { PARITY_URL: `http://127.0.0.1:{port}/?profile=a#key=${KEY}&profile=b+c` } });
+native("url: extension parameters, in their order", ["snapshot"], { env: { PARITY_URL: `http://127.0.0.1:{port}/?load_extension=%2Fx&user_data_dir=%2Fd#token=t1&extension_id=e1&key=${KEY}` } });
+native("url: a rech1_ link", ["snapshot"], { env: { PARITY_URL: `http://127.0.0.1:{port}/#${TOKEN}` } });
+native("url: a damaged rech1_ link falls back to key", ["snapshot"], { env: { PARITY_URL: `http://u@127.0.0.1:{port}/#${DAMAGED}&key=${KEY}` } });
+native("url: a damaged rech1_ link falls back to the user name", ["snapshot"], { env: { PARITY_URL: `http://${KEY}@127.0.0.1:{port}/#${DAMAGED}` } });
+back("url: https", "TLS is not ported", ["snapshot"], { env: { PARITY_URL: `https://127.0.0.1:{port}/#key=${KEY}` } });
+back("url: a host name", "DNS is not ported", ["snapshot"], { env: { PARITY_URL: `http://localhost:{port}/#key=${KEY}` } });
+back("url: not a URL", "the parser's error text is bun's", ["snapshot"], { env: { PARITY_URL: "not a url" } });
+back("url: a key bun would not send as it is", "header values outside ASCII", ["snapshot"], { env: { PARITY_URL: "http://127.0.0.1:{port}/#key=%C3%A9" } });
+back("url: a percent-escape in the path", "the URL parser's path rules are not ported", ["snapshot"], { env: { PARITY_URL: `http://127.0.0.1:{port}/a%41/#key=${KEY}` } });
+back("url: 127.0.0.1 with a profile registry", "a local daemon reads the registry", ["snapshot"], { setup: ["mkdir -p <HOME>/.rechrome && printf '{}\\n' > <HOME>/.rechrome/profiles.yaml"] });
+back("url: listeners.json", "the listeners are not ported", ["snapshot"], { setup: ["mkdir -p <HOME>/.rechrome && printf '{}' > <HOME>/.rechrome/listeners.json"] });
+
+// ---- the session identity ------------------------------------------------------------
+const commit = "git -c user.name=p -c user.email=p@example.com commit -q --allow-empty -m init";
+native("identity: no git", ["snapshot"]);
+native("identity: a repository with an https origin", ["snapshot"], { setup: ["git init -q -b main", "git remote add origin https://user@github.com/o/r.git", commit] });
+native("identity: an ssh origin, from a subdirectory", ["snapshot"], { env: { PARITY_CD: "sub/deeper" }, setup: ["git init -q -b dev", "git remote add origin git@github.com:o/r.git", commit, "mkdir -p sub/deeper"] });
+native("identity: no origin", ["snapshot"], { setup: ["git init -q -b main", commit] });
+native("identity: no commit yet", ["snapshot"], { setup: ["git init -q -b main"] });
+native("identity: detached HEAD", ["snapshot"], { setup: ["git init -q -b main", "git remote add origin https://example.com/a/b", commit, "git checkout -q --detach"], normalize: [["@[0-9a-f]{7,}", "@<SHA>"]] });
+native("identity: a worktree", ["snapshot"], { env: { PARITY_CD: "../wt" }, setup: ["git init -q -b main", commit, "git worktree add -q -b side ../wt"] });
+native("identity: a nested submodule", ["snapshot"], {
+  env: { PARITY_CD: "top/sub/inner" },
+  setup: [
+    "git init -q -b main ../inner && cd ../inner && git -c user.name=p -c user.email=p@example.com commit -q --allow-empty -m i",
+    "git init -q -b main ../mid && cd ../mid && git -c protocol.file.allow=always submodule add -q ../inner inner && git -c user.name=p -c user.email=p@example.com commit -qm m",
+    "git init -q -b main top && cd top && git -c protocol.file.allow=always submodule add -q ../../mid sub && git -c protocol.file.allow=always submodule update -q --init --recursive && git -c user.name=p -c user.email=p@example.com commit -qm t && git remote add origin https://example.com/o/top.git",
+  ],
+  after: [],
+});
+native("identity: RECH_IDENTITY=branch", ["snapshot"], { env: { RECH_IDENTITY: "branch" }, setup: ["git init -q -b feat/x", "git remote add origin git@host.example:team/repo.git", commit] });
+native("identity: RECH_IDENTITY=CWD", ["snapshot"], { env: { RECH_IDENTITY: "CWD" }, setup: ["git init -q -b main", commit] });
+native("identity: RECH_IDENTITY=branch without git", ["snapshot"], { env: { RECH_IDENTITY: "branch" } });
+native("identity: GIT_DIR from .rechrome/.env.local", ["snapshot"], { files: { ".rechrome/.env.local": "GIT_DIR=<ROOT>/other/.git\n" }, setup: ["git init -q -b elsewhere <ROOT>/other", "git -C <ROOT>/other -c user.name=p -c user.email=p@example.com commit -q --allow-empty -m o"] });
+
+// ---- rech's own arguments ------------------------------------------------------------
+native("args: pw forwards verbatim", ["pw", "--version"]);
+native("args: -- after --profile", ["--profile", "p1", "--", "status", "-x"]);
+native("args: playwright with flags after it", ["--isolate=s1", "playwright", "open", "--profile", "x"]);
+native("args: --profile without a value", ["--profile"]);
+native("args: --profile= empty", ["--profile=", "open"]);
+native("args: --profile followed by a flag", ["--profile", "--isolate", "open"]);
+native("args: --profile picks the profile", ["--profile", "you@example.com", "click", "e5"]);
+native("args: the last --profile wins, the command's own stays", ["--profile=a", "--profile", "b", "open", "--profile", "dir", "x.com"]);
+native("args: RECHROME_PROFILE, trimmed", ["snapshot"], { env: { RECHROME_PROFILE: "  p two  " } });
+native("args: RECHROME_PROFILE of blanks is none", ["snapshot"], { env: { RECHROME_PROFILE: "   " } });
+native("args: --profile of blanks", ["--profile", "   ", "snapshot"]);
+native("args: --isolate=name", ["--isolate=login-1", "open", "example.com"]);
+native("args: --isolate=name with -s=", ["--isolate=a", "-s=b", "open"]);
+native("args: --isolate= with a bad name", ["--isolate=a b", "open"]);
+native("args: bare --isolate", ["--isolate", "snapshot"], { normalize: [["iso-[0-9a-f]{16}", "iso-<RANDOM>"]] });
+native("args: open gets https", ["open", "hello.com"]);
+native("args: open localhost gets http", ["open", "localhost:3000/x"]);
+native("args: goto 127.0.0.1", ["goto", "127.0.0.1:8080"]);
+native("args: tab-new with a boolean flag", ["tab-new", "--headed", "example.org"]);
+native("args: open a file path", ["open", "./page.html"]);
+native("args: tabs and list", ["tabs"]);
+native("args: list", ["list", "--all"]);
+native("args: OPEN is not normalized", ["OPEN", "x.com"]);
+native("args: non-ASCII arguments", ["fill", "e1", "héllo 漢字 😀"], BYTES);
+native("args: profile mismatch warns once", ["open", "x.com"], { env: { PARITY_URL: `http://127.0.0.1:{port}/?profile=url-p#key=${KEY}`, PLAYWRIGHT_MCP_PROFILE_DIRECTORY: "env-p" }, }, );
+cases[cases.length - 1].env.PARITY_STUB = stub({ open: [ok("", "", 0, { existingSession: true })], goto: [ok("went\n")] });
+native("args: PLAYWRIGHT_MCP_PROFILE_DIRECTORY alone", ["snapshot"], { env: { PLAYWRIGHT_MCP_PROFILE_DIRECTORY: "env-p" } });
+back("args: help", "yargs writes the help", ["help"]);
+back("args: --help", "yargs writes the help", ["--help"]);
+back("args: -H", "yargs writes the help", ["-H"]);
+back("args: no arguments", "yargs writes the help", []);
+back("args: a rech command", "rech's own commands are not ported", ["Listener"]);
+for (const special of ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "record"])
+  back(`args: ${special} --help`, "a client path of its own", [special, "--help"]);
+back("args: a special word anywhere", "the check is a superset", ["click", "upload"]);
+
+// ---- the daemon's answer ---------------------------------------------------------------
+const withStub = (run, files) => ({ env: { PARITY_STUB: stub(run, files) } });
+native("answer: status 3 with both streams", ["click", "e1"], withStub({ "*": [ok("out\n", "err\n", 3)] }));
+for (const status of [null, -1, 255, 256, 70000, -2147483648])
+  native(`answer: status ${status}`, ["click", "e1"], withStub({ "*": [ok("x\n", "", status)] }));
+native("answer: no stdout or stderr keys", ["click", "e1"], withStub({ "*": [reply({ status: 0 })] }));
+native("answer: null streams, null files", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: null, stderr: null, files: null, existingSession: null })] }));
+native("answer: extra keys are ignored", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: "y\n", secretOut: "s", audioOut: 1 })] }));
+native("answer: chunked", ["snapshot"], withStub({ "*": [ok("chunked body\n", "", 0, {}), ].map((r) => ({ ...r, chunked: true })) }));
+native("answer: a byte order mark before the JSON", ["snapshot"], withStub({ "*": [{ status: 200, rawBase64: Buffer.from('﻿{"status":0,"stdout":"bom\\n"}').toString("base64") }] }));
+native("answer: a lone surrogate and non-ASCII", ["snapshot"], { ...BYTES, ...withStub({ "*": [{ status: 200, raw: '{"status":0,"stdout":"a\\ud800b é\\ud83d\\ude00\\n","stderr":"\\udfff\\n"}' }] }) });
+native("answer: invalid UTF-8 in the body", ["snapshot"], { ...BYTES, ...withStub({ "*": [{ status: 200, rawBase64: Buffer.concat([Buffer.from('{"status":0,"stdout":"x'), Buffer.from([0xff, 0xc3]), Buffer.from('\\n"}')]).toString("base64") }] }) });
+native("answer: existing session, open with a URL becomes goto", ["open", "example.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [ok("navigated\n")] }));
+native("answer: existing session without a URL", ["open"], withStub({ open: [ok("tabs\n", "", 0, { existingSession: true })] }));
+native("answer: existing session on another command", ["tab-list"], withStub({ "*": [ok("- 0: a\n", "", 0, { existingSession: true })] }));
+const usage = "Unknown command: clik\n\nUsage: playwright-cli <command>\n  click <ref>     click\n  close           close\n  snapshot  x\n";
+native("answer: an unknown command gets the hint", ["clik", "e1"], withStub({ "*": [ok("", usage, 1)] }));
+native("answer: unknown command, status 256 exits 0", ["clik"], withStub({ "*": [ok(usage, "", 256)] }));
+native("answer: unknown command, no close match", ["zzzzzzzz"], withStub({ "*": [ok("", "Unknown command: zzzzzzzz\n", 2)] }));
+native("answer: unknown command in upper case", ["SNAPSHOTT"], withStub({ "*": [ok("", "Unknown command: SNAPSHOTT\n  snapshot  x\n", 1)] }));
+native("answer: unknown command, non-ASCII", ["Klick"], { ...BYTES, ...withStub({ "*": [ok("", "Unknown command: Klick\n  click  x\n", 1)] }) });
+native("answer: unknown command through pw keeps the output", ["pw", "clik"], withStub({ "*": [ok("", usage, 1)] }));
+const missing = "The browser 'default' is not open, please run open first\n\n  playwright-cli -s=a b open [params]\nplaywright-cli open [params]\r\nkeep\n";
+native("answer: missing session hint", ["--profile", "me@x.com", "-s=work", "click", "e1"], withStub({ "*": [ok(missing, missing, 1)] }));
+native("answer: missing session hint, odd names", ["--profile", "a b", "-s=x'y", "click", "e1"], withStub({ "*": [ok("", "browser 'x' is not open\n", 1)] }));
+native("answer: missing session through pw", ["pw", "click", "e1"], withStub({ "*": [ok("", missing, 1)] }));
+const timeout = "Error: Extension connection timeout after 5000ms\n";
+native("answer: extension timeout on open retries once", ["open", "example.com"], withStub({ open: [ok("", timeout, 1), ok("", timeout, 1)], close: [ok("closed\n")] }));
+native("answer: extension timeout, then it works", ["-s=s1", "open", "x.com"], withStub({ open: [ok("", timeout, 1), ok("opened\n")], close: [ok("")] }));
+native("answer: extension timeout with a token", ["snapshot"], { env: { PARITY_URL: `http://127.0.0.1:{port}/?profile=p1#key=${KEY}&token=tok`, PARITY_STUB: stub({ "*": [ok("", timeout, 1)] }) } });
+native("answer: extension timeout, reload hint", ["snapshot"], withStub({ "*": [ok("", "Extension connection timeout; reload the Playwright extension\n", 1)] }));
+native("answer: downloads", ["screenshot"], {
+  ...withStub({ "*": [ok("saved\n", "", 0, { files: ["shots/a.png", "missing.png", "b c?.txt"] })] }, { "shots/a.png": { status: 200, raw: "PNG" }, "b c?.txt": { status: 200, raw: "text\n" } }),
+  after: ["ls -A .rechrome .rechrome/output", "cat .rechrome/.gitignore .rechrome/README.md .rechrome/output/a.png", "find .rechrome -type f -perm -002 | sort"],
+});
+cases[cases.length - 1].env.PARITY_UMASK = "0";
+native("answer: downloads keep an existing .gitignore", ["pdf"], {
+  ...withStub({ "*": [ok("", "", 0, { files: ["x.pdf"] })] }, { "x.pdf": { status: 200, raw: "%PDF" } }),
+  files: { ".rechrome/.gitignore": "keep\n" },
+  after: ["ls -A .rechrome .rechrome/output", "cat .rechrome/.gitignore"],
+});
+native("answer: downloads into the repository's .rechrome", ["screenshot"], {
+  ...withStub({ "*": [ok("", "", 0, { files: ["s.png"] })] }, { "s.png": { status: 200, raw: "P" } }),
+  env: { PARITY_CD: "sub" },
+  setup: ["git init -q -b main", commit, "mkdir sub"],
+  after: ["ls -A .rechrome/output"],
+});
+cases[cases.length - 1].env.PARITY_STUB = stub({ "*": [ok("", "", 0, { files: ["s.png"] })] }, { "s.png": { status: 200, raw: "P" } });
+native("answer: not JSON, 502", ["snapshot"], withStub({ "*": [{ status: 502, raw: "Bad Gateway" }] }));
+native("answer: not JSON, 200 and long", ["snapshot"], withStub({ "*": [{ status: 200, raw: `  <html>${"x".repeat(300)}</html>` }] }));
+native("answer: not JSON, empty 404", ["snapshot"], withStub({ "*": [{ status: 404, raw: "" }] }));
+native("answer: 401 after an extension retry", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), { status: 401, raw: "Unauthorized" }], close: [ok("")] }));
+back("answer: 401", "nothing ran on the daemon; the JavaScript asks again", ["snapshot"], withStub({ "*": [{ status: 401, raw: "Unauthorized" }] }));
+back("answer: a redirect", "fetch follows it", ["snapshot"], withStub({ "*": [{ status: 302, raw: "", headers: { Location: "/elsewhere" } }] }));
+back("answer: connection refused", "bun's words for it change between releases", ["snapshot"], { env: { PARITY_NO_STUB: "1", PARITY_URL: `http://127.0.0.1:9/#key=${KEY}` } });
+native("answer: large output", ["snapshot"], withStub({ "*": [ok("line of output\n".repeat(8000))] }));
+
+// ---- redaction ---------------------------------------------------------------------------
+native("redact: clean text goes through", ["snapshot"], withStub({ "*": [ok("- button \"Save\" [ref=e5]\n- link \"Home\" [ref=e6]\n", "done\n")] }));
+native("redact: a one-time code", ["snapshot"], withStub({ "*": [ok("Your verification code is 482913.\n", "")] }));
+native("redact: a URL parameter", ["snapshot"], withStub({ "*": [ok("", "GET /cb?state=1&Token=abcdefghijkl&x=1\n")] }));
+native("redact: keywords but nothing to redact", ["snapshot"], withStub({ "*": [ok("They said the key to the API is patience.\n")] }));
+native("redact: RECH_REDACT=0", ["snapshot"], { env: { RECH_REDACT: "0", PARITY_STUB: stub({ "*": [ok("code 123456\n")] }) } });
+native("redact: a Kelvin sign", ["snapshot"], withStub({ "*": [ok("KEY=1 and 20K\n")] }));
+native("redact: lone surrogates with a keyword", ["snapshot"], { ...BYTES, ...withStub({ "*": [{ status: 200, raw: '{"status":0,"stdout":"pin \\ud800 123456\\n"}' }] }) });
+native("redact: a long base64 run", ["snapshot"], withStub({ "*": [ok(`code 654321 ${"QUJD".repeat(1200)} otp 111222\n`)] }));
+
+// ---- the 70 s timeout -------------------------------------------------------------------
+native("answer: no answer in 70 s", ["snapshot"], { timeout: 110, ...withStub({ "*": [{ status: 200, json: { status: 0 }, delay: 80000 }] }) });
+
+const file = {
+  env: { PARITY_ROOT: "<ROOT>" },
+  // The stub's port, which the system picks for each run.
+  normalize: [["(127\\.0\\.0\\.1|localhost):\\d{2,5}", "$1:<PORT>"]],
+  cases,
+};
+const text = `${JSON.stringify(file, null, 2)}\n`;
+if (process.argv.includes("--check")) {
+  if (fs.readFileSync(out, "utf8") !== text) {
+    console.error("rs/parity.json is not what rs/parity/cases.mjs writes: run node rs/parity/cases.mjs");
+    process.exit(1);
+  }
+  console.log(`rs/parity.json: ${cases.length} cases, as cases.mjs writes them`);
+} else {
+  fs.writeFileSync(out, text);
+  console.log(`wrote ${out}: ${cases.length} cases`);
+}

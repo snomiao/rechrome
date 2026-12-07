@@ -37,6 +37,7 @@
     "record.js",
     "redact.ts",
     "redact.js",
+    "redact-stdio.ts",
     "secret-rules",
     "extension",
     "rechrome.js",

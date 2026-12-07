@@ -1,0 +1,24 @@
+//! `rech --version`: rechromeVersion(), the version in the package.json
+//! beside rechrome.ts.
+
+use std::path::Path;
+
+use crate::js_fallback::HandBack;
+use crate::json::{self, Value};
+
+/// `JSON.parse(readFileSync(package.json, "utf8")).version ?? "unknown"`,
+/// "unknown" where that throws. A version that is not a string, which
+/// console.log would format, is handed back.
+pub fn version(root: &Path) -> Result<String, HandBack> {
+    let Ok(bytes) = std::fs::read(root.join("package.json")) else { return Ok("unknown".into()) };
+    let text = String::from_utf8(bytes).map_err(|_| HandBack)?;
+    let Some(value) = json::parse(&text) else { return Ok("unknown".into()) };
+    match value {
+        Value::Obj(_) => match value.get("version") {
+            None | Some(Value::Null) => Ok("unknown".into()),
+            Some(Value::Str(s)) => Ok(s.text.clone()),
+            Some(_) => Err(HandBack),
+        },
+        _ => Ok("unknown".into()),
+    }
+}

@@ -120,7 +120,11 @@ jobs:
     with:
       smoke: rech --version
       smoke-extra: |
-        rechrome --help => rechrome (rech)
+        [handback] rechrome --help => rechrome (rech)
+        [native:linux,darwin] [handback:win32] rech --version => .
+        [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
+        [native:linux,darwin] [handback:win32] [1] rechrome pw --help => not connected to a rechrome daemon
+        [handback] rech help => rechrome (rech)
 
   candidate:
     if: github.event_name == 'workflow_dispatch'
@@ -171,4 +175,8 @@ jobs:
     with:
       smoke: rech --version
       smoke-extra: |
-        rechrome --help => rechrome (rech)
+        [handback] rechrome --help => rechrome (rech)
+        [native:linux,darwin] [handback:win32] rech --version => .
+        [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
+        [native:linux,darwin] [handback:win32] [1] rechrome pw --help => not connected to a rechrome daemon
+        [handback] rech help => rechrome (rech)
