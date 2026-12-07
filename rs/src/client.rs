@@ -14,6 +14,10 @@
 //! show something the binary cannot reproduce, it says so and names
 //! RECHROME_NO_NATIVE=1 (`NO_NATIVE`); reaching it otherwise is a bug to
 //! report.
+//!
+//! Not reached in this release (see `DAEMON_NATIVE`): with a RECHROME_URL,
+//! the command goes back to the JavaScript before anything is sent. Only the
+//! "not connected" message is answered here.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -36,6 +40,18 @@ pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot s
 /// Arguments that send rech down a path of its own (stdin, a pipe-only
 /// stdout, secrets, recordings, audio): handed back wherever they appear.
 const SPECIAL: [&str; 8] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "record"];
+
+/// Whether a browser command with a RECHROME_URL is answered here. It is not,
+/// in this release: from the POST /run on, everything bun's fetch makes of
+/// the daemon's answer (how it reads a head, a framing, a coding, a
+/// redirect), and how bun fails when stdout refuses a write, would have to
+/// be reproduced natively, in the words of whichever bun the user runs,
+/// because handing back after the request sends it a second time. The
+/// rustify porting rules do not let a command that acts on a service be
+/// ported until every failure after the request can be reported that way.
+/// So the command goes back to rechrome.ts before anything is printed or
+/// sent. The client below stays, tested, for when it can be.
+const DAEMON_NATIVE: bool = false;
 
 pub const NOT_CONNECTED: &str = "rech: not connected to a rechrome daemon (RECHROME_URL is not set).\n  On the machine with Chrome:   rech setup\n  On another machine:           rech connect '<URL printed by `rech share` on that machine>'";
 
@@ -758,6 +774,9 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
         let _ = std::io::stderr().write_all(format!("{NOT_CONNECTED}\n").as_bytes());
         return Err(Stop::Exit(1));
     };
+    if !DAEMON_NATIVE {
+        return Err(Stop::HandBack);
+    }
     if argv.iter().any(|a| SPECIAL.contains(&a.as_str())) {
         return Err(Stop::HandBack);
     }

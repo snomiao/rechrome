@@ -28,7 +28,10 @@
 //                        { "chunked": true, ... } (sent in two chunks) or
 //                        { "status": 502, "raw": "<text>", "headers": {...} },
 //                        with "delay": <ms> before it, or { "drop": true },
-//                        which closes the connection without an answer.
+//                        which closes the connection without an answer, or
+//                        { "socketBase64": "<bytes>" }, a whole answer (status
+//                        line, head and body) written raw to the socket, for
+//                        answers node's http module will not write.
 //                        Without PARITY_STUB every /run gets
 //                        {"status":0,"stdout":"ok\n","stderr":""}.
 //                        PARITY_STUB=@<file> reads it from that file.
@@ -42,6 +45,9 @@
 //                        is this text (for `rech --version`)
 //   PARITY_NO_STUB       do not start a stub (connection refused cases use a
 //                        port nothing listens on)
+//   PARITY_STDOUT        a file to give the command as its stdout (/dev/full)
+//   PARITY_NONBLOCK_STDOUT  run the command through nonblock-stdout.py (beside
+//                        this file): its stdout a non-blocking pipe, read late
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -106,6 +112,11 @@ async function startStub() {
           req.socket.destroy();
           return;
         }
+        // A whole HTTP answer as raw bytes.
+        if (reply.socketBase64 !== undefined) {
+          req.socket.end(Buffer.from(reply.socketBase64, "base64"));
+          return;
+        }
         const text = reply.json !== undefined ? JSON.stringify(reply.json) : reply.rawBase64 !== undefined ? Buffer.from(reply.rawBase64, "base64") : String(reply.raw ?? "");
         res.writeHead(reply.status ?? 200, { "Content-Type": reply.json !== undefined ? "application/json" : "text/plain", ...(reply.headers ?? {}) });
         if (reply.chunked) {
@@ -140,7 +151,9 @@ function packageCopy(text) {
 
 let server = null;
 const env = { ...process.env };
-for (const name of ["PARITY_ROOT", "PARITY_URL", "PARITY_STUB", "PARITY_CD", "PARITY_PACKAGE_JSON", "PARITY_NO_STUB", "PARITY_UMASK", "PARITY_FILL"]) delete env[name];
+const stdoutPath = process.env.PARITY_STDOUT;
+const nonblock = process.env.PARITY_NONBLOCK_STDOUT;
+for (const name of ["PARITY_NONBLOCK_STDOUT", "PARITY_STDOUT", "PARITY_ROOT", "PARITY_URL", "PARITY_STUB", "PARITY_CD", "PARITY_PACKAGE_JSON", "PARITY_NO_STUB", "PARITY_UMASK", "PARITY_FILL"]) delete env[name];
 if (process.env.PARITY_UMASK) process.umask(parseInt(process.env.PARITY_UMASK, 8));
 if (!process.env.PARITY_NO_STUB) server = await startStub();
 const port = server ? server.address().port : 9;
@@ -158,7 +171,8 @@ if (process.env.PARITY_PACKAGE_JSON !== undefined) {
 }
 const cwd = process.env.PARITY_CD ? path.resolve(process.env.PARITY_CD) : process.cwd();
 
-const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: "inherit" });
+if (nonblock) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-stdout.py"), ...argv];
+const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: stdoutPath ? ["inherit", fs.openSync(stdoutPath, "w"), "inherit"] : "inherit" });
 child.on("error", (error) => {
   console.error(`with-stub: cannot start ${argv[0]}: ${error.message}`);
   process.exit(127);
