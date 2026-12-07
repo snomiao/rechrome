@@ -2514,6 +2514,24 @@
       }
     },
     {
+      "name": "answer: downloads a screenshot with a supplementary Unicode character in its name",
+      "args": [
+        "screenshot",
+        "--filename=chart-📈.png"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"chart-📈.png\"]}}]},\"files\":{\"chart-📈.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "cat \".rechrome/output/chart-📈.png\"",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
       "name": "answer: downloads keep an existing .gitignore",
       "args": [
         "pdf"

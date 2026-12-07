@@ -416,7 +416,7 @@ impl Client {
                 continue;
             }
             let base = basename_js(&name_text);
-            if base.is_empty() || base == "." || base == ".." || name.iter().any(|&u| (0xD800..0xE000).contains(&u)) || name_text.contains('\0') {
+            if base.is_empty() || base == "." || base == ".." || char::decode_utf16(name.iter().copied()).any(|c| c.is_err()) || name_text.contains('\0') {
                 return Err(self.decline());
             }
             let dest = join(&dl_dir, base);

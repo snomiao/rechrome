@@ -227,6 +227,11 @@ native("answer: downloads", ["screenshot"], {
   after: ["ls -A .rechrome .rechrome/output", "cat .rechrome/.gitignore .rechrome/README.md .rechrome/output/a.png", "find .rechrome -type f -perm -002 | sort"],
 });
 cases[cases.length - 1].env.PARITY_UMASK = "0";
+const chart = "chart-📈.png";
+native("answer: downloads a screenshot with a supplementary Unicode character in its name", ["screenshot", "--filename=" + chart], {
+  ...withStub({ "*": [ok("saved\n", "", 0, { files: [chart] })] }, { [chart]: { status: 200, raw: "PNG" } }),
+  after: [`cat ".rechrome/output/${chart}"`],
+});
 native("answer: downloads keep an existing .gitignore", ["pdf"], {
   ...withStub({ "*": [ok("", "", 0, { files: ["x.pdf"] })] }, { "x.pdf": { status: 200, raw: "%PDF" } }),
   files: { ".rechrome/.gitignore": "keep\n" },
