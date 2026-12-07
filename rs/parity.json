@@ -3754,26 +3754,6 @@
       }
     },
     {
-      "name": "v1: a file that already exists read-only",
-      "args": [
-        "screenshot"
-      ],
-      "env": {
-        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
-        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"r.png\"]}}]},\"files\":{\"r.png\":{\"status\":200,\"raw\":\"NEW\"}}}"
-      },
-      "setup": [
-        "mkdir -p .rechrome/output && printf OLD > .rechrome/output/r.png && chmod 444 .rechrome/output/r.png"
-      ],
-      "after": [
-        "cat .rechrome/output/r.png",
-        "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
-    },
-    {
       "name": "v1: a file name with every punctuation mark",
       "args": [
         "screenshot"

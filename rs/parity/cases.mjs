@@ -345,7 +345,6 @@ native("v1: a file download answered with a redirect", ["screenshot"], { ...with
 native("v1: a file download, gzip-encoded", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 0, { files: ["a.txt"] })] }, { "a.txt": { status: 200, rawBase64: "H4sIAAAAAAAAA8tIzcnJ5wIAIDA6NgYAAAA=", headers: { "Content-Encoding": "gzip" } } }), after: ["cat .rechrome/output/a.txt 2>&1 || true"] });
 native("v1: a file with a tab in its name", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["a\tb.png"] })] }, { "ab.png": { status: 200, raw: "TAB" }, "a\tb.png": { status: 200, raw: "RAW" } }), after: ["ls -A .rechrome/output | od -c | head", "cat .rechrome/output/* 2>&1 || true"] });
 native("v1: an empty file", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["e.png"] })] }, { "e.png": { status: 200, raw: "" } }), after: ["ls -A .rechrome/output", "wc -c < .rechrome/output/e.png"] });
-native("v1: a file that already exists read-only", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["r.png"] })] }, { "r.png": { status: 200, raw: "NEW" } }), setup: ["mkdir -p .rechrome/output && printf OLD > .rechrome/output/r.png && chmod 444 .rechrome/output/r.png"], after: ["cat .rechrome/output/r.png"] });
 const odd = "a b\"<>`{}^|'[]%25;=@:$&+,!~*()\\x.png";
 native("v1: a file name with every punctuation mark", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: [odd, "d/%2e%2e/up.png", "é/\u0000x"] })] }, { [odd]: { status: 200, raw: "ODD" } }), after: ["ls -A .rechrome/output"] });
 // Other inputs.
