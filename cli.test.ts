@@ -382,6 +382,28 @@ test("a typo'd command through a daemon shows the rech hint, not playwright's us
   } finally { server.stop(true); }
 });
 
+test.each([
+  { stream: "stdout", args: ["--profile", "Profile 2", "-s=notes", "tab-list"], suggestion: 'rech --profile "Profile 2" -s=notes open <url>' },
+  { stream: "stderr", args: ["tab-list"], suggestion: "rech open <url>" },
+] as const)("a missing session on $stream suggests reopening the same session with rech", async ({ stream, args, suggestion }) => {
+  const home = mkdtempSync(join(tmpdir(), "rech-missing-session-"));
+  const diagnostic = stream === "stdout" ? "The browser" : "Browser";
+  const message = `${diagnostic} 'internal-id' is not open, please run open first\n\n  playwright-cli -s=internal-id open [params]\n`;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    Response.json({ status: 1, [stream]: message }) });
+  try {
+    const env = { HOME: home, USERPROFILE: home, RECHROME_URL: server.url.href };
+    const { code, stdout, stderr } = await runRech([...args], env);
+    expect(code).toBe(1);
+    expect(stderr).toContain(suggestion);
+    expect(stderr).toContain("chrome://extensions");
+    expect(stdout + stderr).not.toContain("playwright-cli");
+    expect(stdout + stderr).not.toContain("rech -s=internal-id");
+    const raw = await runRech(["pw", "tab-list"], env);
+    expect(raw[stream]).toContain(message);
+  } finally { server.stop(true); rmSync(home, { recursive: true, force: true }); }
+});
+
 test("a non-daemon reply (e.g. a proxy 404 under the URL's path prefix) is reported, not JSON-parsed", async () => {
   const seen: string[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
