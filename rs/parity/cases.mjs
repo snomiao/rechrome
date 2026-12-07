@@ -269,7 +269,8 @@ const file = {
 };
 const text = `${JSON.stringify(file, null, 2)}\n`;
 if (process.argv.includes("--check")) {
-  if (fs.readFileSync(out, "utf8") !== text) {
+  // A Windows checkout may have turned the line ends into CR LF.
+  if (fs.readFileSync(out, "utf8").replace(/\r\n/g, "\n") !== text) {
     console.error("rs/parity.json is not what rs/parity/cases.mjs writes: run node rs/parity/cases.mjs");
     process.exit(1);
   }

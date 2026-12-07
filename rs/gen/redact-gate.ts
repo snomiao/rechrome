@@ -37,7 +37,7 @@ ${ownText.map((t) => `// ${t}`).join("\n")}
 pub const OWN_RULES: usize = ${OWN_RULES.length};
 `;
 if (process.argv.includes("--check")) {
-  const now = fs.existsSync(out) ? fs.readFileSync(out, "utf8") : "";
+  const now = fs.existsSync(out) ? fs.readFileSync(out, "utf8").replace(/\r\n/g, "\n") : "";
   if (now !== text) {
     console.error("rs/src/redact_gen.rs is not what redact.ts and gitleaks.toml say: run bun rs/gen/redact-gate.ts, then read rs/src/redact.rs against any change in OWN_RULES");
     process.exit(1);

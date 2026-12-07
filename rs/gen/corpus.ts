@@ -124,7 +124,7 @@ if (changed < 50) throw new Error(`only ${changed} redaction inputs change; the 
 
 const json = `${JSON.stringify(corpus)}\n`;
 if (process.argv.includes("--check")) {
-  if (!fs.existsSync(out) || fs.readFileSync(out, "utf8") !== json) {
+  if (!fs.existsSync(out) || fs.readFileSync(out, "utf8").replace(/\r\n/g, "\n") !== json) {
     console.error("rs/gen/corpus.json is not what rechrome.ts answers under this bun: run bun rs/gen/corpus.ts and cargo test");
     process.exit(1);
   }

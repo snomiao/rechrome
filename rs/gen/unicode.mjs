@@ -42,7 +42,7 @@ ${special.map(([cp, units]) => `    (${hex(cp, 6)}, &[${units.map((u) => hex(u))
 pub const JS_SPACE: &[u16] = &[${spaces.map((u) => hex(u)).join(", ")}];
 `;
 if (process.argv.includes("--check")) {
-  const now = fs.existsSync(out) ? fs.readFileSync(out, "utf8") : "";
+  const now = fs.existsSync(out) ? fs.readFileSync(out, "utf8").replace(/\r\n/g, "\n") : "";
   const strip = (t) => t.split("\n").slice(1).join("\n");
   if (strip(now) !== strip(text)) {
     console.error(`rs/src/unicode_gen.rs is not what bun ${Bun.version} answers: run bun rs/gen/unicode.mjs`);

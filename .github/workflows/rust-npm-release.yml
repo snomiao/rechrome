@@ -71,16 +71,18 @@ jobs:
       # 127.0.0.1 port (rs/parity/with-stub.mjs), then which cases the binary
       # answers itself (--handback), then the same cases with stdout and
       # stderr a terminal, where everything goes back (not on Windows, which
-      # has no terminal for the runner). First the tables the binary carries
-      # are checked against this bun and these sources: bun's Unicode answers,
-      # the redaction keywords, the cases file, and the corpus of rechrome.ts's
-      # own functions that cargo test compares the Rust with.
+      # has no terminal for the runner). First, where the binary answers
+      # natively, the tables it carries are checked against this bun and these
+      # sources: bun's Unicode answers, the redaction keywords, the cases file,
+      # and the corpus of rechrome.ts's own functions that cargo test compares
+      # the Rust with.
       parity: >-
         bun install
-        && bun rs/gen/unicode.mjs --check
-        && bun rs/gen/redact-gate.ts --check
         && node rs/parity/cases.mjs --check
-        && (corpus_home="$(mktemp -d)" && cd "$corpus_home" && HOME="$corpus_home" bun "$GITHUB_WORKSPACE/rs/gen/corpus.ts" --check)
+        && case "$RUSTIFY_PLATFORM" in win32*) true ;; *)
+        bun rs/gen/unicode.mjs --check
+        && bun rs/gen/redact-gate.ts --check
+        && (corpus_home="$(mktemp -d)" && cd "$corpus_home" && HOME="$corpus_home" bun "$GITHUB_WORKSPACE/rs/gen/corpus.ts" --check) ;; esac
         && node "$RUSTIFY_PARITY" --cases rs/parity.json
         --ts "node rs/parity/with-stub.mjs bun rechrome.ts"
         --rs "env RECHROME_PACKAGE_ROOT=$GITHUB_WORKSPACE node rs/parity/with-stub.mjs $RUSTIFY_BIN_DIR/rechrome"
