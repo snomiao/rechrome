@@ -5446,7 +5446,8 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     });
 }
 
-export async function runCli(args = process.argv.slice(2)) {
+if (import.meta.main) {
+  let args = process.argv.slice(2);
   const cmd = args[0]?.toLowerCase();
 
   const handlers: RechHandlers = {
@@ -5591,5 +5592,3 @@ export async function runCli(args = process.argv.slice(2)) {
     envWatcher?.close();
   }
 }
-
-if (import.meta.main) await runCli();
