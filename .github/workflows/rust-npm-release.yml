@@ -52,8 +52,8 @@ jobs:
       # .js twins and checks that every shipped import is in the tarball.
       js-build: bun install && bun run prepublishOnly
       # Both commands are the same binary. On Linux and macOS it answers
-      # --version, the "not connected" message and browser commands sent to
-      # an http://<IPv4> daemon itself; everything else, and everything on
+      # --version and the "not connected" message itself; everything else
+      # (browser commands with a RECHROME_URL included), and everything on
       # Windows in this release, goes to rechrome.ts (rs/src/main.rs).
       smoke: rech --version
       smoke-extra: |

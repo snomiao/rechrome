@@ -29,6 +29,13 @@ pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
     if std::io::stdout().is_terminal() || std::io::stderr().is_terminal() {
         return Err(HandBack);
     }
+    // Stdout or stderr in non-blocking mode (a pipe a parent shares with
+    // other writers, or a terminal set so): when it cannot take the text at
+    // once, bun waits and writes all of it, where write_all would give up.
+    // Handed back, whatever the stream is.
+    if non_blocking(1) || non_blocking(2) {
+        return Err(HandBack);
+    }
     for (name, value) in std::env::vars_os() {
         let (Some(name), Some(_)) = (name.to_str(), value.to_str()) else { return Err(HandBack) };
         if bun_variable(name) {
@@ -68,6 +75,20 @@ pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
         return Err(HandBack);
     }
     Ok(())
+}
+
+/// Whether `fd` is open with O_NONBLOCK set (an fd fcntl cannot read is
+/// left to what the binary did before: closed streams are cases of their own).
+#[cfg(unix)]
+fn non_blocking(fd: i32) -> bool {
+    // SAFETY: F_GETFL only reads the descriptor's status flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    flags >= 0 && flags & libc::O_NONBLOCK != 0
+}
+
+#[cfg(not(unix))]
+fn non_blocking(_fd: i32) -> bool {
+    false
 }
 
 /// Whether anything is at `path` (a dangling link counts).

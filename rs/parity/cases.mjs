@@ -468,6 +468,19 @@ native("r2b: a 401 reaches the daemon once", ["snapshot"], withStub({ "*": [{ st
 // What stays native, with a stdout that refuses every write.
 local("r2b: --version with stdout /dev/full", ["--version"], { env: { PARITY_STDOUT: "/dev/full" }, skip: NO_DEV_FULL });
 local("r2b: not connected with stdout /dev/full", ["snapshot"], { env: { PARITY_URL: null, PARITY_STDOUT: "/dev/full" }, skip: NO_DEV_FULL });
+// Round 3 (a): a stdout or stderr in non-blocking mode that cannot take the text at
+// once (a pipe a parent shares with other writers and reads slowly): bun waits and
+// writes all of it; write_all would stop at EAGAIN. gate::startup hands every
+// invocation with O_NONBLOCK on fd 1 or 2 back, before anything is printed.
+const NONBLOCK = "a stdout or stderr in non-blocking mode goes back to the JavaScript (gate.rs)";
+const NB = { tty: false, skip: { win32: "no O_NONBLOCK pipe from python on Windows" }, handback: NONBLOCK };
+local("r3a: --version into a full non-blocking stdout pipe", ["--version"], { ...NB, env: { PARITY_NONBLOCK_FULL: "stdout:65536" } });
+local("r3a: --version into a nearly full non-blocking stdout pipe", ["--version"], { ...NB, env: { PARITY_NONBLOCK_FULL: "stdout:65520" } });
+local("r3a: --version with an empty non-blocking stderr pipe", ["--version"], { ...NB, env: { PARITY_NONBLOCK_FULL: "stderr:0" } });
+local("r3a: not connected into a full non-blocking stderr pipe", ["snapshot"], { ...NB, env: { PARITY_URL: null, PARITY_NONBLOCK_FULL: "stderr:65536" } });
+local("r3a: not connected into a nearly full non-blocking stderr pipe", ["click", "e1"], { ...NB, env: { PARITY_URL: null, PARITY_NONBLOCK_FULL: "stderr:65450" } });
+local("r3a: not connected with an empty non-blocking stdout pipe", ["snapshot"], { ...NB, env: { PARITY_URL: null, PARITY_NONBLOCK_FULL: "stdout:0" } });
+local("r3a: --version, a 100 KB version on a non-blocking stdout pipe", ["--version"], { ...NB, env: { PARITY_NONBLOCK_STDOUT: "1", PARITY_PACKAGE_JSON: JSON.stringify({ name: "rechrome", version: `1.0.0-${"x".repeat(100000)}` }) }, normalize: [["x{1000}", "<1000 x>"]] });
 }
 
 const file = {

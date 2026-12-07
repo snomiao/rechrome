@@ -48,6 +48,10 @@
 //   PARITY_STDOUT        a file to give the command as its stdout (/dev/full)
 //   PARITY_NONBLOCK_STDOUT  run the command through nonblock-stdout.py (beside
 //                        this file): its stdout a non-blocking pipe, read late
+//   PARITY_NONBLOCK_FULL <stdout|stderr>:<bytes>  run the command through
+//                        nonblock-full.py (beside this file): that stream a
+//                        non-blocking pipe another writer has already filled
+//                        with <bytes> bytes, read late (the filler is dropped)
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -153,7 +157,8 @@ let server = null;
 const env = { ...process.env };
 const stdoutPath = process.env.PARITY_STDOUT;
 const nonblock = process.env.PARITY_NONBLOCK_STDOUT;
-for (const name of ["PARITY_NONBLOCK_STDOUT", "PARITY_STDOUT", "PARITY_ROOT", "PARITY_URL", "PARITY_STUB", "PARITY_CD", "PARITY_PACKAGE_JSON", "PARITY_NO_STUB", "PARITY_UMASK", "PARITY_FILL"]) delete env[name];
+const nonblockFull = process.env.PARITY_NONBLOCK_FULL;
+for (const name of ["PARITY_NONBLOCK_FULL", "PARITY_NONBLOCK_STDOUT", "PARITY_STDOUT", "PARITY_ROOT", "PARITY_URL", "PARITY_STUB", "PARITY_CD", "PARITY_PACKAGE_JSON", "PARITY_NO_STUB", "PARITY_UMASK", "PARITY_FILL"]) delete env[name];
 if (process.env.PARITY_UMASK) process.umask(parseInt(process.env.PARITY_UMASK, 8));
 if (!process.env.PARITY_NO_STUB) server = await startStub();
 const port = server ? server.address().port : 9;
@@ -172,6 +177,7 @@ if (process.env.PARITY_PACKAGE_JSON !== undefined) {
 const cwd = process.env.PARITY_CD ? path.resolve(process.env.PARITY_CD) : process.cwd();
 
 if (nonblock) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-stdout.py"), ...argv];
+if (nonblockFull) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-full.py"), ...nonblockFull.split(":"), ...argv];
 const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: stdoutPath ? ["inherit", fs.openSync(stdoutPath, "w"), "inherit"] : "inherit" });
 child.on("error", (error) => {
   console.error(`with-stub: cannot start ${argv[0]}: ${error.message}`);
