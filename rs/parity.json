@@ -2844,6 +2844,1020 @@
       "handback": {
         "win32": "every command goes back to the JavaScript on Windows in this release"
       }
+    },
+    {
+      "name": "v1: a leading -- (bun takes it), then a typo",
+      "args": [
+        "--",
+        "clik"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Unknown command: clik\\n\\nUsage: playwright-cli <command>\\n  click <ref>     click\\n  close           close\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a leading -- before --version",
+      "args": [
+        "--",
+        "--version"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a leading -- alone",
+      "args": [
+        "--"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "rech's help is the JavaScript's"
+    },
+    {
+      "name": "v1: two leading --",
+      "args": [
+        "--",
+        "--",
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: HOME with a .. through a missing directory",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": null,
+        "HOME": "<ROOT>/missing/../h2",
+        "PARITY_FILL": "<ROOT>/h2/.rechrome/.env.local"
+      },
+      "setup": [
+        "mkdir -p <ROOT>/h2/.rechrome && printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=k1234567890abcdef\\n' > <ROOT>/h2/.rechrome/.env.local"
+      ],
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a HOME with . or .. parts, which path.join resolves as text"
+    },
+    {
+      "name": "v1: HOME with a .. through a missing directory, a profile registry there",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "HOME": "<ROOT>/missing/../h4",
+        "PLAYWRIGHT_MCP_EXTENSION_ID": "ext-from-shell"
+      },
+      "setup": [
+        "mkdir -p <ROOT>/h4/.rechrome && printf 'me@example.com:\\n  extensionId: abc\\n  token: t\\n  profileDir: Default\\n' > <ROOT>/h4/.rechrome/profiles.yaml"
+      ],
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a HOME with . or .. parts, which path.join resolves as text"
+    },
+    {
+      "name": "v1: HOME with a .. after a symbolic link",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": null,
+        "HOME": "<ROOT>/h3/link/..",
+        "PARITY_FILL": "<ROOT>/h3/.rechrome/.env.local"
+      },
+      "setup": [
+        "mkdir -p <ROOT>/h3/.rechrome <ROOT>/deep/inner && ln -s <ROOT>/deep/inner <ROOT>/h3/link",
+        "printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=k1234567890abcdef\\n' > <ROOT>/h3/.rechrome/.env.local"
+      ],
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a HOME with . or .. parts, which path.join resolves as text"
+    },
+    {
+      "name": "v1: HOME with //",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": null,
+        "HOME": "<ROOT>//h5",
+        "PARITY_FILL": "<ROOT>/h5/.rechrome/.env.local"
+      },
+      "setup": [
+        "mkdir -p <ROOT>/h5/.rechrome && printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=k1234567890abcdef\\n' > <ROOT>/h5/.rechrome/.env.local"
+      ],
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a HOME with . or .. parts, which path.join resolves as text"
+    },
+    {
+      "name": "v1: an answer without status",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"stdout\":\"clicked\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: an empty object answer",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a proxy's JSON error",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":403,\"json\":{\"error\":\"Forbidden\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: the answer a JSON string",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":\"hello\"}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: the answer an array",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":[1]}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: status as a string",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":\"2\",\"stdout\":\"x\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: status \" 0x10 \"",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":\" 0x10 \",\"stdout\":\"x\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: status \"0\" with a typo",
+      "args": [
+        "clik"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":\"0\",\"stdout\":\"\",\"stderr\":\"Unknown command: clik\\n\\nUsage: playwright-cli <command>\\n  click <ref>     click\\n  close           close\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: status \"\" with a typo",
+      "args": [
+        "clik"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":\"\",\"stdout\":\"\",\"stderr\":\"Unknown command: clik\\n\\nUsage: playwright-cli <command>\\n  click <ref>     click\\n  close           close\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: status 2147483648",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":2147483648,\"stdout\":\"x\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: status -2147483649",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":-2147483649,\"stdout\":\"x\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: status 1e0",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"raw\":\"{\\\"status\\\":1e0,\\\"stdout\\\":\\\"e\\\\n\\\"}\"}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: the same key twice in the answer",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"raw\":\"{\\\"status\\\":0,\\\"stdout\\\":\\\"a\\\\n\\\",\\\"status\\\":4}\"}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: existingSession 1 on open",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"existingSession\":1}}],\"goto\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"went\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: existingSession \"\" (falsy)",
+      "args": [
+        "tab-list"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"t\\n\",\"stderr\":\"\",\"existingSession\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: existingSession {} (truthy)",
+      "args": [
+        "tab-list"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"t\\n\",\"stderr\":\"\",\"existingSession\":{}}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: stderr false",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"s\\n\",\"stderr\":false}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: stdout false and a typo",
+      "args": [
+        "clik"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":false,\"stderr\":\"Unknown command: clik\\n\\nUsage: playwright-cli <command>\\n  click <ref>     click\\n  close           close\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: stdout 0",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":0,\"stderr\":\"e\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: files as a string",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":\"ab\"}}]},\"files\":{\"a\":{\"status\":200,\"raw\":\"A\"},\"b\":{\"status\":200,\"raw\":\"B\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: files an empty string",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"s\\n\",\"files\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: files an empty array, existingSession false",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"s\\n\",\"files\":[],\"existingSession\":false}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: files a number",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"s\\n\",\"files\":3}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a file name that is a number, not found",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"s\\n\",\"stderr\":\"\",\"files\":[5,null]}}]}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a gzip-encoded answer (a compressing proxy)",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"rawBase64\":\"H4sIAAAAAAAAA6tWKi5JLCktVrIy0AEyU/JLS5SslNKrMgsKUlNi8pTAgqlFRUBBpVoACFT76i0AAAA=\",\"headers\":{\"Content-Encoding\":\"gzip\",\"Content-Type\":\"application/json\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a deflate-encoded answer",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"rawBase64\":\"eJyrViouSSwpLVayMtABMlPyS0uUrJRSUtNyEktSU2LylMCiqUVFQFGlWgBySw9h\",\"headers\":{\"Content-Encoding\":\"deflate\",\"Content-Type\":\"application/json\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a raw deflate answer",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"rawBase64\":\"q1YqLkksKS1WsjLQATJT8ktLlKyUihLLFVJS03ISS1Jj8pTAEqlFRUAJpVoA\",\"headers\":{\"Content-Encoding\":\"Deflate\",\"Content-Type\":\"application/json\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a br-encoded answer",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"rawBase64\":\"ixWAeyJzdGF0dXMiOjAsInN0ZG91dCI6ImJyb3RsaVxuIiwic3RkZXJyIjoiIn0D\",\"headers\":{\"Content-Encoding\":\"identity, br\",\"Content-Type\":\"application/json\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a zstd-encoded answer",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"rawBase64\":\"KLUv/SAqUQEAeyJzdGF0dXMiOjAsInN0ZG91dCI6InpzdGRcbiIsInN0ZGVyciI6IiJ9\",\"headers\":{\"Content-Encoding\":\"zstd\",\"Content-Type\":\"application/json\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: gzip members one after another, then other bytes",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"rawBase64\":\"H4sIAAAAAAAAA6tWKi5JLCktVgIAsAHYoQkAAAAfiwgAAAAAAAADszLQUSouSckvLVGyUiopz4/JUwILpBYVAQWUagFsqo9qIAAAAGp1bms=\",\"headers\":{\"Content-Encoding\":\"x-gzip\",\"Content-Type\":\"application/json\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a coding bun does not know",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"rawBase64\":\"eyJzdGF0dXMiOjAsInN0ZG91dCI6ImFzIGlzXG4iLCJzdGRlcnIiOiIifQ==\",\"headers\":{\"Content-Encoding\":\"foo\",\"Content-Type\":\"application/json\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a Content-Encoding header that is empty",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"raw\":\"{\\\"status\\\":0,\\\"stdout\\\":\\\"plain\\\\n\\\"}\",\"headers\":{\"Content-Encoding\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: many response headers",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"h\\n\"},\"headers\":{\"X-H0\":\"v\",\"X-H1\":\"v\",\"X-H2\":\"v\",\"X-H3\":\"v\",\"X-H4\":\"v\",\"X-H5\":\"v\",\"X-H6\":\"v\",\"X-H7\":\"v\",\"X-H8\":\"v\",\"X-H9\":\"v\",\"X-H10\":\"v\",\"X-H11\":\"v\",\"X-H12\":\"v\",\"X-H13\":\"v\",\"X-H14\":\"v\",\"X-H15\":\"v\",\"X-H16\":\"v\",\"X-H17\":\"v\",\"X-H18\":\"v\",\"X-H19\":\"v\",\"X-H20\":\"v\",\"X-H21\":\"v\",\"X-H22\":\"v\",\"X-H23\":\"v\",\"X-H24\":\"v\",\"X-H25\":\"v\",\"X-H26\":\"v\",\"X-H27\":\"v\",\"X-H28\":\"v\",\"X-H29\":\"v\",\"X-H30\":\"v\",\"X-H31\":\"v\",\"X-H32\":\"v\",\"X-H33\":\"v\",\"X-H34\":\"v\",\"X-H35\":\"v\",\"X-H36\":\"v\",\"X-H37\":\"v\",\"X-H38\":\"v\",\"X-H39\":\"v\",\"X-H40\":\"v\",\"X-H41\":\"v\",\"X-H42\":\"v\",\"X-H43\":\"v\",\"X-H44\":\"v\",\"X-H45\":\"v\",\"X-H46\":\"v\",\"X-H47\":\"v\",\"X-H48\":\"v\",\"X-H49\":\"v\",\"X-H50\":\"v\",\"X-H51\":\"v\",\"X-H52\":\"v\",\"X-H53\":\"v\",\"X-H54\":\"v\",\"X-H55\":\"v\",\"X-H56\":\"v\",\"X-H57\":\"v\",\"X-H58\":\"v\",\"X-H59\":\"v\",\"X-H60\":\"v\",\"X-H61\":\"v\",\"X-H62\":\"v\",\"X-H63\":\"v\",\"X-H64\":\"v\",\"X-H65\":\"v\",\"X-H66\":\"v\",\"X-H67\":\"v\",\"X-H68\":\"v\",\"X-H69\":\"v\",\"X-H70\":\"v\",\"X-H71\":\"v\",\"X-H72\":\"v\",\"X-H73\":\"v\",\"X-H74\":\"v\",\"X-H75\":\"v\",\"X-H76\":\"v\",\"X-H77\":\"v\",\"X-H78\":\"v\",\"X-H79\":\"v\",\"X-H80\":\"v\",\"X-H81\":\"v\",\"X-H82\":\"v\",\"X-H83\":\"v\",\"X-H84\":\"v\",\"X-H85\":\"v\",\"X-H86\":\"v\",\"X-H87\":\"v\",\"X-H88\":\"v\",\"X-H89\":\"v\",\"X-H90\":\"v\",\"X-H91\":\"v\",\"X-H92\":\"v\",\"X-H93\":\"v\",\"X-H94\":\"v\",\"X-H95\":\"v\",\"X-H96\":\"v\",\"X-H97\":\"v\",\"X-H98\":\"v\",\"X-H99\":\"v\",\"X-H100\":\"v\",\"X-H101\":\"v\",\"X-H102\":\"v\",\"X-H103\":\"v\",\"X-H104\":\"v\",\"X-H105\":\"v\",\"X-H106\":\"v\",\"X-H107\":\"v\",\"X-H108\":\"v\",\"X-H109\":\"v\",\"X-H110\":\"v\",\"X-H111\":\"v\",\"X-H112\":\"v\",\"X-H113\":\"v\",\"X-H114\":\"v\",\"X-H115\":\"v\",\"X-H116\":\"v\",\"X-H117\":\"v\",\"X-H118\":\"v\",\"X-H119\":\"v\",\"X-H120\":\"v\",\"X-H121\":\"v\",\"X-H122\":\"v\",\"X-H123\":\"v\",\"X-H124\":\"v\",\"X-H125\":\"v\",\"X-H126\":\"v\",\"X-H127\":\"v\",\"X-H128\":\"v\",\"X-H129\":\"v\",\"X-H130\":\"v\",\"X-H131\":\"v\",\"X-H132\":\"v\",\"X-H133\":\"v\",\"X-H134\":\"v\",\"X-H135\":\"v\",\"X-H136\":\"v\",\"X-H137\":\"v\",\"X-H138\":\"v\",\"X-H139\":\"v\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: more response headers than bun takes",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"h\\n\"},\"headers\":{\"X-H0\":\"v\",\"X-H1\":\"v\",\"X-H2\":\"v\",\"X-H3\":\"v\",\"X-H4\":\"v\",\"X-H5\":\"v\",\"X-H6\":\"v\",\"X-H7\":\"v\",\"X-H8\":\"v\",\"X-H9\":\"v\",\"X-H10\":\"v\",\"X-H11\":\"v\",\"X-H12\":\"v\",\"X-H13\":\"v\",\"X-H14\":\"v\",\"X-H15\":\"v\",\"X-H16\":\"v\",\"X-H17\":\"v\",\"X-H18\":\"v\",\"X-H19\":\"v\",\"X-H20\":\"v\",\"X-H21\":\"v\",\"X-H22\":\"v\",\"X-H23\":\"v\",\"X-H24\":\"v\",\"X-H25\":\"v\",\"X-H26\":\"v\",\"X-H27\":\"v\",\"X-H28\":\"v\",\"X-H29\":\"v\",\"X-H30\":\"v\",\"X-H31\":\"v\",\"X-H32\":\"v\",\"X-H33\":\"v\",\"X-H34\":\"v\",\"X-H35\":\"v\",\"X-H36\":\"v\",\"X-H37\":\"v\",\"X-H38\":\"v\",\"X-H39\":\"v\",\"X-H40\":\"v\",\"X-H41\":\"v\",\"X-H42\":\"v\",\"X-H43\":\"v\",\"X-H44\":\"v\",\"X-H45\":\"v\",\"X-H46\":\"v\",\"X-H47\":\"v\",\"X-H48\":\"v\",\"X-H49\":\"v\",\"X-H50\":\"v\",\"X-H51\":\"v\",\"X-H52\":\"v\",\"X-H53\":\"v\",\"X-H54\":\"v\",\"X-H55\":\"v\",\"X-H56\":\"v\",\"X-H57\":\"v\",\"X-H58\":\"v\",\"X-H59\":\"v\",\"X-H60\":\"v\",\"X-H61\":\"v\",\"X-H62\":\"v\",\"X-H63\":\"v\",\"X-H64\":\"v\",\"X-H65\":\"v\",\"X-H66\":\"v\",\"X-H67\":\"v\",\"X-H68\":\"v\",\"X-H69\":\"v\",\"X-H70\":\"v\",\"X-H71\":\"v\",\"X-H72\":\"v\",\"X-H73\":\"v\",\"X-H74\":\"v\",\"X-H75\":\"v\",\"X-H76\":\"v\",\"X-H77\":\"v\",\"X-H78\":\"v\",\"X-H79\":\"v\",\"X-H80\":\"v\",\"X-H81\":\"v\",\"X-H82\":\"v\",\"X-H83\":\"v\",\"X-H84\":\"v\",\"X-H85\":\"v\",\"X-H86\":\"v\",\"X-H87\":\"v\",\"X-H88\":\"v\",\"X-H89\":\"v\",\"X-H90\":\"v\",\"X-H91\":\"v\",\"X-H92\":\"v\",\"X-H93\":\"v\",\"X-H94\":\"v\",\"X-H95\":\"v\",\"X-H96\":\"v\",\"X-H97\":\"v\",\"X-H98\":\"v\",\"X-H99\":\"v\",\"X-H100\":\"v\",\"X-H101\":\"v\",\"X-H102\":\"v\",\"X-H103\":\"v\",\"X-H104\":\"v\",\"X-H105\":\"v\",\"X-H106\":\"v\",\"X-H107\":\"v\",\"X-H108\":\"v\",\"X-H109\":\"v\",\"X-H110\":\"v\",\"X-H111\":\"v\",\"X-H112\":\"v\",\"X-H113\":\"v\",\"X-H114\":\"v\",\"X-H115\":\"v\",\"X-H116\":\"v\",\"X-H117\":\"v\",\"X-H118\":\"v\",\"X-H119\":\"v\",\"X-H120\":\"v\",\"X-H121\":\"v\",\"X-H122\":\"v\",\"X-H123\":\"v\",\"X-H124\":\"v\",\"X-H125\":\"v\",\"X-H126\":\"v\",\"X-H127\":\"v\",\"X-H128\":\"v\",\"X-H129\":\"v\",\"X-H130\":\"v\",\"X-H131\":\"v\",\"X-H132\":\"v\",\"X-H133\":\"v\",\"X-H134\":\"v\",\"X-H135\":\"v\",\"X-H136\":\"v\",\"X-H137\":\"v\",\"X-H138\":\"v\",\"X-H139\":\"v\",\"X-H140\":\"v\",\"X-H141\":\"v\",\"X-H142\":\"v\",\"X-H143\":\"v\",\"X-H144\":\"v\",\"X-H145\":\"v\",\"X-H146\":\"v\",\"X-H147\":\"v\",\"X-H148\":\"v\",\"X-H149\":\"v\",\"X-H150\":\"v\",\"X-H151\":\"v\",\"X-H152\":\"v\",\"X-H153\":\"v\",\"X-H154\":\"v\",\"X-H155\":\"v\",\"X-H156\":\"v\",\"X-H157\":\"v\",\"X-H158\":\"v\",\"X-H159\":\"v\",\"X-H160\":\"v\",\"X-H161\":\"v\",\"X-H162\":\"v\",\"X-H163\":\"v\",\"X-H164\":\"v\",\"X-H165\":\"v\",\"X-H166\":\"v\",\"X-H167\":\"v\",\"X-H168\":\"v\",\"X-H169\":\"v\",\"X-H170\":\"v\",\"X-H171\":\"v\",\"X-H172\":\"v\",\"X-H173\":\"v\",\"X-H174\":\"v\",\"X-H175\":\"v\",\"X-H176\":\"v\",\"X-H177\":\"v\",\"X-H178\":\"v\",\"X-H179\":\"v\",\"X-H180\":\"v\",\"X-H181\":\"v\",\"X-H182\":\"v\",\"X-H183\":\"v\",\"X-H184\":\"v\",\"X-H185\":\"v\",\"X-H186\":\"v\",\"X-H187\":\"v\",\"X-H188\":\"v\",\"X-H189\":\"v\",\"X-H190\":\"v\",\"X-H191\":\"v\",\"X-H192\":\"v\",\"X-H193\":\"v\",\"X-H194\":\"v\",\"X-H195\":\"v\",\"X-H196\":\"v\",\"X-H197\":\"v\",\"X-H198\":\"v\",\"X-H199\":\"v\",\"X-H200\":\"v\",\"X-H201\":\"v\",\"X-H202\":\"v\",\"X-H203\":\"v\",\"X-H204\":\"v\",\"X-H205\":\"v\",\"X-H206\":\"v\",\"X-H207\":\"v\",\"X-H208\":\"v\",\"X-H209\":\"v\",\"X-H210\":\"v\",\"X-H211\":\"v\",\"X-H212\":\"v\",\"X-H213\":\"v\",\"X-H214\":\"v\",\"X-H215\":\"v\",\"X-H216\":\"v\",\"X-H217\":\"v\",\"X-H218\":\"v\",\"X-H219\":\"v\",\"X-H220\":\"v\",\"X-H221\":\"v\",\"X-H222\":\"v\",\"X-H223\":\"v\",\"X-H224\":\"v\",\"X-H225\":\"v\",\"X-H226\":\"v\",\"X-H227\":\"v\",\"X-H228\":\"v\",\"X-H229\":\"v\",\"X-H230\":\"v\",\"X-H231\":\"v\",\"X-H232\":\"v\",\"X-H233\":\"v\",\"X-H234\":\"v\",\"X-H235\":\"v\",\"X-H236\":\"v\",\"X-H237\":\"v\",\"X-H238\":\"v\",\"X-H239\":\"v\",\"X-H240\":\"v\",\"X-H241\":\"v\",\"X-H242\":\"v\",\"X-H243\":\"v\",\"X-H244\":\"v\",\"X-H245\":\"v\",\"X-H246\":\"v\",\"X-H247\":\"v\",\"X-H248\":\"v\",\"X-H249\":\"v\",\"X-H250\":\"v\",\"X-H251\":\"v\",\"X-H252\":\"v\",\"X-H253\":\"v\",\"X-H254\":\"v\",\"X-H255\":\"v\",\"X-H256\":\"v\",\"X-H257\":\"v\",\"X-H258\":\"v\",\"X-H259\":\"v\",\"X-H260\":\"v\",\"X-H261\":\"v\",\"X-H262\":\"v\",\"X-H263\":\"v\",\"X-H264\":\"v\",\"X-H265\":\"v\",\"X-H266\":\"v\",\"X-H267\":\"v\",\"X-H268\":\"v\",\"X-H269\":\"v\",\"X-H270\":\"v\",\"X-H271\":\"v\",\"X-H272\":\"v\",\"X-H273\":\"v\",\"X-H274\":\"v\",\"X-H275\":\"v\",\"X-H276\":\"v\",\"X-H277\":\"v\",\"X-H278\":\"v\",\"X-H279\":\"v\",\"X-H280\":\"v\",\"X-H281\":\"v\",\"X-H282\":\"v\",\"X-H283\":\"v\",\"X-H284\":\"v\",\"X-H285\":\"v\",\"X-H286\":\"v\",\"X-H287\":\"v\",\"X-H288\":\"v\",\"X-H289\":\"v\",\"X-H290\":\"v\",\"X-H291\":\"v\",\"X-H292\":\"v\",\"X-H293\":\"v\",\"X-H294\":\"v\",\"X-H295\":\"v\",\"X-H296\":\"v\",\"X-H297\":\"v\",\"X-H298\":\"v\",\"X-H299\":\"v\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: Transfer-Encoding with two codings",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"te\\n\"},\"headers\":{\"Transfer-Encoding\":\"identity, chunked\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a Transfer-Encoding bun refuses",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"te\\n\"},\"headers\":{\"Transfer-Encoding\":\"chunked, identity\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: HTTP 300 with a JSON body",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":300,\"json\":{\"status\":0,\"stdout\":\"three hundred\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: HTTP 304",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":304,\"raw\":\"\"}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: HTTP 302 without a Location",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":302,\"json\":{\"status\":0,\"stdout\":\"not followed\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: the daemon closes the connection without an answer",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"drop\":true}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: the connection closes on the goto after open",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"existingSession\":true}}],\"goto\":[{\"drop\":true}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: the connection closes on the extension retry's close",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Extension connection timeout after 5000ms\\n\"}}],\"close\":[{\"drop\":true}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a file download answered with a redirect",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"status\":302,\"raw\":\"\",\"headers\":{\"Location\":\"/files/b.png\"}},\"b.png\":{\"status\":200,\"raw\":\"PNG-B\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat .rechrome/output/a.png 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a file download, gzip-encoded",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"a.txt\"]}}]},\"files\":{\"a.txt\":{\"status\":200,\"rawBase64\":\"H4sIAAAAAAAAA8tIzcnJ5wIAIDA6NgYAAAA=\",\"headers\":{\"Content-Encoding\":\"gzip\"}}}}"
+      },
+      "after": [
+        "cat .rechrome/output/a.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a file with a tab in its name",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"a\\tb.png\"]}}]},\"files\":{\"ab.png\":{\"status\":200,\"raw\":\"TAB\"},\"a\\tb.png\":{\"status\":200,\"raw\":\"RAW\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output | od -c | head",
+        "cat .rechrome/output/* 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: an empty file",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"e.png\"]}}]},\"files\":{\"e.png\":{\"status\":200,\"raw\":\"\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "wc -c < .rechrome/output/e.png",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a file that already exists read-only",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"r.png\"]}}]},\"files\":{\"r.png\":{\"status\":200,\"raw\":\"NEW\"}}}"
+      },
+      "setup": [
+        "mkdir -p .rechrome/output && printf OLD > .rechrome/output/r.png && chmod 444 .rechrome/output/r.png"
+      ],
+      "after": [
+        "cat .rechrome/output/r.png",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a file name with every punctuation mark",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"a b\\\"<>`{}^|'[]%25;=@:$&+,!~*()\\\\x.png\",\"d/%2e%2e/up.png\",\"é/\\u0000x\"]}}]},\"files\":{\"a b\\\"<>`{}^|'[]%25;=@:$&+,!~*()\\\\x.png\":{\"status\":200,\"raw\":\"ODD\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a profile with a quote and U+2028 in the extension hint",
+      "args": [
+        "--profile",
+        "a\"b c",
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Extension connection timeout after 5000ms\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: a remote with a trailing newline in the branch name",
+      "args": [
+        "snapshot"
+      ],
+      "setup": [
+        "git init -q -b 'main'",
+        "git -c user.name=p -c user.email=p@example.com commit -q --allow-empty -m init",
+        "git remote add origin 'https://example.com/o/r.git'"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: an empty first argument",
+      "args": [
+        ""
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "v1: an empty Unknown command line then a real one",
+      "args": [
+        "clik"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Unknown command: \\nUnknown command: clik\\n  click <ref>  x\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
     }
   ]
 }

@@ -8,9 +8,12 @@
 //! situation the binary does not take is handed back: the JavaScript then
 //! does it all again, and no daemon has acted. From the answer on, the
 //! binary prints, writes the downloaded files and exits with the command's
-//! status, as run() does. Where the TypeScript would show something the
-//! binary cannot reproduce after that point, it says so and names
-//! RECHROME_NO_NATIVE=1 (`NO_NATIVE`); reaching it is a bug to report.
+//! status, as run() does, reading the answer with JavaScript's rules
+//! (truthiness, typeof, process.exit's). Where the TypeScript would crash
+//! after that point (process.exit of 1.5, a stdout that is a number), or
+//! show something the binary cannot reproduce, it says so and names
+//! RECHROME_NO_NATIVE=1 (`NO_NATIVE`); reaching it otherwise is a bug to
+//! report.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,7 +26,7 @@ use crate::hints;
 use crate::http::{self, Fetch, Request};
 use crate::identity::{self, basename, Identity};
 use crate::js_fallback::{self, HandBack};
-use crate::json::{self, Value};
+use crate::json::{self, JsStr, Value};
 use crate::jsstr::{js_units, lossy, quote_str, trim, trim_str, units};
 use crate::redact;
 use crate::url::RechUrl;
@@ -54,16 +57,6 @@ impl From<HandBack> for Stop {
     }
 }
 
-/// The daemon's /run answer in the shapes serve.ts sends.
-struct Served {
-    /// `null` is kept as None (`status !== 0` holds for it; it exits 0).
-    status: Option<i64>,
-    stdout: Vec<u16>,
-    stderr: Vec<u16>,
-    files: Vec<Vec<u16>>,
-    existing_session: bool,
-}
-
 pub struct Client {
     env: Env,
     url: RechUrl,
@@ -76,11 +69,6 @@ pub struct Client {
     warned: bool,
     committed: bool,
     held: Vec<u8>,
-}
-
-/// The command's exit code as `process.exit(status)` makes it.
-fn exit_code(status: i64) -> i32 {
-    (status as i32) & 0xff
 }
 
 impl Client {
@@ -157,6 +145,29 @@ impl Client {
         format!("Bearer {}", self.url.key()).trim_end_matches([' ', '\t']).to_string()
     }
 
+    /// A request to the daemon as fetch() sends it.
+    fn request<'a>(&'a self, method: &'a str, url: &'a str, target: &'a str, host_port: &'a str, body: Option<&'a [u8]>, deadline: Option<Instant>) -> Request<'a> {
+        let mut headers = Vec::new();
+        if body.is_some() {
+            headers.push(("Content-Type", "application/json".to_string()));
+        }
+        headers.push(("Authorization", self.authorization()));
+        Request {
+            host: &self.url.host,
+            port: self.url.port_number(),
+            host_header: host_port,
+            url,
+            method,
+            target,
+            headers,
+            body,
+            deadline,
+            // Before the answer, a connection that takes long goes back to
+            // the JavaScript, which waits on it itself.
+            connect_cap: (!self.committed).then_some(Duration::from_millis(CONNECT_CAP_MS)),
+        }
+    }
+
     /// callServe's request: the answer, or how it failed.
     fn post_run(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>) -> Step<Fetch> {
         let mut body = String::from("{\"args\":[");
@@ -172,41 +183,40 @@ impl Client {
         body.push_str("},\"env\":{");
         body.push_str(&self.request_env(profile).iter().map(|(k, v)| format!("{}:{}", quote_str(k), quote_str(v))).collect::<Vec<_>>().join(","));
         body.push_str("}}");
-        let (_, target) = self.url.service_url("run").ok_or(Stop::HandBack)?;
+        let (service, target) = self.url.service_url("run").ok_or(Stop::HandBack)?;
         let host_port = self.url.host_port();
-        let request = Request {
-            host: &self.url.host,
-            port: self.url.port_number(),
-            host_header: &host_port,
-            method: "POST",
-            target: &target,
-            headers: vec![("Content-Type", "application/json".into()), ("Authorization", self.authorization())],
-            body: Some(body.as_bytes()),
-            deadline: Some(Instant::now() + Duration::from_millis(70_000)),
-        };
+        let request = self.request("POST", &service, &target, &host_port, Some(body.as_bytes()), Some(Instant::now() + Duration::from_millis(70_000)));
         Ok(http::fetch(&request))
     }
 
     /// callServe, from the request to the parsed answer, with every way it
     /// ends the process.
-    /// `quiet_broken`: an answer that breaks off is ignored, as the bridge
-    /// retry's `.catch(() => {})` ignores the rejection of res.text().
+    /// `quiet_broken`: an answer whose body breaks off is ignored, as the
+    /// bridge retry's `.catch(() => {})` ignores the rejection of res.text().
     fn call_serve(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>, quiet_broken: bool) -> Step<Value> {
         let fetched = self.post_run(run_args, identity, profile)?;
         let (status, headers, body) = match fetched {
             Fetch::NotSent => return Err(self.decline()),
-            Fetch::Broken if quiet_broken && self.committed => return Ok(Value::Null),
-            Fetch::Broken | Fetch::NoAnswer => {
+            // Nothing was sent: before the answer the JavaScript does it all
+            // again; after it, what fetch's catch prints.
+            Fetch::Refused if !self.committed => return Err(Stop::HandBack),
+            Fetch::Refused => return Err(self.fetch_failed(http::ECONNREFUSED)),
+            Fetch::Timeout => {
+                self.commit();
+                return Err(self.fetch_failed("The operation timed out."));
+            }
+            Fetch::Rejected(message) => {
+                self.commit();
+                return Err(self.fetch_failed(&message));
+            }
+            Fetch::Unreadable => {
                 self.commit();
                 return Err(self.decline());
             }
-            Fetch::Timeout => {
-                self.commit();
-                return Err(self.timed_out());
-            }
             Fetch::Response { status, headers, body } => (status, headers, body),
         };
-        if (300..400).contains(&status) {
+        // A redirect fetch follows. Other 3xx answers are answers.
+        if is_redirect(status, &headers) {
             return Err(self.decline());
         }
         if status == 401 {
@@ -219,9 +229,12 @@ impl Client {
             return Err(Stop::Exit(1));
         }
         self.commit();
-        if headers.iter().any(|(n, v)| n == "content-encoding" && !v.trim().eq_ignore_ascii_case("identity")) {
-            return Err(self.decline());
-        }
+        let body = match body {
+            Ok(body) => body,
+            Err(()) if quiet_broken => return Ok(Value::Null),
+            Err(()) => return Err(self.decline()),
+        };
+        let Some(body) = http::decode_body(&headers, &body) else { return Err(self.decline()) };
         let text = decode_text(&body);
         match json::parse(&text) {
             Some(value) => Ok(value),
@@ -239,10 +252,12 @@ impl Client {
         }
     }
 
-    /// The fetch's 70 s signal fired: bun's message, the sandbox warning, the
-    /// DNS step (an IPv4 address always resolves to itself) and the TCP probe.
-    fn timed_out(&mut self) -> Stop {
-        self.error_line("[rech] The operation timed out.");
+    /// fetch() rejected (its 70 s signal fired, the connection was refused
+    /// or closed, bun refused the answer): bun's message, the sandbox
+    /// warning, the DNS step (an IPv4 address always resolves to itself)
+    /// and the TCP probe.
+    fn fetch_failed(&mut self, message: &str) -> Stop {
+        self.error_line(&format!("[rech] {message}"));
         if self.env.get("CODEX_SANDBOX_NETWORK_DISABLED") == Some("1") || self.env.truthy("CODEX_SANDBOX").is_some() {
             self.error_line("[rech] warning: running inside a sandbox; network restrictions may block access to the rechrome daemon, even on localhost. Retry this command outside the sandbox (with approval in your coding agent). If it still fails, check that the daemon is running and the host/port are correct.");
         }
@@ -256,46 +271,37 @@ impl Client {
         Stop::Exit(1)
     }
 
-    /// The answer in the shapes serve.ts sends, or None.
-    fn served(value: &Value) -> Option<Served> {
-        let Value::Obj(_) = value else { return None };
-        let status = match value.get("status") {
-            Some(Value::Null) => None,
-            Some(Value::Num(n)) if n.fract() == 0.0 && (-2_147_483_648.0..2_147_483_648.0).contains(n) => Some(*n as i64),
-            _ => return None,
-        };
-        let text = |key: &str| -> Option<Vec<u16>> {
-            match value.get(key) {
-                None | Some(Value::Null) => Some(Vec::new()),
-                Some(Value::Str(s)) => Some(js_units(s)),
-                _ => None,
-            }
-        };
-        let files = match value.get("files") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Arr(items)) => items.iter().map(|v| if let Value::Str(s) = v { Some(js_units(s)) } else { None }).collect::<Option<Vec<_>>>()?,
-            _ => return None,
-        };
-        let existing_session = match value.get("existingSession") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return None,
-        };
-        Some(Served { status, stdout: text("stdout")?, stderr: text("stderr")?, files, existing_session })
-    }
-
-    /// `scrub` on stdout and stderr.
-    fn scrub(&mut self, texts: [Vec<u16>; 2]) -> Step<[Vec<u16>; 2]> {
-        if self.env.get("RECH_REDACT") == Some("0") || !texts.iter().any(|t| redact::may_redact(t)) {
+    /// `scrub(served.stdout ?? "")` and the same for stderr: redaction of
+    /// the strings; any other value is kept as it is (redact finds nothing
+    /// in it, or throws, and scrub keeps it).
+    fn scrub(&mut self, texts: [Out; 2]) -> Step<[Out; 2]> {
+        if self.env.get("RECH_REDACT") == Some("0") {
             return Ok(texts);
         }
-        match redact::redact_all(&self.bun, &self.root, &texts) {
-            Some(out) if out.len() == 2 => {
-                let mut it = out.into_iter();
-                Ok([it.next().unwrap_or_default(), it.next().unwrap_or_default()])
+        for out in &texts {
+            if let Out::Other(v) = out {
+                // What redact makes of a value that is not a string is not
+                // known where it could find something in it.
+                if v.truthy() && json::js_string(v).is_none_or(|s| redact::may_redact(&units(&s))) {
+                    return Err(self.decline());
+                }
             }
-            _ => Err(self.decline()),
         }
+        let strings: Vec<&Vec<u16>> = texts.iter().filter_map(|o| if let Out::Text(t) = o { Some(t) } else { None }).collect();
+        if !strings.iter().any(|t| redact::may_redact(t)) {
+            return Ok(texts);
+        }
+        let owned: Vec<Vec<u16>> = strings.into_iter().cloned().collect();
+        let Some(out) = redact::redact_all(&self.bun, &self.root, &owned).filter(|o| o.len() == owned.len()) else { return Err(self.decline()) };
+        let mut redacted = out.into_iter();
+        let [a, b] = texts;
+        let mut next = |o: Out| match o {
+            Out::Text(_) => Out::Text(redacted.next().unwrap_or_default()),
+            other => other,
+        };
+        let a = next(a);
+        let b = next(b);
+        Ok([a, b])
     }
 
     /// run(url, args, overrideEnv, opts).
@@ -308,42 +314,60 @@ impl Client {
         };
         let suffix = profile.as_ref().map(|p| format!(" profile:{p}")).unwrap_or_default();
         self.error_line(&format!("[rech] connecting to {}:{} (identity: {}{suffix})", self.url.host, self.url.port_number(), identity.label));
-        let value = self.call_serve(&run_args, &identity, profile.as_deref(), false)?;
-        let Some(served) = Self::served(&value) else { return Err(self.decline()) };
-        let status = served.status;
-        let failed = status != Some(0);
-        let [mut stdout, mut stderr] = self.scrub([served.stdout, served.stderr])?;
+        let served = self.call_serve(&run_args, &identity, profile.as_deref(), false)?;
+        // `const { files, existingSession } = served` throws for null.
+        if served == Value::Null {
+            return Err(self.decline());
+        }
+        let field = |key: &str| -> Out {
+            match served.get(key) {
+                None | Some(Value::Null) => Out::Text(Vec::new()),
+                Some(Value::Str(s)) => Out::Text(js_units(s)),
+                Some(other) => Out::Other(other.clone()),
+            }
+        };
+        let status = served.get("status");
+        let failed = !matches!(status, Some(Value::Num(n)) if *n == 0.0);
+        let [mut stdout, mut stderr] = self.scrub([field("stdout"), field("stderr")])?;
+        let Some(stderr_text) = stderr.coerced() else { return Err(self.decline()) };
+        let Some(stdout_text) = stdout.coerced() else { return Err(self.decline()) };
 
         let command = run_args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
-        if !bridge_retried && command == Some("open") && failed && hints::extension_timeout_ci(&stderr) {
+        if !bridge_retried && command == Some("open") && failed && hints::extension_timeout_ci(&stderr_text) {
             self.error_line("[rech] the Chrome extension bridge did not answer (common right after Chrome restarts); retrying once with a fresh connection…");
             let mut close: Vec<String> = run_args.iter().filter(|a| a.starts_with("-s=")).cloned().collect();
             close.push("close".into());
             self.call_serve(&close, &identity, profile.as_deref(), true)?;
             return self.run(run_args, verbatim, true);
         }
+        let existing_session = served.get("existingSession").is_some_and(Value::truthy);
         let open_with_url = run_args.first().map(String::as_str) == Some("open") && run_args.len() > 1;
-        if served.existing_session && open_with_url {
+        if existing_session && open_with_url {
             let mut goto = vec!["goto".to_string()];
             goto.extend(run_args[1..].iter().cloned());
             return self.run(goto, verbatim, bridge_retried);
         }
-        if served.existing_session {
+        if existing_session {
             self.error_line("[rech] session already has open tabs — listing existing tabs instead of opening a new window");
         }
         if !verbatim && failed {
-            let mut both = stderr.clone();
+            let mut both = stderr_text.clone();
             both.push(0x0A);
-            both.extend_from_slice(&stdout);
+            both.extend_from_slice(&stdout_text);
             if let Some(hint) = hints::unknown_command_hint(&both) {
                 self.error_line(&lossy(&hint));
-                return Err(Stop::Exit(match status {
-                    Some(s) if s != 0 => exit_code(s),
-                    _ => 1,
-                }));
+                // process.exit(status || 1)
+                let code = match status {
+                    Some(s) if s.truthy() => js_exit(Some(s)),
+                    _ => Some(1),
+                };
+                return match code {
+                    Some(code) => Err(Stop::Exit(code)),
+                    None => Err(self.decline()),
+                };
             }
         }
-        if !verbatim && failed && (hints::missing_session(&stdout) || hints::missing_session(&stderr)) {
+        if !verbatim && failed && (hints::missing_session(&stdout_text) || hints::missing_session(&stderr_text)) {
             let mut command = vec!["rech".to_string()];
             if let Some(p) = self.override_profile.as_ref().filter(|p| !p.is_empty()) {
                 command.push("--profile".into());
@@ -354,71 +378,111 @@ impl Client {
             }
             command.push("open".into());
             command.push("<url>".into());
-            stdout = hints::remove_vendor_suggestion(&stdout);
-            stderr = hints::remove_vendor_suggestion(&stderr);
+            // String.prototype.replace: a value that is not a string throws.
+            let (Out::Text(out), Out::Text(err)) = (&stdout, &stderr) else { return Err(self.decline()) };
+            stdout = Out::Text(hints::remove_vendor_suggestion(out));
+            stderr = Out::Text(hints::remove_vendor_suggestion(err));
             self.error_line(&format!("[rech] From this worktree, run `{}` to open the session. If the extension times out, reload Playwright MCP Bridge at chrome://extensions and retry.", command.join(" ")));
         }
-        if !stderr.is_empty() {
-            if crate::jsstr::contains(&stderr, "Extension connection timeout") {
-                let env = self.request_env(profile.as_deref());
-                let has_token = env.iter().any(|(k, v)| *k == "PLAYWRIGHT_MCP_EXTENSION_TOKEN" && !v.is_empty()) || hints::reload_the_extension(&stderr);
-                let profile_arg = profile.as_ref().map(|p| format!(" --profile {}", quote_str(p))).unwrap_or_default();
-                let last = if has_token {
-                    format!(
-                        "  -x: extension did not connect{} -> extension[degraded]\n[rech] reload \"Playwright MCP Bridge\" at chrome://extensions{}, then retry; or run `rech setup{profile_arg}`, which re-detects the extension and token and verifies the connection.",
-                        if bridge_retried { " (also after an automatic retry)" } else { "" },
-                        profile.as_ref().map(|p| format!(" in {p}'s window")).unwrap_or_default()
-                    )
-                } else {
-                    format!("  -> extension[not installed]  (run: rech setup{profile_arg})")
-                };
-                self.error_line(&format!("[rech] rech-client -> rech-server[ok] -> playwright[ok]\n{last}"));
+        match &stderr {
+            Out::Text(stderr) if !stderr.is_empty() => {
+                if crate::jsstr::contains(stderr, "Extension connection timeout") {
+                    let env = self.request_env(profile.as_deref());
+                    let has_token = env.iter().any(|(k, v)| *k == "PLAYWRIGHT_MCP_EXTENSION_TOKEN" && !v.is_empty()) || hints::reload_the_extension(stderr);
+                    let profile_arg = profile.as_ref().map(|p| format!(" --profile {}", quote_str(p))).unwrap_or_default();
+                    let last = if has_token {
+                        format!(
+                            "  -x: extension did not connect{} -> extension[degraded]\n[rech] reload \"Playwright MCP Bridge\" at chrome://extensions{}, then retry; or run `rech setup{profile_arg}`, which re-detects the extension and token and verifies the connection.",
+                            if bridge_retried { " (also after an automatic retry)" } else { "" },
+                            profile.as_ref().map(|p| format!(" in {p}'s window")).unwrap_or_default()
+                        )
+                    } else {
+                        format!("  -> extension[not installed]  (run: rech setup{profile_arg})")
+                    };
+                    self.error_line(&format!("[rech] rech-client -> rech-server[ok] -> playwright[ok]\n{last}"));
+                }
+                let _ = std::io::stderr().write_all(lossy(stderr).as_bytes());
             }
-            let _ = std::io::stderr().write_all(lossy(&stderr).as_bytes());
+            // stderr.includes / process.stderr.write throw for a value that
+            // is not a string.
+            Out::Other(v) if v.truthy() => return Err(self.decline()),
+            _ => {}
         }
-        if !stdout.is_empty() {
-            let _ = std::io::stdout().write_all(lossy(&stdout).as_bytes());
+        match &stdout {
+            Out::Text(stdout) if !stdout.is_empty() => {
+                let mut out = std::io::stdout();
+                let _ = out.write_all(lossy(stdout).as_bytes());
+                let _ = out.flush();
+            }
+            Out::Other(v) if v.truthy() => return Err(self.decline()),
+            _ => {}
         }
-        if !served.files.is_empty() {
-            self.download(&served.files, &identity)?;
+        if let Some(files) = served.get("files") {
+            self.download(files, &identity)?;
         }
-        Ok(status.map_or(0, exit_code))
+        match js_exit(status) {
+            Some(code) => Ok(code),
+            // process.exit throws for this status.
+            None => Err(self.decline()),
+        }
     }
 
-    /// The files of the answer, into <project>/.rechrome/output.
-    fn download(&mut self, files: &[Vec<u16>], identity: &Identity) -> Step<()> {
+    /// `files?.length` and the loop over files: into
+    /// <project>/.rechrome/output.
+    fn download(&mut self, files: &Value, identity: &Identity) -> Step<()> {
+        let has_length = match files {
+            Value::Str(s) => !js_units(s).is_empty(),
+            Value::Arr(items) => !items.is_empty(),
+            Value::Obj(_) => files.get("length").is_some_and(Value::truthy),
+            _ => false,
+        };
+        if !has_length {
+            return Ok(());
+        }
         let dl_dir = join(&identity.data_dir, "output");
         if ensure_project_dir(&identity.data_dir).is_err() || std::fs::create_dir_all(&dl_dir).is_err() {
             return Err(self.decline());
         }
-        for name in files {
-            let name_text = lossy(name);
-            let Some((_, target)) = self.url.service_url(&format!("files/{name_text}")) else { return Err(self.decline()) };
-            let host_port = self.url.host_port();
-            let request = Request {
-                host: &self.url.host,
-                port: self.url.port_number(),
-                host_header: &host_port,
-                method: "GET",
-                target: &target,
-                headers: vec![("Authorization", self.authorization())],
-                body: None,
-                deadline: None,
-            };
-            let (status, headers, body) = match http::fetch(&request) {
-                Fetch::Response { status, headers, body } => (status, headers, body),
-                _ => return Err(self.decline()),
-            };
-            if (300..400).contains(&status) || headers.iter().any(|(n, v)| n == "content-encoding" && !v.trim().eq_ignore_ascii_case("identity")) {
-                return Err(self.decline());
+        // for…of: a string's code points, an array's items; an object is
+        // not iterable.
+        let names: Vec<Value> = match files {
+            Value::Str(s) => {
+                let units = js_units(s);
+                let mut names = Vec::new();
+                let mut i = 0;
+                while i < units.len() {
+                    let pair = (0xD800..0xDC00).contains(&units[i]) && units.get(i + 1).is_some_and(|u| (0xDC00..0xE000).contains(u));
+                    let n = if pair { 2 } else { 1 };
+                    names.push(Value::Str(JsStr { text: lossy(&units[i..i + n]), lone: (!pair && (0xD800..0xE000).contains(&units[i])).then(|| units[i..i + 1].to_vec()) }));
+                    i += n;
+                }
+                names
             }
+            Value::Arr(items) => items.clone(),
+            _ => return Err(self.decline()),
+        };
+        for name in &names {
+            // `files/${name}`
+            let Some(name_text) = (match name {
+                Value::Str(s) => Some(lossy(&js_units(s))),
+                other => json::js_string(other),
+            }) else {
+                return Err(self.decline());
+            };
+            let Some((service, target)) = self.url.service_url(&format!("files/{name_text}")) else { return Err(self.decline()) };
+            let Some((status, headers, body)) = self.get_following(service, target) else { return Err(self.decline()) };
             if !(200..300).contains(&status) {
                 continue;
             }
+            // basename() throws for a value that is not a string; Bun.write
+            // fails on a directory or a name with NUL in it.
+            let Value::Str(_) = name else { return Err(self.decline()) };
             let base = basename_js(&name_text);
-            if base.is_empty() || base == "." || base == ".." || char::decode_utf16(name.iter().copied()).any(|c| c.is_err()) || name_text.contains('\0') {
+            if base.is_empty() || base == "." || base == ".." || name_text.contains('\0') {
                 return Err(self.decline());
             }
+            let Ok(body) = body else { return Err(self.decline()) };
+            let Some(body) = http::decode_body(&headers, &body) else { return Err(self.decline()) };
             let dest = join(&dl_dir, base);
             if write_new(Path::new(&dest), &body, 0o664).is_err() {
                 return Err(self.decline());
@@ -427,6 +491,169 @@ impl Client {
         }
         Ok(())
     }
+
+    /// A GET as fetch() makes it, redirects followed within the daemon's
+    /// origin; None where the binary cannot say what fetch would do.
+    fn get_following(&self, mut service: String, mut target: String) -> Option<Answer> {
+        let host_port = self.url.host_port();
+        for _ in 0..=MAX_REDIRECTS {
+            let request = self.request("GET", &service, &target, &host_port, None, None);
+            let Fetch::Response { status, headers, body } = http::fetch(&request) else { return None };
+            if !is_redirect(status, &headers) {
+                return Some((status, headers, body));
+            }
+            let location = header(&headers, "location")?;
+            if !location.is_ascii() {
+                return None;
+            }
+            let base = ::url::Url::parse(&service).ok()?;
+            let next = base.join(location.trim_matches([' ', '\t'])).ok()?;
+            if next.scheme() != base.scheme() || next.host_str() != base.host_str() || next.port_or_known_default() != base.port_or_known_default() {
+                return None;
+            }
+            target = match next.query() {
+                Some(q) => format!("{}?{q}", next.path()),
+                None => next.path().to_string(),
+            };
+            let mut next = next;
+            next.set_fragment(None);
+            service = next.to_string();
+        }
+        None
+    }
+}
+
+/// An answer's status, headers and body (`Err`: reading it failed).
+type Answer = (u16, Vec<(String, String)>, Result<Vec<u8>, ()>);
+
+/// How many redirects fetch follows.
+const MAX_REDIRECTS: usize = 20;
+
+/// How long the binary waits for a connection before the answer, before it
+/// hands back.
+const CONNECT_CAP_MS: u64 = 5_000;
+
+/// The first value of a header.
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+}
+
+/// An answer fetch follows rather than gives back.
+fn is_redirect(status: u16, headers: &[(String, String)]) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308) && header(headers, "location").is_some_and(|l| !l.trim_matches([' ', '\t']).is_empty())
+}
+
+/// stdout or stderr of the answer, after `?? ""`: a string, or another
+/// value as it came.
+enum Out {
+    Text(Vec<u16>),
+    Other(Value),
+}
+
+impl Out {
+    /// The value in a template literal or a RegExp test: `String(value)`.
+    fn coerced(&self) -> Option<Vec<u16>> {
+        match self {
+            Out::Text(t) => Some(t.clone()),
+            Out::Other(v) => json::js_string(v).map(|s| units(&s)),
+        }
+    }
+}
+
+/// The exit code `process.exit(status)` gives in bun, or None where it
+/// throws: undefined and null exit 0; a number, or a string other than ""
+/// read as Number() reads it, must be an integer within ±(2^53 - 1), and
+/// exits with it modulo 256; anything else throws.
+fn js_exit(status: Option<&Value>) -> Option<i32> {
+    let n = match status {
+        None | Some(Value::Null) => return Some(0),
+        Some(Value::Num(n)) => *n,
+        Some(Value::Str(s)) if !js_units(s).is_empty() => to_number(&js_units(s)),
+        _ => return None,
+    };
+    if !n.is_finite() || n.fract() != 0.0 || n.abs() > 9_007_199_254_740_991.0 {
+        return None;
+    }
+    Some((n as i64).rem_euclid(256) as i32)
+}
+
+/// `Number(string)`.
+fn to_number(text: &[u16]) -> f64 {
+    let t = trim(text);
+    if t.is_empty() {
+        return 0.0;
+    }
+    if t.iter().any(|&u| u > 0x7F) {
+        return f64::NAN;
+    }
+    let s: String = t.iter().map(|&u| u as u8 as char).collect();
+    let radix = |digits: &str, radix: u32| -> f64 {
+        if digits.is_empty() {
+            return f64::NAN;
+        }
+        let mut n = 0f64;
+        for c in digits.chars() {
+            match c.to_digit(radix) {
+                Some(d) => n = n * f64::from(radix) + f64::from(d),
+                None => return f64::NAN,
+            }
+        }
+        n
+    };
+    let lower = s.to_ascii_lowercase();
+    if let Some(d) = lower.strip_prefix("0x") {
+        return radix(d, 16);
+    }
+    if let Some(d) = lower.strip_prefix("0o") {
+        return radix(d, 8);
+    }
+    if let Some(d) = lower.strip_prefix("0b") {
+        return radix(d, 2);
+    }
+    match s.as_str() {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    // StrDecimalLiteral: [+-] (digits [. digits] | . digits) [e [+-] digits]
+    let b = s.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let int_start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut digits = i - int_start;
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        let frac_start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        digits += i - frac_start;
+    }
+    if digits == 0 {
+        return f64::NAN;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return f64::NAN;
+        }
+    }
+    if i != b.len() {
+        return f64::NAN;
+    }
+    s.parse::<f64>().unwrap_or(f64::NAN)
 }
 
 /// `path.basename(p)` (POSIX) of any string.
@@ -584,9 +811,29 @@ mod tests {
     fn links_and_codes() {
         assert_eq!(resolve_link("/a/b/.gitignore", "../c/x"), "/a/c/x");
         assert_eq!(resolve_link("/a/b", "/z/./y"), "/z/y");
-        assert_eq!(exit_code(-1), 255);
-        assert_eq!(exit_code(256), 0);
-        assert_eq!(exit_code(70000), 112);
+        let num = |n: f64| js_exit(Some(&Value::Num(n)));
+        let text = |t: &str| js_exit(Some(&Value::Str(JsStr::plain(t))));
+        assert_eq!(js_exit(None), Some(0));
+        assert_eq!(js_exit(Some(&Value::Null)), Some(0));
+        assert_eq!(num(-1.0), Some(255));
+        assert_eq!(num(256.0), Some(0));
+        assert_eq!(num(70000.0), Some(112));
+        assert_eq!(num(2147483648.0), Some(0));
+        assert_eq!(num(2147483647.0), Some(255));
+        assert_eq!(num(-2147483649.0), Some(255));
+        assert_eq!(num(4294967297.0), Some(1));
+        assert_eq!(num(-0.0), Some(0));
+        assert_eq!(num(1.5), None);
+        assert_eq!(num(1e300), None);
+        assert_eq!(num(9007199254740992.0), None);
+        assert_eq!(js_exit(Some(&Value::Bool(true))), None);
+        assert_eq!(js_exit(Some(&Value::Arr(vec![]))), None);
+        for (t, code) in [("2", Some(2)), (" 2 ", Some(2)), ("2.0", Some(2)), ("0x10", Some(16)), ("-1", Some(255)), ("1e1", Some(10)), ("300", Some(44)), ("2147483648", Some(0)), ("-0", Some(0)), (" ", Some(0)), ("\n3", Some(3)), ("+3", Some(3)), ("0b11", Some(3)), ("0o17", Some(15)), ("5.", Some(5)), (".5e1", Some(5)), ("00012", Some(12)), ("1E2", Some(100)), ("\u{a0}3\u{2028}", Some(3)), ("\u{feff}3", Some(3)), ("0X1F", Some(31)), ("1e-0", Some(1))] {
+            assert_eq!(text(t), code, "{t:?}");
+        }
+        for t in ["", "abc", "3a", "\u{ff10}", "Infinity", "-Infinity", "-0x10", "+0x10", "0x", "1e", ".", "+", "-", "\u{180e}3", "inf", "nan", "1_0", "0.5"] {
+            assert_eq!(text(t), None, "{t:?}");
+        }
         assert_eq!(basename_js("a/b.png"), "b.png");
         assert_eq!(basename_js("a/"), "a");
         assert_eq!(basename_js("/"), "");

@@ -10,6 +10,7 @@
 // binary once, then the JavaScript), so they print it with `sort -u`.
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -265,6 +266,93 @@ native("redact: a long base64 run", ["snapshot"], withStub({ "*": [ok(`code 6543
 
 // ---- the 70 s timeout -------------------------------------------------------------------
 native("answer: no answer in 70 s", ["snapshot"], { timeout: 110, ...withStub({ "*": [{ status: 200, json: { status: 0 }, delay: 80000 }] }) });
+
+// ---- round 1 of the review of PR #157: the verifier's cases, and more like them ----------
+// A leading `--` is bun's (`bun rechrome.ts -- a` gives rechrome.ts ["a"]).
+const typoUsage = "Unknown command: clik\n\nUsage: playwright-cli <command>\n  click <ref>     click\n  close           close\n";
+native("v1: a leading -- (bun takes it), then a typo", ["--", "clik"], withStub({ "*": [ok("", typoUsage, 1)] }));
+native("v1: a leading -- before --version", ["--", "--version"]);
+back("v1: a leading -- alone", "rech's help is the JavaScript's", ["--"]);
+native("v1: two leading --", ["--", "--", "snapshot"]);
+// HOME is path.join()ed: `.` and `..` in it go back.
+const HOME_WHY = "a HOME with . or .. parts, which path.join resolves as text";
+back("v1: HOME with a .. through a missing directory", HOME_WHY, ["snapshot"], {
+  env: { PARITY_URL: null, HOME: "<ROOT>/missing/../h2", PARITY_FILL: "<ROOT>/h2/.rechrome/.env.local" },
+  setup: [`mkdir -p <ROOT>/h2/.rechrome && printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\\n' > <ROOT>/h2/.rechrome/.env.local`],
+});
+back("v1: HOME with a .. through a missing directory, a profile registry there", HOME_WHY, ["snapshot"], {
+  env: { HOME: "<ROOT>/missing/../h4", PLAYWRIGHT_MCP_EXTENSION_ID: "ext-from-shell" },
+  setup: ["mkdir -p <ROOT>/h4/.rechrome && printf 'me@example.com:\\n  extensionId: abc\\n  token: t\\n  profileDir: Default\\n' > <ROOT>/h4/.rechrome/profiles.yaml"],
+});
+back("v1: HOME with a .. after a symbolic link", HOME_WHY, ["snapshot"], {
+  env: { PARITY_URL: null, HOME: "<ROOT>/h3/link/..", PARITY_FILL: "<ROOT>/h3/.rechrome/.env.local" },
+  setup: ["mkdir -p <ROOT>/h3/.rechrome <ROOT>/deep/inner && ln -s <ROOT>/deep/inner <ROOT>/h3/link", `printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\\n' > <ROOT>/h3/.rechrome/.env.local`],
+});
+back("v1: HOME with //", HOME_WHY, ["snapshot"], {
+  env: { PARITY_URL: null, HOME: "<ROOT>//h5", PARITY_FILL: "<ROOT>/h5/.rechrome/.env.local" },
+  setup: [`mkdir -p <ROOT>/h5/.rechrome && printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\\n' > <ROOT>/h5/.rechrome/.env.local`],
+});
+// The answer as JavaScript reads it: truthiness, typeof, process.exit's rules.
+native("v1: an answer without status", ["click", "e1"], withStub({ "*": [reply({ stdout: "clicked\n", stderr: "" })] }));
+native("v1: an empty object answer", ["click", "e1"], withStub({ "*": [reply({})] }));
+native("v1: a proxy's JSON error", ["click", "e1"], withStub({ "*": [{ status: 403, json: { error: "Forbidden" } }] }));
+native("v1: the answer a JSON string", ["click", "e1"], withStub({ "*": [reply("hello")] }));
+native("v1: the answer an array", ["click", "e1"], withStub({ "*": [reply([1])] }));
+native("v1: status as a string", ["click", "e1"], withStub({ "*": [ok("x\n", "", "2")] }));
+native("v1: status \" 0x10 \"", ["click", "e1"], withStub({ "*": [ok("x\n", "", " 0x10 ")] }));
+native("v1: status \"0\" with a typo", ["clik"], withStub({ "*": [ok("", typoUsage, "0")] }));
+native("v1: status \"\" with a typo", ["clik"], withStub({ "*": [ok("", typoUsage, "")] }));
+native("v1: status 2147483648", ["click", "e1"], withStub({ "*": [ok("x\n", "", 2147483648)] }));
+native("v1: status -2147483649", ["click", "e1"], withStub({ "*": [ok("x\n", "", -2147483649)] }));
+native("v1: status 1e0", ["click", "e1"], withStub({ "*": [{ status: 200, raw: '{"status":1e0,"stdout":"e\\n"}' }] }));
+native("v1: the same key twice in the answer", ["click", "e1"], withStub({ "*": [{ status: 200, raw: '{"status":0,"stdout":"a\\n","status":4}' }] }));
+native("v1: existingSession 1 on open", ["open", "x.com"], withStub({ open: [ok("", "", 0, { existingSession: 1 })], goto: [ok("went\n")] }));
+native("v1: existingSession \"\" (falsy)", ["tab-list"], withStub({ "*": [ok("t\n", "", 0, { existingSession: "" })] }));
+native("v1: existingSession {} (truthy)", ["tab-list"], withStub({ "*": [ok("t\n", "", 0, { existingSession: {} })] }));
+native("v1: stderr false", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: "s\n", stderr: false })] }));
+native("v1: stdout false and a typo", ["clik"], withStub({ "*": [reply({ status: 1, stdout: false, stderr: typoUsage })] }));
+native("v1: stdout 0", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: 0, stderr: "e\n" })] }));
+native("v1: files as a string", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: "ab" })] }, { a: { status: 200, raw: "A" }, b: { status: 200, raw: "B" } }), after: ["ls -A .rechrome/output 2>&1 || true"] });
+native("v1: files an empty string", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: "s\n", files: "" })] }));
+native("v1: files an empty array, existingSession false", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: "s\n", files: [], existingSession: false })] }));
+native("v1: files a number", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: "s\n", files: 3 })] }));
+native("v1: a file name that is a number, not found", ["screenshot"], { ...withStub({ "*": [ok("s\n", "", 0, { files: [5, null] })] }), after: ["ls -A .rechrome/output 2>&1 || true"] });
+// Answers bun's fetch reads: compressed, informational, framed otherwise.
+const answerOf = (stdout) => Buffer.from(JSON.stringify({ status: 0, stdout, stderr: "" }));
+const encoded = (coding, bytes) => ({ status: 200, rawBase64: bytes.toString("base64"), headers: { "Content-Encoding": coding, "Content-Type": "application/json" } });
+native("v1: a gzip-encoded answer (a compressing proxy)", ["snapshot"], withStub({ "*": [encoded("gzip", zlib.gzipSync(answerOf("gzipped\n")))] }));
+native("v1: a deflate-encoded answer", ["snapshot"], withStub({ "*": [encoded("deflate", zlib.deflateSync(answerOf("deflated\n")))] }));
+native("v1: a raw deflate answer", ["snapshot"], withStub({ "*": [encoded("Deflate", zlib.deflateRawSync(answerOf("raw deflate\n")))] }));
+native("v1: a br-encoded answer", ["snapshot"], withStub({ "*": [encoded("identity, br", zlib.brotliCompressSync(answerOf("brotli\n")))] }));
+// bun's Bun.zstdCompressSync of {"status":0,"stdout":"zstd\n","stderr":""}.
+native("v1: a zstd-encoded answer", ["snapshot"], withStub({ "*": [encoded("zstd", Buffer.from("KLUv/SAqUQEAeyJzdGF0dXMiOjAsInN0ZG91dCI6InpzdGRcbiIsInN0ZGVyciI6IiJ9", "base64"))] }));
+native("v1: gzip members one after another, then other bytes", ["snapshot"], withStub({ "*": [encoded("x-gzip", Buffer.concat([zlib.gzipSync(answerOf("two\n").subarray(0, 9)), zlib.gzipSync(answerOf("two\n").subarray(9)), Buffer.from("junk")]))] }));
+native("v1: a coding bun does not know", ["snapshot"], withStub({ "*": [encoded("foo", answerOf("as is\n"))] }));
+native("v1: a Content-Encoding header that is empty", ["click", "e1"], withStub({ "*": [{ status: 200, raw: JSON.stringify({ status: 0, stdout: "plain\n" }), headers: { "Content-Encoding": "" } }] }));
+native("v1: many response headers", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "h\n" }, headers: Object.fromEntries(Array.from({ length: 140 }, (_, i) => [`X-H${i}`, "v"])) }] }));
+native("v1: more response headers than bun takes", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "h\n" }, headers: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`X-H${i}`, "v"])) }] }));
+native("v1: Transfer-Encoding with two codings", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "te\n" }, headers: { "Transfer-Encoding": "identity, chunked" } }] }));
+native("v1: a Transfer-Encoding bun refuses", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "te\n" }, headers: { "Transfer-Encoding": "chunked, identity" } }] }));
+native("v1: HTTP 300 with a JSON body", ["click", "e1"], withStub({ "*": [{ status: 300, json: { status: 0, stdout: "three hundred\n", stderr: "" } }] }));
+native("v1: HTTP 304", ["click", "e1"], withStub({ "*": [{ status: 304, raw: "" }] }));
+native("v1: HTTP 302 without a Location", ["click", "e1"], withStub({ "*": [{ status: 302, json: { status: 0, stdout: "not followed\n", stderr: "" } }] }));
+// Connections that end.
+native("v1: the daemon closes the connection without an answer", ["snapshot"], withStub({ "*": [{ drop: true }] }));
+native("v1: the connection closes on the goto after open", ["open", "x.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [{ drop: true }] }));
+native("v1: the connection closes on the extension retry's close", ["open", "x.com"], withStub({ open: [ok("", timeout, 1)], close: [{ drop: true }] }));
+// Downloads.
+native("v1: a file download answered with a redirect", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 302, raw: "", headers: { Location: "/files/b.png" } }, "b.png": { status: 200, raw: "PNG-B" } }), after: ["ls -A .rechrome/output 2>&1 || true", "cat .rechrome/output/a.png 2>&1 || true"] });
+native("v1: a file download, gzip-encoded", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 0, { files: ["a.txt"] })] }, { "a.txt": { status: 200, rawBase64: zlib.gzipSync(Buffer.from("hello\n")).toString("base64"), headers: { "Content-Encoding": "gzip" } } }), after: ["cat .rechrome/output/a.txt 2>&1 || true"] });
+native("v1: a file with a tab in its name", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["a\tb.png"] })] }, { "ab.png": { status: 200, raw: "TAB" }, "a\tb.png": { status: 200, raw: "RAW" } }), after: ["ls -A .rechrome/output | od -c | head", "cat .rechrome/output/* 2>&1 || true"] });
+native("v1: an empty file", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["e.png"] })] }, { "e.png": { status: 200, raw: "" } }), after: ["ls -A .rechrome/output", "wc -c < .rechrome/output/e.png"] });
+native("v1: a file that already exists read-only", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["r.png"] })] }, { "r.png": { status: 200, raw: "NEW" } }), setup: ["mkdir -p .rechrome/output && printf OLD > .rechrome/output/r.png && chmod 444 .rechrome/output/r.png"], after: ["cat .rechrome/output/r.png"] });
+const odd = "a b\"<>`{}^|'[]%25;=@:$&+,!~*()\\x.png";
+native("v1: a file name with every punctuation mark", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: [odd, "d/%2e%2e/up.png", "é/\u0000x"] })] }, { [odd]: { status: 200, raw: "ODD" } }), after: ["ls -A .rechrome/output"] });
+// Other inputs.
+native("v1: a profile with a quote and U+2028 in the extension hint", ["--profile", "a\"b c", "snapshot"], withStub({ "*": [ok("", timeout, 1)] }));
+native("v1: a remote with a trailing newline in the branch name", ["snapshot"], { setup: ["git init -q -b 'main'", "git -c user.name=p -c user.email=p@example.com commit -q --allow-empty -m init", "git remote add origin 'https://example.com/o/r.git'"] });
+native("v1: an empty first argument", [""]);
+native("v1: an empty Unknown command line then a real one", ["clik"], withStub({ "*": [ok("", "Unknown command: \nUnknown command: clik\n  click <ref>  x\n", 1)] }));
 
 const file = {
   env: { PARITY_ROOT: "<ROOT>" },

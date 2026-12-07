@@ -44,10 +44,12 @@ fn native() -> bool {
     std::env::var_os("RECHROME_NO_NATIVE").is_none()
 }
 
-/// HOME as `os.homedir()` gives it, where the binary takes it as it is.
+/// HOME as `os.homedir()` gives it, where the binary takes it as it is: an
+/// absolute path that `path.join` leaves as the system reads it (no `.` or
+/// `..` part, no `//`).
 fn home() -> Result<String, HandBack> {
     let home = std::env::var("HOME").map_err(|_| HandBack)?;
-    if home.is_empty() || !home.starts_with('/') {
+    if home.is_empty() || !home.starts_with('/') || home.contains("//") || home.split('/').any(|part| part == "." || part == "..") {
         return Err(HandBack);
     }
     Ok(home)
@@ -55,6 +57,12 @@ fn home() -> Result<String, HandBack> {
 
 /// One invocation: the exit code of a native answer, or `Stop::HandBack`.
 fn answer(argv: &[String]) -> Result<i32, Stop> {
+    // bun takes a `--` right after the script's path as its own: rechrome.ts
+    // never sees it.
+    let argv = match argv.first() {
+        Some(first) if first == "--" => &argv[1..],
+        _ => argv,
+    };
     let root: PathBuf = js_fallback::package_root().ok_or(Stop::HandBack)?;
     let root_text = root.to_str().ok_or(Stop::HandBack)?;
     if root_text.contains('?') || root_text.contains('\\') {
