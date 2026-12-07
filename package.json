@@ -6,8 +6,8 @@
     "url": "https://github.com/snomiao/rechrome.git"
   },
   "bin": {
-    "rech": "./rechrome.ts",
-    "rechrome": "./rechrome.ts"
+    "rech": "./rechrome-cli.ts",
+    "rechrome": "./rechrome-cli.ts"
   },
   "files": [
     ".env.example",
@@ -42,6 +42,7 @@
     "extension",
     "rechrome.js",
     "rechrome.ts",
+    "rechrome-cli.ts",
     "serve.js",
     "serve.ts",
     "vendor",

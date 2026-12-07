@@ -5446,10 +5446,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     });
 }
 
-// The hybrid launcher can import this entry in its own Bun process. It sets
-// argv[1] to the entry's real path before importing it.
-if (import.meta.main || process.argv[1] === import.meta.path) {
-  let args = process.argv.slice(2);
+export async function runCli(args = process.argv.slice(2)) {
   const cmd = args[0]?.toLowerCase();
 
   const handlers: RechHandlers = {
@@ -5594,3 +5591,5 @@ if (import.meta.main || process.argv[1] === import.meta.path) {
     envWatcher?.close();
   }
 }
+
+if (import.meta.main) await runCli();
