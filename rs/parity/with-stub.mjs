@@ -11,9 +11,9 @@
 // binary hands back to inherits the same variable, so it reaches the stub too.
 //
 // Every request the stub receives is appended to $PARITY_ROOT/requests.log
-// (one JSON line: method, path, Authorization, Content-Type, body), and a
-// case's `after` line prints it, so that the cases compare what each side
-// asked as well as what it printed.
+// (request metadata, a tab, and the original body), and a case's `after`
+// line prints it, so that the cases compare what each side asked as well
+// as what it printed.
 //
 // Variables (all optional, from the case):
 //   PARITY_ROOT          where the log goes (the cases file sets it to <ROOT>)
@@ -95,8 +95,10 @@ async function startStub() {
     req.on("end", () => {
       const body = Buffer.concat(chunks).toString("utf8");
       if (logFile) {
-        const line = JSON.stringify({ method: req.method, path: req.url, authorization: req.headers.authorization ?? null, contentType: req.headers["content-type"] ?? null, body });
-        fs.appendFileSync(logFile, `${line}\n`);
+        const metadata = { method: req.method, path: req.url, authorization: req.headers.authorization ?? null, contentType: req.headers["content-type"] ?? null };
+        // The body already contains JSON. A second encoding would double
+        // its backslashes again, hiding Windows fixture paths from parity.
+        fs.appendFileSync(logFile, `${JSON.stringify(metadata)}\t${body}\n`);
       }
       const reply = replyFor(req, body);
       const answer = () => {
