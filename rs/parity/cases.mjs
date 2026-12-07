@@ -10,7 +10,6 @@
 // binary once, then the JavaScript), so they print it with `sort -u`.
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -318,16 +317,17 @@ native("v1: files an empty array, existingSession false", ["click", "e1"], withS
 native("v1: files a number", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: "s\n", files: 3 })] }));
 native("v1: a file name that is a number, not found", ["screenshot"], { ...withStub({ "*": [ok("s\n", "", 0, { files: [5, null] })] }), after: ["ls -A .rechrome/output 2>&1 || true"] });
 // Answers bun's fetch reads: compressed, informational, framed otherwise.
-const answerOf = (stdout) => Buffer.from(JSON.stringify({ status: 0, stdout, stderr: "" }));
+// Fixed bytes: zlib writes its operating system into a gzip header, and a
+// compressor's output may change between releases.
+const b64 = (text) => Buffer.from(text, "base64");
 const encoded = (coding, bytes) => ({ status: 200, rawBase64: bytes.toString("base64"), headers: { "Content-Encoding": coding, "Content-Type": "application/json" } });
-native("v1: a gzip-encoded answer (a compressing proxy)", ["snapshot"], withStub({ "*": [encoded("gzip", zlib.gzipSync(answerOf("gzipped\n")))] }));
-native("v1: a deflate-encoded answer", ["snapshot"], withStub({ "*": [encoded("deflate", zlib.deflateSync(answerOf("deflated\n")))] }));
-native("v1: a raw deflate answer", ["snapshot"], withStub({ "*": [encoded("Deflate", zlib.deflateRawSync(answerOf("raw deflate\n")))] }));
-native("v1: a br-encoded answer", ["snapshot"], withStub({ "*": [encoded("identity, br", zlib.brotliCompressSync(answerOf("brotli\n")))] }));
-// bun's Bun.zstdCompressSync of {"status":0,"stdout":"zstd\n","stderr":""}.
-native("v1: a zstd-encoded answer", ["snapshot"], withStub({ "*": [encoded("zstd", Buffer.from("KLUv/SAqUQEAeyJzdGF0dXMiOjAsInN0ZG91dCI6InpzdGRcbiIsInN0ZGVyciI6IiJ9", "base64"))] }));
-native("v1: gzip members one after another, then other bytes", ["snapshot"], withStub({ "*": [encoded("x-gzip", Buffer.concat([zlib.gzipSync(answerOf("two\n").subarray(0, 9)), zlib.gzipSync(answerOf("two\n").subarray(9)), Buffer.from("junk")]))] }));
-native("v1: a coding bun does not know", ["snapshot"], withStub({ "*": [encoded("foo", answerOf("as is\n"))] }));
+native("v1: a gzip-encoded answer (a compressing proxy)", ["snapshot"], withStub({ "*": [encoded("gzip", b64("H4sIAAAAAAAAA6tWKi5JLCktVrIy0AEyU/JLS5SslNKrMgsKUlNi8pTAgqlFRUBBpVoACFT76i0AAAA="))] }));
+native("v1: a deflate-encoded answer", ["snapshot"], withStub({ "*": [encoded("deflate", b64("eJyrViouSSwpLVayMtABMlPyS0uUrJRSUtNyEktSU2LylMCiqUVFQFGlWgBySw9h"))] }));
+native("v1: a raw deflate answer", ["snapshot"], withStub({ "*": [encoded("Deflate", b64("q1YqLkksKS1WsjLQATJT8ktLlKyUihLLFVJS03ISS1Jj8pTAEqlFRUAJpVoA"))] }));
+native("v1: a br-encoded answer", ["snapshot"], withStub({ "*": [encoded("identity, br", b64("ixWAeyJzdGF0dXMiOjAsInN0ZG91dCI6ImJyb3RsaVxuIiwic3RkZXJyIjoiIn0D"))] }));
+native("v1: a zstd-encoded answer", ["snapshot"], withStub({ "*": [encoded("zstd", b64("KLUv/SAqUQEAeyJzdGF0dXMiOjAsInN0ZG91dCI6InpzdGRcbiIsInN0ZGVyciI6IiJ9"))] }));
+native("v1: gzip members one after another, then other bytes", ["snapshot"], withStub({ "*": [encoded("x-gzip", b64("H4sIAAAAAAAAA6tWKi5JLCktVgIAsAHYoQkAAAAfiwgAAAAAAAADszLQUSouSckvLVGyUiopz4/JUwILpBYVAQWUagFsqo9qIAAAAGp1bms="))] }));
+native("v1: a coding bun does not know", ["snapshot"], withStub({ "*": [encoded("foo", Buffer.from(JSON.stringify({ status: 0, stdout: "as is\n", stderr: "" })))] }));
 native("v1: a Content-Encoding header that is empty", ["click", "e1"], withStub({ "*": [{ status: 200, raw: JSON.stringify({ status: 0, stdout: "plain\n" }), headers: { "Content-Encoding": "" } }] }));
 native("v1: many response headers", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "h\n" }, headers: Object.fromEntries(Array.from({ length: 140 }, (_, i) => [`X-H${i}`, "v"])) }] }));
 native("v1: more response headers than bun takes", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "h\n" }, headers: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`X-H${i}`, "v"])) }] }));
@@ -342,7 +342,7 @@ native("v1: the connection closes on the goto after open", ["open", "x.com"], wi
 native("v1: the connection closes on the extension retry's close", ["open", "x.com"], withStub({ open: [ok("", timeout, 1)], close: [{ drop: true }] }));
 // Downloads.
 native("v1: a file download answered with a redirect", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 302, raw: "", headers: { Location: "/files/b.png" } }, "b.png": { status: 200, raw: "PNG-B" } }), after: ["ls -A .rechrome/output 2>&1 || true", "cat .rechrome/output/a.png 2>&1 || true"] });
-native("v1: a file download, gzip-encoded", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 0, { files: ["a.txt"] })] }, { "a.txt": { status: 200, rawBase64: zlib.gzipSync(Buffer.from("hello\n")).toString("base64"), headers: { "Content-Encoding": "gzip" } } }), after: ["cat .rechrome/output/a.txt 2>&1 || true"] });
+native("v1: a file download, gzip-encoded", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 0, { files: ["a.txt"] })] }, { "a.txt": { status: 200, rawBase64: "H4sIAAAAAAAAA8tIzcnJ5wIAIDA6NgYAAAA=", headers: { "Content-Encoding": "gzip" } } }), after: ["cat .rechrome/output/a.txt 2>&1 || true"] });
 native("v1: a file with a tab in its name", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["a\tb.png"] })] }, { "ab.png": { status: 200, raw: "TAB" }, "a\tb.png": { status: 200, raw: "RAW" } }), after: ["ls -A .rechrome/output | od -c | head", "cat .rechrome/output/* 2>&1 || true"] });
 native("v1: an empty file", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["e.png"] })] }, { "e.png": { status: 200, raw: "" } }), after: ["ls -A .rechrome/output", "wc -c < .rechrome/output/e.png"] });
 native("v1: a file that already exists read-only", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["r.png"] })] }, { "r.png": { status: 200, raw: "NEW" } }), setup: ["mkdir -p .rechrome/output && printf OLD > .rechrome/output/r.png && chmod 444 .rechrome/output/r.png"], after: ["cat .rechrome/output/r.png"] });
