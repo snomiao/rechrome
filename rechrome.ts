@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { prepareUpload, UPLOAD_USAGE, MAX_UPLOAD_BYTES, type UploadPayload } from "./scoped-upload.ts";
-import { readListeners, writeListeners as writeListenersFile, listenerAddress, isLoopback, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
+import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
 import { runAudioStreamCommand } from "./audio-stream-client.ts";
@@ -25,6 +25,8 @@ import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, find
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
+import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
+import { formatAdminBase } from "./admin-client.ts";
 
 export const ENV_KEY = "RECHROME_URL";
 export const DEFAULT_PORT = 13775;
@@ -268,6 +270,49 @@ function openInChromeProfile(profileDir: string, target: string): boolean {
   }
 }
 
+/**
+ * Finds the setup guide tab (argv 1) and opens chrome://extensions next to it in the same window,
+ * so in the same profile. Other rech sessions open and close tabs all the time, so a scan by
+ * position could fail with "Can't get tab 6 of item 2 of every window. Invalid index." and give
+ * up. A failed scan now just polls again, and the found window and tab are then addressed by
+ * their ids, which stay valid when tabs around them change.
+ */
+export const OPEN_EXTENSIONS_SCRIPT = `on run argv
+  set guide to item 1 of argv
+  repeat 30 times
+    set winId to missing value
+    try
+      tell application "Google Chrome"
+        repeat with w in windows
+          repeat with t in tabs of w
+            if URL of t is guide then
+              set winId to id of w
+              set tabId to id of t
+              exit repeat
+            end if
+          end repeat
+          if winId is not missing value then exit repeat
+        end repeat
+      end tell
+    end try
+    if winId is not missing value then
+      tell application "Google Chrome"
+        set w to window id winId
+        make new tab at end of tabs of w with properties {URL:"chrome://extensions/"}
+        make new tab at end of tabs of w with properties {URL:guide}
+        try
+          close (tab id tabId of w)
+        end try
+        set active tab index of w to count of tabs of w
+        set index of w to 1
+      end tell
+      return "opened"
+    end if
+    delay 0.1
+  end repeat
+  return "guide not found"
+end run`;
+
 export async function openSetupGuide(profileDir: string, setupHtmlPath: string): Promise<boolean> {
   // A unique URL identifies the window opened in the requested profile, even if
   // other profiles have an older copy of the setup guide open.
@@ -280,32 +325,18 @@ export async function openSetupGuide(profileDir: string, setupHtmlPath: string):
   }
   // Chrome may discard chrome:// URLs passed on its command line. AppleScript
   // can create an internal-page tab in the specific window containing our guide.
-  const script = `on run argv
-    repeat 30 times
-      tell application "Google Chrome"
-        repeat with w in windows
-          repeat with tabNumber from 1 to count of tabs of w
-            set t to tab tabNumber of w
-            if URL of t is item 1 of argv then
-              make new tab at end of tabs of w with properties {URL:"chrome://extensions/"}
-              make new tab at end of tabs of w with properties {URL:item 1 of argv}
-              close t
-              set active tab index of w to count of tabs of w
-              set index of w to 1
-              return "opened"
-            end if
-          end repeat
-        end repeat
-      end tell
-      delay 0.1
-    end repeat
-    return "guide not found"
-  end run`;
   try {
-    const proc = Bun.spawn(["osascript", "-e", script, guideUrl.toString()], { stdout: "pipe", stderr: "ignore" });
-    const output = await new Response(proc.stdout).text();
-    return await proc.exited === 0 && output.trim() === "opened";
-  } catch { return false; }
+    const proc = Bun.spawn(["osascript", "-e", OPEN_EXTENSIONS_SCRIPT, guideUrl.toString()], { stdout: "pipe", stderr: "pipe" });
+    const [output, error, code] = await Promise.all([
+      new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+    ]);
+    const opened = code === 0 && output.trim() === "opened";
+    if (!opened) console.error(`[rech] Could not open Chrome Extensions: ${error.trim() || output.trim() || `osascript exited ${code}`}`);
+    return opened;
+  } catch (error) {
+    console.error(`[rech] Could not open Chrome Extensions: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
 }
 
 export function log(msg: string) {
@@ -869,7 +900,8 @@ export function chromeDataAccessHint(error: unknown, execPath = process.execPath
   if (platform !== "darwin" || !(code === "EPERM" || code === "EACCES" || /EPERM|operation not permitted/i.test(message))) return undefined;
   return `macOS privacy settings (TCC) block ${execPath} from reading Chrome's profile folder. ` +
     `Grant it Full Disk Access: System Settings → Privacy & Security → Full Disk Access → +, press ⌘⇧G, paste ${execPath}, ` +
-    `then restart rech serve. Or run rech serve from Terminal, which already has access (see docs/macos-daemon.md).`;
+    `then restart only the rechrome daemon (oxmgr restart rechrome). ` +
+    `Alternatively run rech serve from Terminal after stopping the managed daemon; do not restart Chrome (see docs/macos-daemon.md).`;
 }
 
 /** Why the last readChromeProfileCache() returned null (undefined when it succeeded). */
@@ -2213,14 +2245,18 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   args = normalizeCommandArgs(args);
   const { host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   const effectiveProfile = overrideEnv?.["PLAYWRIGHT_MCP_PROFILE_DIRECTORY"] || resolveEffectiveProfile(profileDirectory);
-  const displayProfile = effectiveProfile ? await resolveProfileEmail(effectiveProfile) : undefined;
+  const local = await isLocalDaemon(url);
+  const displayProfile = local && effectiveProfile ? await resolveProfileEmail(effectiveProfile) : effectiveProfile;
   const identity = await getClientIdentity();
   const profileSuffix = displayProfile ? ` profile:${displayProfile}` : "";
   console.error(
-    `[rech] connecting to ${host}:${port} (identity: ${identity.label}${profileSuffix})`,
+    // A WebRTC share is reached through a loopback bridge: name the host it leads to.
+    `[rech] connecting to ${bridgedUrls.has(url) ? `a share over WebRTC via ${bridgedUrls.get(url)} (local bridge ${host}:${port})` : `${host}:${port}`} (identity: ${identity.label}${profileSuffix})`,
   );
 
-  const resolvedEnv = await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension });
+  const resolvedEnv = local
+    ? await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })
+    : remoteClientEnv(url, effectiveProfile);
   const effectiveEnv = { ...resolvedEnv, ...overrideEnv };
   let secret: string | undefined;
   let upload: UploadPayload | undefined;
@@ -2942,15 +2978,17 @@ export function keepProfileParam(next: string, previous?: string): string {
   } catch { return next; }
 }
 
-export async function daemonInstall(serveUrl: string): Promise<void> {
+export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: { saveClientUrl?: boolean } = {}): Promise<void> {
   // Resolve the manager first so a missing dependency fails before config is mutated.
   const mgr = daemonManager();
   // Persist the URL for future clients without an explicit environment override.
   // The daemon's explicit environment takes precedence over this saved default.
-  const envRaw = await file(globalEnvFile).text().catch(() => "");
-  const lines = envRaw.trimEnd().split("\n");
-  const filtered = lines.filter(l => !l.startsWith(`${ENV_KEY}=`));
-  await writeAtomic(globalEnvFile, [...filtered, envAssignment(ENV_KEY, keepProfileParam(serveUrl, lines.find(l => l.startsWith(`${ENV_KEY}=`))?.slice(ENV_KEY.length + 1))), ""].join("\n"), 0o600);
+  if (saveClientUrl) {
+    const envRaw = await file(globalEnvFile).text().catch(() => "");
+    const lines = envRaw.trimEnd().split("\n");
+    const filtered = lines.filter(l => !l.startsWith(`${ENV_KEY}=`));
+    await writeAtomic(globalEnvFile, [...filtered, envAssignment(ENV_KEY, keepProfileParam(serveUrl, lines.find(l => l.startsWith(`${ENV_KEY}=`))?.slice(ENV_KEY.length + 1))), ""].join("\n"), 0o600);
+  }
 
   const home = HOME;
   const bunBin = Bun.which("bun") ?? process.execPath;
@@ -3128,6 +3166,7 @@ function isTrayRunning(): boolean {
 // Start (and "show") the tray. quiet=true is used by `rech setup` auto-start so
 // a missing binary / headless box stays silent rather than noisy.
 async function startTray({ quiet = false }: { quiet?: boolean } = {}): Promise<void> {
+  if (process.env.RECH_TRAY === "0") return;
   if (!trayGuiAvailable()) {
     if (!quiet) console.log("tray: no desktop GUI session detected — skipped.");
     return;
@@ -3954,6 +3993,8 @@ export async function resolveConnectLink(url: string | undefined, file: string |
 
 async function connect(url: string, opts: { global?: boolean; project?: boolean } = {}, shared?: ConnectedShare): Promise<void> {
   if (opts.global && opts.project) throw new Error("Pass --global or --project, not both.");
+  // An admin link (admin.ts) only ever opens the settings page; it is never a browser connection.
+  if (/\brech1_admin_/.test(url)) throw new Error("That is an admin link: it opens a machine's rechrome settings in a browser, never a browser session. Open it in a browser. To drive a profile, ask for a share link instead (rech share <profile> on that machine).");
   // A bare rech1_ token means the default signal server.
   if (looksLikeToken(url)) url = `${DEFAULT_SIGNAL}#${url.trim()}`;
   const share = shareLinkParts(url);
@@ -4017,6 +4058,10 @@ async function saveConnection(url: string, opts: { global?: boolean; project?: b
   const via = shared.webrtc ? `WebRTC via ${new URL(url).host}` : serviceUrl(url);
   console.log(`Connected to share "${shared.share ?? "?"}" (${via}) as device ${shared.device?.name ?? "?"} (${shared.device?.id ?? "?"}).`);
   console.log(`Saved this device's own link ${global ? "for every project on this machine" : "for this project"}: ${saved}`);
+  const shadow = inheritedEnvKeys.has(ENV_KEY) ? "your shell's RECHROME_URL"
+    : global ? nearerUrlSource(process.cwd(), false) : null;
+  if (shadow) console.log(`Note: here, ${shadow} takes precedence over it. Remove that override, or run rech connect --project to update the project link.`);
+  if (shared.webrtc) console.log("Commands reach this host through a local loopback bridge; a 127.0.0.1 address in the connection log is expected.");
   console.log(`The invite you used no longer works for anyone else.`);
   if (shared.device && !shared.device.approved) console.log(`\nThe host must approve this device before it can drive the browser: rech share approve ${shared.share} ${shared.device.id}`);
   if (shared.profiles.length > 1) {
@@ -4055,6 +4100,23 @@ export function setupAgentGuidance(agent: "Codex" | "Claude Code", platform = pr
     "  Wait for bridge verification and registration before reporting success; preserve the default profile unless asked to change it.",
     "  Agent detection does not grant permissions. Set RECH_SETUP_AGENT=none to hide these hints.",
   ].join("\n");
+}
+
+/**
+ * What setup may take from the saved RECHROME_URL for this machine's own daemon. Only a loopback
+ * daemon URL describes it. A share link or another machine's URL (an https WebRTC link, say) does
+ * not: setup used to take its scheme and ping https://127.0.0.1 against the plain-HTTP daemon,
+ * reinstall the daemon and give up. On a first setup its port and bearer key would also have
+ * become the local listener's. serve speaks TLS only when RECH_TLS_CERT and RECH_TLS_KEY are readable.
+ */
+export function localDaemonBase(saved: string, tls: boolean): { protocol: "http" | "https"; port: number; key?: string } {
+  try {
+    if (!shareLinkParts(saved)) {
+      const { host, port, protocol, key } = parseUrl(saved);
+      if (isLoopback(host.replace(/^\[(.*)\]$/, "$1")) || host === "localhost") return { protocol, port, key: key || undefined };
+    }
+  } catch {}
+  return { protocol: tls ? "https" : "http", port: DEFAULT_PORT };
 }
 
 async function setup(opts: SetupOptions = {}): Promise<void> {
@@ -4098,12 +4160,12 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   const listenChoices = await detectListenChoices();
 
   // Defer persistence until daemon prerequisites have passed; daemonInstall saves the URL.
-  const currentUrl = await getOrCreateUrl(false);
-  const previous = parseUrl(currentUrl);
+  const tls = isReadable(process.env.RECH_TLS_CERT) && isReadable(process.env.RECH_TLS_KEY);
+  const previous = localDaemonBase(await getOrCreateUrl(false), tls);
   let config = await readListeners();
   if (!config) {
     const previousHost = process.env.RECH_HOST || "127.0.0.1";
-    const local: Listener = { name: "local", host: "127.0.0.1", port: previous.port, key: previous.key, profiles: "*" };
+    const local: Listener = { name: "local", host: "127.0.0.1", port: previous.port, key: previous.key ?? randomBytes(12).toString("base64url"), profiles: "*" };
     config = { version: 1, listeners: [local] };
     const registered = Object.keys(await readTokenRegistry());
     if (!isLoopback(previousHost) && registered.length && previousHost !== "0.0.0.0" && previousHost !== "::") {
@@ -4114,17 +4176,24 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   }
   const management = config.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
   if (!management) throw new Error("Setup requires a loopback management listener in ~/.rechrome/listeners.json");
-  const scheme = previous.protocol;
-  let url = `${scheme}://${management.key}@${listenerAddress(management)}${normalizePrefix(management.prefix)}`;
-  const { host, port, protocol, key: serveKey } = parseUrl(url);
+  const managementUrl = (scheme: string) => `${scheme}://${management.key}@${listenerAddress(management)}${normalizePrefix(management.prefix)}`;
   // Connect the profile locally first; who else may reach it is asked at the end (setupShareStep),
   // once the bridge works. --listen still picks the exposure up front, for scripts.
   let desiredBind = management.host;
   if (opts.listen) desiredBind = chooseListenAddress(listenChoices, opts.listen);
+  let url = "";
   const pingManagement = () => fetch(serviceUrl(url, "ping"), {
-    headers: { Authorization: `Bearer ${serveKey}` }, signal: AbortSignal.timeout(2000),
+    headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(2000),
   }).then(async r => r.ok && (await r.json()).multiListener === true).catch(() => false);
-  if (!await pingManagement()) {
+  // The running daemon decides the scheme; the saved URL's is only the first guess.
+  let running = false;
+  for (const scheme of new Set([previous.protocol, tls ? "https" : "http"])) {
+    url = managementUrl(scheme);
+    if ((running = await pingManagement())) break;
+  }
+  if (!running) {
+    // A reinstalled daemon speaks TLS only with the certificate in this environment.
+    url = managementUrl(tls ? "https" : "http");
     // A one-time source upgrade restarts only the daemon, never Chrome. Subsequent
     // listener changes are reloaded in place by the running daemon.
     try {
@@ -4149,6 +4218,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     if (mgr.id === "pm2" && !pm2WindowsAutostart(mgr.bin, true))
       throw new Error("Windows pm2 autostart verification failed.");
   }
+  const { port, protocol, key: serveKey } = parseUrl(url);
   console.log(`✓ [1/5] Local management daemon verified; requested profile access: ${desiredBind}`);
 
   const cache = await readChromeProfileCache();
@@ -4829,7 +4899,7 @@ const selfCommand = () => [process.execPath, Bun.main];
  * For a WebRTC link, the loopback URL of a running bridge to it (started when missing); any other
  * URL comes back unchanged. Everything downstream then speaks plain HTTP.
  */
-const bridgedUrls = new Set<string>();
+const bridgedUrls = new Map<string, string>(); // bridged URL → the share's signal host
 
 /**
  * RECHROME_URL may address one of this machine's own scoped listeners directly (e.g. its tailnet
@@ -4872,7 +4942,7 @@ export async function transportUrl(url: string, options: { preserveListener?: bo
   const bridged = new URL(`http://127.0.0.1:${info.port}/`);
   new URL(url).searchParams.forEach((v, k) => bridged.searchParams.set(k, v));
   bridged.hash = `key=${info.key}`;
-  bridgedUrls.add(bridged.toString());
+  bridgedUrls.set(bridged.toString(), new URL(parts.origin).host);
   return bridged.toString();
 }
 
@@ -5024,9 +5094,132 @@ async function status(): Promise<void> {
 }
 
 
+/** The settings app (ui/src-tauri): RECH_UI_BIN, a build in this checkout, or one on PATH. */
+function findSettingsApp(): string | undefined {
+  const ext = IS_WINDOWS ? ".exe" : "";
+  const candidates = [
+    process.env.RECH_UI_BIN,
+    join(import.meta.dir, "ui", `rechrome-settings${ext}`),
+    join(import.meta.dir, "ui", "src-tauri", "target", "release", `rechrome-settings${ext}`),
+    join(import.meta.dir, "ui", "src-tauri", "target", "debug", `rechrome-settings${ext}`),
+  ].filter(Boolean) as string[];
+  for (const c of candidates) if (existsSync(c)) return c;
+  return Bun.which(`rechrome-settings${ext}`) ?? undefined;
+}
+
+/**
+ * `rech ui`: rechrome's settings open in their own native window (Tauri), never in a browser. The
+ * window reads the management key itself, so no browser tab, extension or shared Chrome profile
+ * can reach it.
+ */
+async function openUi(): Promise<void> {
+  const management = (await readListeners().catch(() => null))?.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
+  if (!management) throw new Error("No local rech daemon is configured on this machine. Set one up first: rech setup");
+  const bin = findSettingsApp();
+  if (!bin) throw new Error("The rechrome settings app isn't built in this install. In the repo: bun run ui:build && bun run ui:app:build (needs Rust), or point RECH_UI_BIN at the binary.");
+  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore" });
+  child.unref();
+  console.log("Opened rechrome settings.");
+}
+
+// ---- rech admin: links for the hosted settings page (admin.ts) ---------------------------------
+
+export type AdminLinkOptions = { webrtc?: string[]; local?: boolean; listen?: string; port?: number; publicUrl?: string; name?: string; expires?: string; ttl?: string };
+
+const adminReach = (t: AdminTransport) => t.kind === "webrtc" ? "from anywhere, no open port"
+  : t.publicUrl ? `through ${new URL(t.publicUrl).host}` : isLoopback(t.host) || t.host === "localhost" ? "from a browser on this machine" : `from ${t.host}'s network`;
+
+/** `rech admin link`: a single-use link that opens this machine's settings in the hosted page. */
+async function adminLinkCommand(opts: AdminLinkOptions): Promise<void> {
+  const listenerConfig = await readListeners().catch(() => null);
+  const management = listenerConfig?.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
+  if (!management) throw new Error("No local rech daemon is configured on this machine. Set one up first: rech setup");
+  const expires = parseDuration(opts.expires ?? ADMIN_EXPIRES);
+  const ttl = parseDuration(opts.ttl ?? ADMIN_INVITE_TTL);
+  const wantsHttp = !!opts.local || opts.listen !== undefined || opts.port !== undefined || opts.publicUrl !== undefined;
+  const host = !opts.listen || ["local", "localhost", "loopback"].includes(opts.listen) ? "127.0.0.1" : chooseListenAddress(await detectListenChoices(), opts.listen);
+  const unsafe = adminHttpProblem(host);
+  if (unsafe) throw new Error(unsafe);
+  if (opts.port !== undefined && listenerConfig?.listeners.some(l => l.port === opts.port))
+    throw new Error(`Port ${opts.port} belongs to a listener; admin access never shares a listener. Pick another --port, or leave it out.`);
+  const { grant, links, transports } = await updateAdmin(c => {
+    for (const signal of opts.webrtc ?? []) addAdminTransport(c, { kind: "webrtc", signal: signal || process.env.RECH_SIGNAL || DEFAULT_SIGNAL });
+    if (wantsHttp || !c.transports.length) {
+      const taken = c.transports.flatMap(t => t.kind === "http" ? [{ port: t.port }] : []) as Listener[];
+      addAdminTransport(c, { kind: "http", host, port: opts.port, ...(opts.publicUrl !== undefined ? { publicUrl: opts.publicUrl ? normalizePublicUrl(opts.publicUrl) : "" } : {}) },
+        () => freeListenerPort({ listeners: [...(listenerConfig?.listeners ?? []), ...taken], retiredPorts: listenerConfig?.retiredPorts }));
+    }
+    const now = Date.now();
+    const grant = createGrant(c, { label: opts.name, expiresAt: expires ? now + expires : undefined, inviteTtlMs: ttl, now });
+    return { grant, links: grantLinks(grant, c), transports: c.transports };
+  });
+  console.log(`Admin link "${grant.label}": opens this machine's rechrome settings in a browser.`);
+  console.log("Whole computer: whoever holds it can change every share and listener here, and a share it makes can run code.\n");
+  for (const l of links) {
+    const t = transports.find(x => x.name === l.via)!;
+    console.log(`  ${l.via} (${adminReach(t)}):`);
+    console.log(`    ${l.link}\n`);
+  }
+  console.log(`Open one of these once, in the browser you'll manage this machine from: the page keeps its own key and the link stops working${ttl ? ` (unopened, it expires ${fmtDate(grant.inviteExpiresAt)})` : ""}.`);
+  console.log(`Access lasts ${grant.expiresAt ? `until ${fmtDay(grant.expiresAt)}` : "until revoked"}. See it: rech admin ls · stop it: rech admin revoke ${grant.label}`);
+  // Is the daemon new enough to serve it, and is the socket up?
+  const ping = await fetch(serviceUrl(listenerUrl(management), "ping"), { headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(3000) })
+    .then(r => r.ok ? r.json() : null, () => null) as { adminApi?: number } | null;
+  if (!ping) console.log("\nThe rech daemon isn't running, so the link won't answer yet. Start it: rech serve daemon");
+  else if (!ping.adminApi) console.log("\nThe running rech daemon is older than this command and won't answer the link. Restart it: oxmgr restart rechrome (Chrome is not touched).");
+  else for (const t of transports) {
+    if (t.kind !== "http" || t.publicUrl) continue;
+    const base = (adminBaseOf(t) as { url: string }).url;
+    let up = false;
+    for (let i = 0; i < 30 && !up; i++) {
+      up = await fetch(`${base}state`, { signal: AbortSignal.timeout(1000) }).then(r => r.status === 401, () => false);
+      if (!up) await Bun.sleep(100);
+    }
+    if (!up) console.log(`\n${t.name}: nothing answers at ${base} yet; see the daemon log (rech status).`);
+  }
+}
+
+async function adminList(): Promise<void> {
+  const config = await readAdmin();
+  if (!config.transports.length && !config.grants.length) {
+    console.log("No admin access yet. To open this machine's settings in a browser: rech admin link (add --webrtc to reach it from anywhere)");
+    return;
+  }
+  if (config.transports.length) {
+    const rows = [["TRANSPORT", "BASE", "REACH"]];
+    for (const t of config.transports) rows.push([t.name, formatAdminBase(adminBaseOf(t)), adminReach(t)]);
+    printTable(rows);
+    console.log("");
+  }
+  if (config.grants.length) {
+    const rows = [["LINK", "STATUS", "BROWSER", "LAST USED", "EXPIRES"]];
+    for (const g of config.grants) rows.push([g.label, grantStatus(g), g.browser?.name ?? "", fmtDate(g.browser?.lastSeen), fmtDay(g.expiresAt)]);
+    printTable(rows);
+  }
+  console.log("\nNew link: rech admin link · stop one: rech admin revoke <link> · remove a transport or a link: rech admin rm <name>");
+}
+
+async function adminEdit(action: "revoke" | "rm", name: string): Promise<void> {
+  const what = await updateAdmin(c => {
+    if (action === "rm") {
+      const t = c.transports.find(x => x.name === name);
+      if (t) { c.transports = c.transports.filter(x => x !== t); return `Removed admin transport "${name}"${t.kind === "http" ? `; ${t.host}:${t.port} stops answering` : ""}.`; }
+      const g = findGrant(c, name);
+      c.grants = c.grants.filter(x => x !== g);
+      return `Removed admin link "${g.label}"; its browser's key stops working.`;
+    }
+    const g = findGrant(c, name);
+    g.revokedAt ??= Date.now();
+    return `Revoked admin link "${g.label}"${g.browser ? ` (${g.browser.name})` : ""}; it stops working within a second.`;
+  });
+  console.log(what);
+}
+
 export type SetupOptions = { profile?: string; token?: string; listen?: string; prefix?: string; port?: number; yes?: boolean; /** Called from `rech share`, which shares the profile itself. */ skipShare?: boolean };
 export type RechHandlers = {
-  serve(): Promise<void> | void;
+  serve(action?: "daemon"): Promise<void> | void;
+  ui(): Promise<void>;
+  admin(action: string, name: string | undefined, opts: AdminLinkOptions): Promise<void>;
   status(): Promise<void>;
   listListeners(): Promise<void>;
   addListener(name: string, opts: { listen: string; profile: string[]; port?: number; prefix?: string }): Promise<void>;
@@ -5059,7 +5252,7 @@ export type RechHandlers = {
 const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
-export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "setup", "tray", "provision-profile", "uninstall"]);
+export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "setup", "tray", "provision-profile", "uninstall", "ui", "admin"]);
 
 const portOption = { type: "number", requiresArg: true, describe: "Listener port (1-65535)" } as const;
 
@@ -5124,15 +5317,39 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     .wrap(Math.min(110, process.stdout.columns || 110))
     .parserConfiguration({ "parse-numbers": false, "parse-positional-numbers": false })
     // Set up and inspect this machine
-    .command("setup", "Set up this machine: daemon, Chrome extension, connection", y => y
+    .command("setup [name]", "Set up this machine: daemon, Chrome extension, connection", y => y
+      .positional("name", { type: "string", describe: "Chrome profile to set up, same as --profile" })
       .option("profile", { type: "string", requiresArg: true, describe: "Chrome profile: exact email, Chrome profile name, or folder (e.g. \"Profile 1\"); not menu numbers" })
+      .check(a => a.name === undefined || a.profile === undefined || a.name === a.profile
+        || `Two profiles given (${JSON.stringify(a.name)} and --profile ${JSON.stringify(a.profile)}); give one.`)
       .option("token", { type: "string", requiresArg: true, describe: "Extension token, for headless runs (default: read from the profile, or RECH_TOKEN)" })
       .option("listen", { type: "string", requiresArg: true, describe: "Who can reach this profile: local (default) | lan | tailscale | <detected IP>" })
       .option("prefix", { type: "string", requiresArg: true, describe: "URL path for a proxied listener, e.g. rechrome (port defaults to the management port + 1)" })
       .option("port", portOption)
       .option("yes", { alias: "y", type: "boolean", default: false, describe: "Approve installing a missing oxmgr without prompting" }),
-      a => handlers.setup({ profile: a.profile, token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
+      a => handlers.setup({ profile: a.name ?? a.profile, token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
     .command("status", "Is it working? The URL in use, the daemon, and the current profile", {}, () => handlers.status())
+    .command("ui", "Open rechrome settings in its own window: shares, transports, profiles, sessions, remote control", {}, () => handlers.ui())
+    .command("admin [action] [target]", "Open these settings in a browser instead (rechrome.pages.dev/admin): `admin link` makes a single-use link; ls | revoke | rm <name>", y => y
+      .positional("action", { type: "string", choices: ["ls", "list", "link", "revoke", "rm"], default: "ls" })
+      .positional("target", { type: "string", describe: "With revoke/rm: the admin link (or, with rm, the transport)" })
+      .option("webrtc", { type: "string", describe: `With link: reach it over WebRTC from anywhere, no open port (bare = ${DEFAULT_SIGNAL}, or =<signal-url>); repeatable` })
+      .option("local", { type: "boolean", describe: "With link: also over a loopback HTTP socket (the default when nothing else is set up)" })
+      .option("listen", { type: "string", requiresArg: true, describe: "With link: the HTTP socket's address: local (default) | tailscale (plain LAN is refused: the key would cross it unencrypted; use --webrtc)" })
+      .option("port", { ...portOption, describe: "With link: the HTTP socket's port (default: a free one, kept)" })
+      .option("public-url", { type: "string", requiresArg: true, describe: "With link: where an HTTPS proxy (e.g. tailscale serve) exposes that socket" })
+      .option("name", { type: "string", requiresArg: true, describe: "With link: a name for it (default admin, admin-2, …)" })
+      .option("expires", { type: "string", requiresArg: true, describe: `With link: how long the access lasts: 30d, 2w, never (default ${ADMIN_EXPIRES})` })
+      .option("ttl", { type: "string", requiresArg: true, describe: `With link: how long the link can be opened (default ${ADMIN_INVITE_TTL})` })
+      .example("rech admin link", "open it in your browser on this machine")
+      .example("rech admin link --webrtc", "manage this machine from anywhere, with no public IP"),
+      a => {
+        if (a.target && a.action === "link") throw new Error(`Unexpected "${a.target}". To name the link: rech admin link --name ${a.target}`);
+        return handlers.admin(a.action === "list" ? "ls" : a.action!, a.target, {
+          webrtc: a.webrtc === undefined ? undefined : ([a.webrtc].flat() as unknown[]).map(v => String(v ?? "")),
+          local: a.local, listen: a.listen, port: a.port, publicUrl: a.publicUrl, name: a.name, expires: a.expires, ttl: a.ttl,
+        });
+      })
     .command(["profile [name] [target]", "profiles [name] [target]"], "List Chrome profiles; `profile rm <name>` removes one from rech", y => y
       .positional("name", { type: "string", describe: "ls/list lists all (the default); rm/remove <name> removes a profile" })
       .positional("target", { type: "string", describe: "The profile to remove (with rm)" })
@@ -5280,7 +5497,9 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("headed", { type: "boolean", default: false }),
       a => handlers.provisionProfile(a.name, { headed: a.headed, experimental: a.experimental }))
     .command("uninstall", "Stop and remove the daemon", {}, () => handlers.uninstall())
-    .command("serve", "Run the daemon in the foreground (normally managed by oxmgr)", {}, () => handlers.serve())
+    .command("serve [action]", "Run in the foreground, or install/start with the process manager", y => y
+      .positional("action", { type: "string", choices: ["daemon"] }),
+      a => a.action ? handlers.serve(a.action as "daemon") : handlers.serve())
     .demandCommand(1)
     .strict()
     .help()
@@ -5301,8 +5520,27 @@ if (import.meta.main) {
   const cmd = args[0]?.toLowerCase();
 
   const handlers: RechHandlers = {
-    serve: async () => { const { serve } = await import("./serve.ts"); serve(); }, // long-lived; watcher intentionally kept alive
+    serve: async (action) => {
+      if (action === "daemon") {
+        const management = (await readListeners())?.listeners.find(l => l.profiles === "*");
+        const url = management ? listenerUrl(management) : process.env[ENV_KEY];
+        if (!url || shareLinkParts(url) || !(await isLocalDaemon(url)))
+          throw new Error("rech serve daemon requires a local daemon URL. Run rech setup to configure this machine; a connected remote share cannot be used to start a local daemon.");
+        await daemonInstall(url, { saveClientUrl: false });
+        if (process.platform === "darwin") await startTray({ quiet: true }).catch(() => {});
+        console.log("Local daemon installed/started. Check rech status; on macOS, grant the Bun executable Full Disk Access if Chrome access is blocked.");
+        return;
+      }
+      const { serve } = await import("./serve.ts"); await serve();
+    }, // foreground serve intentionally keeps its watcher alive
     status,
+    ui: openUi,
+    admin: async (action, name, opts) => {
+      if (action === "link") return adminLinkCommand(opts);
+      if (action === "ls") return adminList();
+      if (!name) throw new Error(`Which one? rech admin ${action} <name>   (see rech admin ls)`);
+      return adminEdit(action as "revoke" | "rm", name);
+    },
     listListeners, addListener, addWebrtcListener, removeListener, printProfileUri,
     listProfiles: async () => {
       const raw = process.env[ENV_KEY];
@@ -5340,9 +5578,12 @@ if (import.meta.main) {
       await rechCli([cmd, ...args.slice(1)], handlers).parseAsync();
     } catch (error) {
       console.error(error instanceof Error ? error.message : String(error));
+      // Failed startup may already have timers/native transports. Do not leave
+      // a half-started daemon alive after reporting a bind/configuration error.
+      if (cmd === "serve") process.exit(1);
       process.exitCode = 1;
     } finally {
-      if (!["serve", "signal", "bridge"].includes(cmd)) envWatcher?.close();
+      if (!["serve", "signal", "bridge"].includes(cmd) || (cmd === "serve" && args[1] === "daemon")) envWatcher?.close();
     }
   } else if (cmd === "--version") {
     console.log(rechromeVersion()); // playwright-cli's own: rech pw --version

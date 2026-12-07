@@ -65,23 +65,44 @@
     "audio-stream-server.ts",
     "audio-stream-server.js",
     "audio-stream-client.ts",
-    "audio-stream-client.js"
+    "audio-stream-client.js",
+    "manage-api.ts",
+    "manage-api.js",
+    "admin.ts",
+    "admin.js",
+    "admin-client.ts",
+    "admin-client.js",
+    "audit.ts",
+    "audit.js"
   ],
   "type": "module",
   "scripts": {
     "serve": "bun run rechrome.ts serve",
     "test": "bun test ./*.test.ts ./*.spec.ts ./scripts/*.test.ts",
-    "build-invite-page": "bun scripts/build-invite-page.ts",
+    "build-share-page": "bun scripts/build-share-page.ts",
+    "build-admin-page": "bun scripts/build-admin-page.ts",
     "build-playwright": "bash scripts/build-playwright.sh",
     "vendor-cli": "bash scripts/vendor-cli.sh",
     "prepare": "bash scripts/vendor-cli.sh --prepare",
     "check-pack": "bash scripts/check-pack.sh",
-    "prepublishOnly": "bash scripts/vendor-cli.sh && sed 's/\\.ts/\\.js/g' rechrome.ts > rechrome.js && sed 's/\\.ts/\\.js/g' serve.ts > serve.js && bun build extension-token.ts --target=bun --outfile=extension-token.js && bun build daemon-manager.ts --target=bun --outfile=daemon-manager.js && bun build listeners.ts --target=bun --outfile=listeners.js && bun build fill-secret.ts --target=bun --outfile=fill-secret.js && bun build record.ts --target=bun --outfile=record.js && bun build scoped-upload.ts --target=bun --outfile=scoped-upload.js && bun build secret.ts --target=bun --external node-datachannel --outfile=secret.js && bun build token.ts --target=bun --outfile=token.js && bun build rtc-channel.ts --target=bun --outfile=rtc-channel.js && bun build shares.ts --target=bun --external node-datachannel --outfile=shares.js && bun build e2e.ts --target=bun --external node-datachannel --outfile=e2e.js && bun build webrtc.ts --target=bun --external node-datachannel --outfile=webrtc.js && bun build signal-relay.ts --target=bun --external node-datachannel --outfile=signal-relay.js && bun build redact.ts --target=bun --outfile=redact.js && bun build audio-bridge.ts --target=bun --outfile=audio-bridge.js && bun build audio-bridge-browser.ts --target=bun --outfile=audio-bridge-browser.js && bun build audio-bridge-server.ts --target=bun --outfile=audio-bridge-server.js && bun build audio-bridge-client.ts --target=bun --outfile=audio-bridge-client.js && bun build audio-bridge-files.ts --target=bun --outfile=audio-bridge-files.js && bun build audio-stream.ts --target=bun --outfile=audio-stream.js && bun build audio-stream-server.ts --target=bun --outfile=audio-stream-server.js && bun build audio-stream-client.ts --target=bun --outfile=audio-stream-client.js && bash scripts/check-pack.sh"
+    "prepublishOnly": "bash scripts/vendor-cli.sh && sed 's/\\.ts/\\.js/g' rechrome.ts > rechrome.js && sed 's/\\.ts/\\.js/g' serve.ts > serve.js && bun build extension-token.ts --target=bun --outfile=extension-token.js && bun build daemon-manager.ts --target=bun --outfile=daemon-manager.js && bun build listeners.ts --target=bun --outfile=listeners.js && bun build fill-secret.ts --target=bun --outfile=fill-secret.js && bun build record.ts --target=bun --outfile=record.js && bun build scoped-upload.ts --target=bun --outfile=scoped-upload.js && bun build secret.ts --target=bun --external node-datachannel --outfile=secret.js && bun build token.ts --target=bun --outfile=token.js && bun build rtc-channel.ts --target=bun --outfile=rtc-channel.js && bun build shares.ts --target=bun --external node-datachannel --outfile=shares.js && bun build e2e.ts --target=bun --external node-datachannel --outfile=e2e.js && bun build webrtc.ts --target=bun --external node-datachannel --outfile=webrtc.js && bun build signal-relay.ts --target=bun --external node-datachannel --outfile=signal-relay.js && bun build redact.ts --target=bun --outfile=redact.js && bun build audio-bridge.ts --target=bun --outfile=audio-bridge.js && bun build audio-bridge-browser.ts --target=bun --outfile=audio-bridge-browser.js && bun build audio-bridge-server.ts --target=bun --outfile=audio-bridge-server.js && bun build audio-bridge-client.ts --target=bun --outfile=audio-bridge-client.js && bun build audio-bridge-files.ts --target=bun --outfile=audio-bridge-files.js && bun build audio-stream.ts --target=bun --outfile=audio-stream.js && bun build audio-stream-server.ts --target=bun --outfile=audio-stream-server.js && bun build audio-stream-client.ts --target=bun --outfile=audio-stream-client.js && bun build manage-api.ts --target=bun --external node-datachannel --outfile=manage-api.js && bun build admin.ts --target=bun --external node-datachannel --outfile=admin.js && bun build admin-client.ts --target=bun --outfile=admin-client.js && bun build audit.ts --target=bun --outfile=audit.js && bash scripts/check-pack.sh",
+    "ui:dev": "vite --config ui/vite.config.ts",
+    "ui:build": "vite build --config ui/vite.config.ts",
+    "ui:check": "tsc --noEmit -p ui",
+    "ui:app": "cargo run --manifest-path ui/src-tauri/Cargo.toml",
+    "ui:app:build": "bun run ui:build && cargo build --release --features custom-protocol --manifest-path ui/src-tauri/Cargo.toml"
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "@types/react": "19.1.2",
+    "@types/react-dom": "19.1.2",
     "@types/yargs": "^17.0.35",
-    "node-datachannel": "^0.32.3"
+    "@vitejs/plugin-react": "4.4.1",
+    "node-datachannel": "^0.32.3",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "typescript": "5.8.3",
+    "vite": "6.4.5"
   },
   "release": {
     "branches": [
@@ -93,5 +114,13 @@
   },
   "trustedDependencies": [
     "node-datachannel"
-  ]
+  ],
+  "rustify": {
+    "mode": "hybrid",
+    "bins": {
+      "rech": "rechrome",
+      "rechrome": "rechrome"
+    },
+    "rootEnv": "RECHROME_PACKAGE_ROOT"
+  }
 }

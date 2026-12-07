@@ -1,162 +1,144 @@
-# rechrome — Remote Chrome
+# rechrome
 
 [![npm](https://img.shields.io/npm/v/rechrome)](https://www.npmjs.com/package/rechrome)
 
-CLI proxy for running [Playwright](https://playwright.dev/) commands on a shared remote browser. Run a server on a machine with a browser, then send commands from any client.
+<p align="center"><a href="#let-an-online-agent-use-your-chrome"><img src="docs/demo.svg" width="880" alt="How rechrome lets an online AI agent use your Chrome: on your computer, rech share makes a link for one Chrome profile; you paste it to an AI agent that has a real browser; the agent opens the link and connects, end-to-end encrypted over WebRTC; it opens example.com in a new tab group of your signed-in Chrome and reads the title; every action shows in the Audit tab, and rech share revoke ends its access."></a></p>
 
-Built on top of [playwright-multi-tab](https://github.com/snomiao/playwright-multi-tab) — a patched Playwright fork with multi-tab and multi-session browser automation.
+Share your existing Chrome (its signed-in profiles) with scripts, AI agents, and other machines. Run a background daemon on the machine with Chrome, then drive browser sessions with Playwright commands locally, over peer-to-peer WebRTC, or through a reverse proxy.
+
+rechrome bundles a patched Playwright CLI built from [snomiao/playwright](https://github.com/snomiao/playwright) and [snomiao/playwright-cli](https://github.com/snomiao/playwright-cli), so no separate browser download is needed.
 
 ## Features
 
-- **Your real Chrome, from anywhere** — drive a logged-in Chrome profile from scripts, agents, or other machines
-- **Session isolation** — each git worktree gets its own browser session (tab group) automatically
-- **Per-project files** — screenshots, downloads and tab recordings land in `<project>/.rechrome/output/`
-- **Share through any proxy** — Tailscale Serve, Caddy, nginx, cloudflared; one command on the client to connect
-- **Security** — per-listener keys and profile allowlists, scoped remote commands, path traversal protection
+- **Your signed-in Chrome, anywhere** — drive real logged-in Chrome profiles from scripts, agents, or remote machines
+- **Automatic session isolation** — each git worktree gets its own tab group; `--isolate` creates throwaway or named sessions
+- **Per-project files** — screenshots, snapshots, downloads, and tab recordings save to `<project>/.rechrome/output/`
+- **Zero-config or proxied sharing** — peer-to-peer WebRTC invites (`rech share`) or reverse proxies (Tailscale Serve, Caddy, nginx, `cloudflared`)
+- **Online agents, nothing to install** — an invite link opens a control page that an AI agent with a real browser can drive ([how](#let-an-online-agent-use-your-chrome))
+- **Audit trail** — the Audit tab of the settings shows what every share link did ([what it records](#audit))
+- **Scoped access and secret redaction** — per-listener keys, profile allowlists, scoped remote commands, and password masking ([read Share security first](#share-security))
 
-## Install
+## Share security
+
+> [!WARNING]
+> **rechrome is a developer tool, not for people without a technical background.** Its job is to share
+> a real, signed-in Chrome profile with agents and other machines: whoever holds one of its keys
+> controls that profile, and its admin access reaches the whole computer. Don't install it unless
+> you have a security model in mind: who gets which key, what that key can reach, and how you take
+> it back.
+>
+> **The risk is per Chrome profile.** Whoever drives a profile through rechrome (you, a script, an AI
+> agent, a teammate on a share link) acts as every account signed in to it. So the person who owns
+> that profile, whose mail, banking and cloud consoles are signed in there, should read this section
+> before the profile is connected or shared, even when someone or something else sets it up.
+
+**What a key reaches**
+
+- **A link to a profile is the whole profile**: every site it is signed in to, in every tab. One tab
+  isn't a boundary: once a link can click and type, it can navigate that tab anywhere. Chrome shows
+  "started debugging this browser" while a client is connected.
+- **Flags widen it.** `--eval` lets the link read page data and copy it out (copies survive a
+  revoke). `--read-secrets` (covering `rech read-secret` and `rech read-storage`), `--read-cookies`,
+  and `--read-headers` let credentials leave, so a signed-in session can keep working after you
+  revoke. Image uploads (`rech upload`) are on unless the host runs `rech listener set <listener> --no-uploads`.
+- **Admin access and the local management listener reach the whole computer**: any code, any file,
+  every profile. They use their own keys and never go into a share link
+  ([details](#the-settings-window-or-the-settings-page)).
+- **Links and tokens are secrets**: whoever has one has its access. Send invites privately, prefer
+  single-use invites and expiry, and revoke what you no longer use: `rech share revoke <share>`,
+  `rech admin revoke <name>`. `rech share ls` and `rech admin ls` show what is out there.
+- **An invite link works from any browser.** Its page (rechrome.pages.dev/share/) has a Connect
+  button, so anyone holding the link, an AI agent included, can control the profile from any
+  browser with nothing to install ([details](#let-an-online-agent-use-your-chrome)).
+- **What a link holder does is audited**, from the terminal or that page alike. Every command
+  (which share and device, the page it acted on, ok / error / refused), every refused key (a flood
+  from one address is one entry and a count) and every change to a share or admin link is recorded
+  on this computer only, without typed text or secrets. Review it in the **Audit** tab of the
+  settings (`rech ui`, or `rech admin link` → rechrome.pages.dev/admin/); see [Audit](#audit).
+
+**Chrome's own prompts.** Tested through the extension bridge on Chromium:
+
+| Prompt | With rechrome |
+|---|---|
+| Page dialogs (`alert`, `confirm`, `prompt`) | Answered with `rech dialog-accept [text]` or `rech dialog-dismiss`; share links can answer them too |
+| Saved passwords | Chrome fills saved logins on page load, including with several accounts; `rech reload` gets Chrome to fill again, though picking from Chrome's own dropdown needs a real click or keypress at the computer (`rech click` opens it, while key presses from rechrome don't reach it, and there is no fingerprint prompt if you turned that off). Snapshots mask password fields, but a link with `--eval` or `--read-secrets` can read filled ones, so sharing with those flags shares saved passwords |
+| Passkeys (Touch ID, iCloud Keychain, a phone, a security key) | Need someone at the computer: Chrome's passkey window is outside the page, and rechrome can't approve it. A link can't use your passkeys |
+| Site permission requests (location, notifications, camera, microphone) | Chrome's own prompt; rechrome can't answer it. What the profile already allows a site applies to whoever drives it |
+| HTTP basic-auth sign-in | Not supported yet: the page fails to load |
+| File pickers | `rech upload` |
+
+## Tutorial
+
+A 5-minute quick start on the machine running Chrome.
+
+### Install
 
 ```bash
 bun i -g rechrome          # or run once with: bunx rechrome <command>
 ```
 
-This gives you `rechrome` and its short alias `rech` — the same program. Requires [Bun](https://bun.sh/) ≥ 1.0;
-the patched multi-tab Playwright CLI is bundled, with no browser download.
-
-## Tutorial
+This installs `rechrome` and its short alias `rech` (the same program). Requires [Bun](https://bun.sh/) ≥ 1.0, plus [Node.js](https://nodejs.org/) on `PATH` on the host running `rech serve` (the bundled Playwright CLI runs under `node`). No separate browser download is required.
 
 ### 1. Set up Chrome on this machine
 
 ```bash
-rech setup
+rech setup                 # or: rech setup you@example.com (same as --profile)
 ```
 
-Setup installs the background daemon, asks which Chrome profile to use, and opens an install
-guide **in that profile** for the one manual step Chrome requires: *Load unpacked* the extension
-at `chrome://extensions`. It then reads the extension's token itself and verifies the connection.
-Pick the profile up front with `rech setup --profile you@example.com`.
+Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. It then reads the extension token from the profile, checks the connection, and saves `RECHROME_URL`.
 
-Check it:
+Check that everything is ready:
 
 ```bash
-rech status            # is it working: the URL in use, the daemon, the current profile
-rech profile           # every Chrome profile and whether it is connected
+rech status                # connection URL, daemon status, active profile
+rech profile               # all Chrome profiles and connection state
 ```
 
-The `CONNECTION` column checks each profile's default session for the current worktree without
-opening a browser: **Connected**, **Registered / idle**, **Registered / unknown** (the check could
-not complete), or **Not set up**. `ACCESS` lists the listeners that serve the profile.
+`rech profile` inspects each profile's default session for the current worktree without opening a browser. `CONNECTION` shows **Connected**, **Registered / idle**, **Registered / unknown** (check failed), or **Not set up**; `ACCESS` lists the listeners serving each profile.
 
 ### 2. Drive the browser
 
 ```bash
 rech open https://example.com
-rech screenshot                         # saved to <project>/.rechrome/output/
+rech screenshot                              # saved to <project>/.rechrome/output/
 rech tab-list
 rech eval "() => document.title"
 rech --profile work@example.com open https://example.com   # another registered profile
-rech --isolate open https://accounts.example.com           # throwaway session, e.g. for a login flow
-rech --isolate=login open https://accounts.example.com     # named isolated session: reused by later
-rech --isolate=login fill-secret e12 --from-env PASSWORD   #   --isolate=login commands (same tabs)
-rech session close login                                   #   until you close it (rech session ls lists it)
+rech --isolate open https://accounts.example.com           # throwaway session per command
+rech --isolate=login open https://accounts.example.com     # named isolated session (reused)
+rech --isolate=login fill-secret e12 --from-env PASSWORD
+rech session close login                                   # close it (rech session ls lists open ones)
 ```
 
-Any [playwright-cli](https://github.com/snomiao/playwright-cli) command works after `rech`. When a
-name clashes with one of rech's own (`status`, `--version`…), use `rech pw <args>` to forward it
-verbatim: `rech --version` prints rechrome's version, `rech pw --version` playwright-cli's.
-Commands from the same git worktree share one browser session, so tabs you open persist
-between calls; another worktree gets its own. `-s=<name>` opens a named sub-session.
+- Any [playwright-cli](https://github.com/snomiao/playwright-cli) command works after `rech` (`rech pw --help` lists them all).
+- When a command or flag clashes with rechrome's own (`status`, `--version`), prefix with `rech pw`, `rech playwright`, or `rech --` to forward verbatim: `rech --version` prints rechrome's version, `rech pw --version` prints playwright-cli's.
+- `tabs` and `list` alias `tab-list`. `open`, `goto`, and `tab-new` add `https://` automatically (or `http://` for `localhost`, `127.*`, and `[::1]`).
+- Saved files (`screenshot`, `snapshot`, downloads, recordings) land in `<project>/.rechrome/output/`. Each project's `<project>/.rechrome/` folder git-ignores itself.
 
-#### Passwords and 2FA codes: `fill-secret`
+## Concepts
 
-`rech fill <ref> <password>` puts the password in the command line, the daemon log and the output.
-`fill-secret` keeps it out of all three:
+- **Profile** — A Chrome user profile (identified by email, Chrome profile name, or folder such as `Profile 2`), registered in `~/.rechrome/profiles.yaml`. Select one with `--profile <p>`, `RECHROME_PROFILE`, or `?profile=` in `RECHROME_URL`.
+- **Session** — A tab group inside a profile. Commands from the same git worktree share one session automatically; different worktrees get different sessions. Use `-s=<name>` for a named sub-session, `--isolate` for a throwaway session (reaped after 15 minutes idle), or `--isolate=<name>` for a reusable isolated session.
+- **Listener** — An endpoint in `~/.rechrome/listeners.json` (an HTTP address/port with a `#key=…` bearer, or a WebRTC signal listener) that controls which profiles and commands a caller can use. The **local management listener** (`local`, default `127.0.0.1:13775`, `profiles: "*"`) serves every profile and allows arbitrary code and host files — keep it on loopback only. **Scoped listeners** limit callers to named profiles and safe browser commands.
+- **Share and invite** — A grant in `~/.rechrome/shares.json` over one or more transports (`--webrtc`, `--lan`, `--tailscale`, `--via <listener>`). `rech share` creates an invite link (`<origin>/share/#rech1_invite_…` or `#rech1_reusable_…`). Redeeming it gives that client its own `rech1_device_…` credential and its own isolated browser sessions, with optional approval (`--approve`), device limits, and expiry. Older direct listener links (`#key=…`) still work.
+- **Admin access** — Separate whole-computer management for the settings window (`rech ui`) or hosted settings page (`rech admin link`, at `https://rechrome.pages.dev/admin/`). Uses single-use `rech1_admin_…` links in `~/.rechrome/admin.json` on dedicated `/api/*` transports; admin tokens can manage shares and listeners, never open a browser session, and never go into share links.
 
-```bash
-rech fill-secret e7 --from-env SITE_PASSWORD --allow-domain '*.app.example.com'
-rech fill-secret e9 --totp-from-env SITE_TOTP_SEED --env-file ~/secrets/.env --allow-domain '*.app.example.com' --submit
-printf '%s\n' "$PW" | rech fill-secret e7 --from-stdin
-```
+Every listener and share is labeled by what it really exposes:
 
-The client reads the value (or computes the TOTP code from a base32 seed: SHA1, 6 digits, 30 s; the
-seed never leaves the client) and sends it outside the command's arguments. The daemon hands it to
-the browser over the session's local socket. `--allow-domain` is checked against the host of the
-field's own frame (an allowed page can't lend its host to a cross-origin iframe), and the fill goes
-to that exact element, so it fails rather than types into a page that navigated after the check.
-Snapshots echo input values, so the daemon shows `***` for the value in this and every later output,
-log line and saved snapshot file: passwords until the daemon restarts, TOTP codes for 15 minutes.
-Profile-scoped listeners accept `fill-secret` with its own flags.
+| Label | What the other machine can do |
+|---|---|
+| **Whole profile, while connected** | Open and act in any site the profile is signed in to. Stops when you revoke. |
+| **Whole profile, page data readable** | Also run `eval` in pages and copy data out (copies survive a revoke). |
+| **Whole profile, credentials can leave** | Also copy saved secrets/storage (`--read-secrets`), cookies (`--read-cookies`), or response headers (`--read-headers`). Signed-in sessions can survive a revoke. |
+| **Whole computer** | Local management listener and admin access: any code, any file, every profile. |
 
-Every password field is masked in snapshots, whoever filled it (you, Chrome's autofill, or
-`fill-secret`): when an output carries a snapshot, the daemon reads the live values of all
-`input[type=password]` fields in every frame (plus fields marked as passwords by `autocomplete` or a
-name/id containing "pass", which covers a "show password" toggle) and masks them, and also blanks
-any textbox whose name reads like a password field (password, PIN, パスワード…). If that check can't
-be completed, the snapshot is withheld (inline and as a file) instead of passed through.
+Because control of a tab lets a caller navigate it anywhere in that profile, rechrome does not offer a "one tab" permission level once input is allowed.
 
-Limits: the masking stops accidental echoes, not someone who can run `eval`/`run-code` on the
-session and deliberately reads the field back encoded. A snapshot file is scrubbed right after the
-browser writes it, not before (downloads wait for the scrub). The check reads the page right after
-the snapshot, so a page script that clears or replaces a neutrally-labelled password field in
-between can slip past; closing that needs redaction inside playwright's snapshot code. Not yet supported on a Windows daemon.
+## Use it from another machine
 
-#### Copying a secret out of a page: `read-secret`
+### Share over WebRTC (no open port or VPN)
 
-The reverse of `fill-secret`, for moving a secret that a page shows (an app's signing
-secret, an API key) into a vault without it appearing anywhere:
-
-```bash
-rech read-secret e12 --allow-domain api.example.com | vault-put my-app/signing-secret
-```
-
-- `--allow-domain` is required. The field's own page host must match it.
-- The value goes back in its own response field. It is never in a log line, a file or
-  another command's output, and is masked in every later output.
-- stdout must be a pipe: a terminal or a file redirect is refused before the host is asked.
-- A label ref means its input, as with `fill`. A non-field element gives its text.
-- On a shared (scoped) listener it is off until the host runs
-  `rech listener set <listener> --read-secrets`. Each read is logged without the value.
-  Turn it on only for links you trust with every account in their profiles: the caller picks
-  `--allow-domain`, so the link can read any field it can reach, saved passwords included.
-
-#### Copying a cookie out of the browser: `read-cookie`
-
-Like `read-secret`, but for a cookie, including an `HttpOnly` one that `document.cookie`
-and `eval` cannot see. For moving a session cookie (e.g. Slack's `d` / xoxd) from the
-browser into an auth tool:
-
-```bash
-rech read-cookie d acme.slack.com --allow-domain acme.slack.com | slack auth cookie
-```
-
-- Reads via Playwright's `context.cookies()`, so `HttpOnly` cookies are included. It works over the
-  extension bridge too: the relay answers the browser-level cookie query through an attached tab.
-- `--allow-domain` is required, and the cookie's own domain must match it.
-- Same pipe-only, never-logged, masked-afterwards rules as `read-secret`.
-- On a shared (scoped) listener it is off until the host runs
-  `rech listener set <listener> --read-cookies` (a gate separate from `--read-secrets`).
-  A session cookie is a login: turn it on only for links you trust with every account their
-  profiles are signed in to (the caller picks `--allow-domain`).
-
-
-### 3. Where things are kept
-
-| Where | What |
-| --- | --- |
-| `<project>/.rechrome/` | this project's `.env.local` (its `RECHROME_URL`) and `output/` (screenshots, downloads). Git-ignores itself. |
-| `~/.rechrome/` | machine-wide: registered profiles, listeners and keys, the extension, daemon logs |
-
-`<project>` is the git worktree root (submodules count as their parent project), or the current
-directory outside git. rechrome reads `RECHROME_URL` from the nearest `.rechrome/.env.local` or
-`.env.local` walking up from the current directory; an explicit environment variable wins.
-When editing a file by hand, quote the URL (`RECHROME_URL="…#key=…"`): unquoted, a `#` starts a
-comment for some .env loaders. rech quotes it when it saves one.
-
-### 4. Share with another machine
-
-On the host (the machine with Chrome), make an invite. `rech share` has no default transport:
-in a terminal, `rech share` asks which profile and which listeners to share over; in a script,
-name them:
+On the host (the machine with Chrome), create an invite. `rech share` has no default transport: in an interactive terminal it lets you pick profiles and transports; in a script, pass a flag:
 
 ```bash
 rech share you@example.com --webrtc --name alice
@@ -165,12 +147,6 @@ rech share you@example.com --webrtc --name alice
 #   https://rechrome.pages.dev/share/#rech1_invite_7fQxC9tZp2mVb8wLrN4hdK3kT9aQ
 #   or in a terminal:  rech connect rech1_invite_7fQxC9tZp2mVb8wLrN4hdK3kT9aQ
 ```
-
-Opening the link in a browser shows what it gives and whether the host is online, without
-using it up. The token after `#` says what it is: `rech1_invite_…` is used up as devices
-connect (`--devices N`, default one), `rech1_reusable_…` (`--reusable`) lets devices join
-until it expires, and `rech1_device_…` is a connected machine's own credential, never meant
-to be passed on. The part after `#` never reaches a server or a chat app's link preview.
 
 On the other machine, inside the project that should use it:
 
@@ -197,557 +173,380 @@ terminal it never prompts: pipe the link to `rech connect -`.
 Only variables set in the shell count: a `RECHROME_URL` saved in `.env.local` is never re-read as
 a new link.
 
-Over **WebRTC** the two machines need no open port, VPN or domain. A small signal server introduces them, and then traffic flows peer to peer, end-to-end
-encrypted with keys the signal server never sees. The first `rech` command after connecting starts
-a small local bridge that keeps the connection open between commands.
+How WebRTC invites work:
 
-**Opening the link in a browser shows what it gives**, without redeeming it: whether the host is
-online, the share and when it ends, whether the invite is still open, its profiles, and its open
-sessions. Anyone holding the link can see that. `rech connect` lists the open sessions too.
+- **Peer-to-peer and end-to-end encrypted**: a signal server introduces the two machines, then traffic flows directly over a DTLS-bound AES-256-GCM DataChannel whose keys the signal server never sees. The first command after connecting spawns a detached loopback bridge (`~/.rechrome/bridges/`, idle exit after 15 minutes).
+- **Safe link preview**: opening an invite URL in a browser shows whether the host is online, the share expiry, invite state, allowed profiles, and open sessions without redeeming it. Only its **Connect** button redeems it, turning that browser into a device ([below](#let-an-online-agent-use-your-chrome)). The `#fragment` is never sent to the server or link-preview bots.
+- **Tokens and lifetimes**: `rech1_invite_…` is used up as devices redeem it (`--devices N`, default `1`; unused TTL defaults to `24h`). `rech1_reusable_…` (`--reusable`) lets multiple devices redeem until `--ttl` (default `7d`) or up to `--devices` (default `100`), or until rotated. Each redeemed machine stores its own `rech1_device_…` credential in `.rechrome/.env.local` (or `~/.rechrome/.env.local` with `rech connect --global`). WebRTC shares expire after `30d` by default unless renewed; LAN/Tailscale/HTTP shares default to `never`.
+- **Command scope**: WebRTC shares allow navigation, tabs, snapshots, screenshots, basic interactions, `fill-secret`, `record`, and image `upload` (no `eval`, `run-code`, `audio`, or host filesystem commands; see [Remote access](#remote-access)). If a share combines `--via <http-listener>,webrtc`, its exposure reflects the highest-exposure listener in `via`.
+- **NAT traversal and `node-datachannel`**: `node-datachannel` installs lazily on first use into `~/.rechrome/webrtc`. If a direct P2P path fails behind strict NAT, add TURN to a WebRTC listener (`--turn-env` keeps credentials out of shell history) or set `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` in the daemon's environment (Cloudflare TURN has a 1,000 GB/month free tier), or use `--tailscale`.
 
-**The link is an invite, not a key.** `rech connect` redeems it once: this machine gets its own
-device credential (saved to `.rechrome/.env.local`) and the invite stops working, so a link that
-leaks after it was used is harmless, and if someone else used it first you'll know. Unused invites
-expire after 24 hours, and WebRTC shares after 30 days unless renewed.
+```bash
+rech listener add home --webrtc=https://signal.example.com/ --turn-env TEAM_TURN
+# TEAM_TURN=turns://user:pass@turn.example.com:5349   (user & pass percent-encoded; password never shown in ls)
+```
 
-| On the host | |
-|---|---|
-| `rech share [<profile..>] [--name n]` | Invite link; in a terminal, with no transport flag, pick profile and listeners from a list |
-| `--webrtc` · `--webrtc=<signal-url>` | WebRTC via the built-in `webrtc-default` listener (rechrome.pages.dev: best effort, for trying it out; no speed or uptime promise) · via your own signal server (its listener is made if needed) |
-| `--lan` · `--tailscale` · `--via <listener,…>` | Direct HTTP on this network · your tailnet · existing listeners (`rech listener ls`); combine several for one link each |
-| `--devices 3` · `--approve` | Let 3 devices redeem it · make each new device wait for `rech share approve` |
-| `--expires 7d` · `--invite-ttl 1h` | Lifetimes |
-| `rech listener add <name> --webrtc=<signal-url> [--turn <url>]… [--turn-env VAR]…` | A WebRTC listener on your [own signal server](docs/signal-selfhost.md), with optional STUN/TURN |
-| `rech share ls` · `rech share devices <share> [--rm <device>]` | Shares, devices, expiry · drop one device |
-| `rech share allow\|deny <share> <profile..>` | Change the profiles; the link and devices stay |
-| `rech share rotate <share>` | A fresh invite; the old one stops working |
-| `rech share renew <share> --expires 30d` · `revoke` · `rm` | Extend · cut it off (closes its sessions) · delete |
+For your own signal relay, see [Run your own signal server](docs/signal-selfhost.md).
 
-| On the other machine | |
-|---|---|
-| `rech profile` | The profiles this share gives you |
-| `rech --profile <name> open <url>` | Pick one when the share has several |
-| `rech -s=<name> open <url>` · `rech session ls` · `rech session close <name>` | Separate browser sessions; list and close them |
-| `rech status` | Transport, share, device, expiry |
+**Keep links out of git.** `rech status`, `rech connect`, and `rech share --save` warn when the `.env.local` file holding `RECHROME_URL` is tracked, staged, not git-ignored, or group/world-readable. Secret scanners can match tokens with:
 
-Each device gets its own browser sessions, apart from every other device and link. A share allows
-navigation, tabs, snapshots, screenshots and basic interactions, but not `eval`/`run-code` or
-filesystem commands (see [Remote access](#remote-access)).
+```regex
+\brech1_(?:(?:invite|reusable|device|admin)_)?[1-9A-HJ-NP-Za-km-z]{28}\b
+```
 
-**WebRTC needs** `node-datachannel`, installed on first use into `~/.rechrome/webrtc`. When a
-direct path can't be found (some corporate networks, symmetric NAT), give the host TURN: add it to
-a WebRTC listener as one URL, `rech listener add home --webrtc=https://signal.example.com/ --turn-env TEAM_TURN`
-with `TEAM_TURN=turns://user:pass@turn.example.com:5349` (user and password percent-encoded;
-`rech listener ls` shows the username, never the password). Or set `CF_TURN_KEY_ID` and
-`CF_TURN_API_TOKEN` (a [Cloudflare TURN](https://developers.cloudflare.com/realtime/turn/) key; its
-free tier is 1,000 GB/month) in the daemon's environment, or share `--tailscale`.
+(Older unlabeled tokens have no `invite_`/`reusable_`/`device_`/`admin_` segment.)
 
-**Keep links out of git.** `rech status`, `rech connect` and `rech share --save` warn when the file
-holding `RECHROME_URL` is committed, staged, not git-ignored, or readable by other users. Links
-use a `rech1_` prefix and a checksum, so secret scanners can match them:
-`\brech1_(?:(?:invite|reusable|device)_)?[1-9A-HJ-NP-Za-km-z]{28}\b` (links made before the
-labels have none).
+### Let an online agent use your Chrome
 
-#### Listener links (reverse proxies)
+An AI agent with a real browser (ChatGPT agent mode, ChatGPT Atlas, Claude in Chrome, Comet) can drive one of your Chrome profiles from an invite link alone, with nothing to install on its side. A plain chat can't: it has no browser that reaches your machine.
 
-Before invites, a profile was shared as a listener's link carrying its key (`#key=…`); these
-keep working. The daemon only listens on this machine until you expose a profile. One way is a
-**scoped listener behind a reverse proxy** — shown with Tailscale Serve, but any proxy that
-forwards to `127.0.0.1:<port>` works. The commands are identical in bash, PowerShell and
-`cmd.exe`.
+1. Make a short-lived WebRTC share of the profile it should use (add `--approve` to let it in only after `rech share approve agent <device>`):
+   ```bash
+   rech share you@example.com --webrtc --name agent --expires 2h
+   ```
+2. Paste the `https://rechrome.pages.dev/share/#rech1_invite_…` link into the agent's chat with the task. The page explains itself: the agent presses **Connect**, which redeems the invite as a device named like `web: Chrome on Linux`, then opens addresses, reads the page as text (URL, title, the elements with refs like `e12`, a screenshot), clicks, fills, types, presses keys, answers dialogs and switches tabs. It can do what any device of the share can, through the share's own `/run`: no `eval`, no files from your disk, and the share's flags still apply.
+3. Watch it: its tabs open in your Chrome, `rech session ls` lists its session, and the [Audit](#audit) tab of the settings (`rech ui`) shows each command it ran, as that device.
+4. Take it back: `rech share revoke agent`, or `rech share devices agent --rm <device>` for that browser only. The page loses its connection at once.
 
-On the host (the machine with Chrome):
+The page keeps the device's credential in that browser tab (sessionStorage) unless **Remember this browser** is ticked; **Forget** removes it. It talks only to the signal server, which sees what it sees for `rech connect`, and to your computer over the end-to-end encrypted channel. If the agent's browser blocks UDP, it needs TURN on your side (`CF_TURN_KEY_ID` + `CF_TURN_API_TOKEN`, or a listener with `--turn-env`); when a connection fails, the page says which step failed (signal server, ICE, DataChannel), so the agent can tell you.
+
+### Share through a reverse proxy or LAN (listener links)
+
+You can also expose a scoped HTTP listener behind a reverse proxy (Tailscale Serve, Caddy, nginx, `cloudflared`) or directly on a LAN or tailnet (see [Remote access](#remote-access) for allowed commands). The commands work the same in bash, PowerShell, and `cmd.exe`.
+
+On the host:
 
 ```bash
 rech listener add share --listen local --prefix=rechrome --port 13776 --profile you@example.com
 tailscale serve --bg --set-path=/rechrome 13776
 rech listener set share --public-url https://host.example.ts.net/rechrome/
-rech share you@example.com                       # prints the URL to share — it contains a secret key
+rech share you@example.com --listener share    # prints the secret #key=… URL
 ```
 
-`rech listener add` prints these follow-up lines with your port filled in. For scripts,
-`rech listener port share` prints the port (`$(rech listener port share)` in bash or PowerShell).
+`rech listener add` prints follow-up commands with your port filled in; scripts can read the port with `rech listener port share`. On a trusted LAN without a proxy, `rech setup --listen lan --profile you@example.com` binds directly over plain HTTP.
 
-On the other machine, inside the project that should use it (or just open the link in a
-browser: it shows these commands, per shell, with a Copy button):
+On the other machine (or open the `#key=…` URL in a browser to see copyable commands per shell):
 
 ```bash
 rech connect 'https://host.example.ts.net/rechrome/?profile=you%40example.com#key=…'
 rech open https://example.com
 ```
 
-`rech connect` checks that the URL answers and allows the profile, then saves it to the project's
-`.rechrome/.env.local`. Remote listeners allow navigation, tabs, snapshots, screenshots and basic
-interactions, but not `eval`/`run-code` or filesystem commands (see [Remote access](#remote-access)).
+Note on `rech share <profile>`: in an interactive terminal with no `--listener`, `--local`, or `--save`, `rech share <profile>` prints existing listener links and opens the invite-share picker. Pass `--listener <name>` (or `--local` / `--save`) to print a listener's `#key=` URL.
 
-**Share several profiles in one link.** `rech share work@example.com personal team-dev` puts
-exactly those profiles on one listener (its own key; running it again reuses it). Add
-`--listener <name>` to use a listener that already has a proxy route. Its links then reach
-exactly this list, and `rech listener rotate-key <name>` issues a fresh key if old links shouldn't.
+**Multi-profile and all-profile listener links:**
 
-**Share every profile at once.** `rech share --all` gives one link for all Chrome profiles
-registered on the host. It uses its own listener (`share-all`) and key, so one-profile links you
-already handed out never gain access to the others. It is a snapshot: after registering another
-profile, run `rech share --all` again. On the other machine, pick a profile per command, and the
-host resolves the name (exact, the part of an email before `@`, or a unique 3+ letter prefix):
+- `rech share work@example.com personal` shares those profiles on one listener with its own key (`--listener <name>` adds them to an existing listener).
+- `rech share --all` creates one snapshot link on its own `share-all` listener covering all currently registered profiles (rerun after adding new profiles).
+
+On the client, check shared profiles and switch per command:
 
 ```bash
-rech connect '<url from rech share --all>'
-rech profile                                   # the profiles that link shares
+rech profile                                   # profiles this link/share allows
 rech --profile work@example.com open https://example.com
+rech -s=<name> open https://example.com        # separate session on the share
+rech session ls                                # sessions driven by this link
+rech session close <name>
+rech status                                    # transport, share, device, expiry
 ```
 
-On a trusted LAN without a proxy, `rech setup --listen lan --profile you@example.com` binds the
-profile to your LAN address directly (plain HTTP); share the result of `rech share`.
+## Share with a teammate
 
-### 5. Manage access
+### Manage shares, listeners, and profiles
 
-Invite shares are managed with `rech share` (above). Listener links:
+| Host command | What it does |
+|---|---|
+| `rech share [<profile..>] [--name n]` | Make an invite link; interactive terminal asks profile and transports |
+| `--webrtc` · `--webrtc=<signal-url>` | WebRTC via `webrtc-default` (`rechrome.pages.dev`, best effort) or your own [signal server](docs/signal-selfhost.md) (`--signal` / `RECH_SIGNAL` sets default) |
+| `--lan` · `--tailscale` · `--via <listener,…>` | Direct HTTP on LAN · tailnet · existing listeners (`rech listener ls`); combine for multiple links |
+| `--devices <n>` · `--reusable` · `--approve` | Limit redeemed devices (default `1`) · reusable invite (`7d`, `100` devices) · hold new devices for `rech share approve` |
+| `--expires <dur>` · `--invite-ttl <dur>` (`--ttl`) | Share lifetime (`30d` default on WebRTC, `never` on HTTP) · invite lifetime (`24h`, `7d` with `--reusable`) |
+| `rech share ls` · `rech share devices <share> [--rm <id>]` | List shares, devices, legacy links · inspect or drop one device |
+| `rech share approve <share> [device..]` | Approve pending devices (all pending if none named) |
+| `rech share allow\|deny <share> <profile..>` | Change allowed profiles without changing the invite or devices |
+| `rech share rotate <share>` | Mint a fresh invite; the old invite stops working |
+| `rech share renew <share> [--expires 30d]` · `revoke` · `rm` | Extend expiry · revoke (closes sessions) · delete share |
+| `rech listener allow\|deny <name> <profile..>` | Add or remove profiles on a scoped HTTP listener |
+| `rech listener rotate-key <name>` · `remove <name>` | Invalidate old `#key=` URLs · delete listener |
+| `rech profile rm <name> [--yes] [--close]` | Unregister a profile from rechrome and listeners (trashes managed test folder; never deletes real Chrome data) |
+
+Changes apply immediately — the daemon reloads `~/.rechrome/listeners.json` and `~/.rechrome/shares.json` without restarting Chrome. Remember that a listener key opens **every** profile on that listener (`?profile=` only sets the default), so give each teammate or isolation boundary its own share or listener.
+
+### The settings window, or the settings page
 
 ```bash
-rech share ls                                 # shares, then listener × profile, local and public URLs (keys hidden)
-rech share you@example.com                    # print one URL again (add --save to use it in this project)
-rech listener allow share teammate@example.com
-rech listener deny share teammate@example.com
-rech listener rotate-key share                # revoke: every URL for this listener stops working
-rech listener remove share
-rech profile rm old-test-profile              # unregister a profile everywhere (asks first)
+rech ui                  # native Tauri window (requires a source build or RECH_UI_BIN)
+rech admin link          # single-use link to https://rechrome.pages.dev/admin/
+rech admin link --webrtc # manage from anywhere over WebRTC, no open port
 ```
 
-`rech profile rm <name>` shows its plan and asks before changing anything (`--yes` skips the
-question). It removes every alias of the profile from rech's registry and from every listener,
-dropping a listener left with no profiles. A managed test profile's own folder goes to the Trash,
-and its running window is closed only with your consent (`--close` when not in a terminal). A real
-Chrome profile's data is never touched: it is only unregistered from rech.
+One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending approvals, revoke), live sessions, quick remote control (local window only), the [audit trail](#audit), and authorized browsers.
 
-Changes apply immediately; the daemon reloads its listeners without restarting Chrome.
-A link's key opens **every** profile its listener allows (`?profile=` only picks the default),
-so give a profile its own listener when a link should reach only that one. `rech share ls`
-points out keys that cover several profiles. The local management listener is never shared.
+- `rech ui` reads the local management key directly outside any browser. It is not prebuilt in `bun i -g rechrome` (build from source with `bun run ui:build && bun run ui:app:build`, or set `RECH_UI_BIN`).
+- `rech admin link` prints a URL like `https://rechrome.pages.dev/admin/#?base=http://127.0.0.1:13777/api/&token=rech1_admin_…`. The page immediately strips the token from the address bar (keeping `#?base=…`), asks for confirmation, and trades the single-use invite (`--ttl`, default `24h`) for its own per-browser key (`--expires`, default `30d`). A second visit reports the link was already used.
+- Opening an `http://127.0.0.1` link in Chrome triggers Chrome's Local Network Access prompt once; allow it. For another machine, use `--webrtc`, `--listen tailscale`, or a loopback socket behind HTTPS (`--public-url`). Plain LAN HTTP admin sockets are refused because the key would travel unencrypted. Allowed CORS origins default to `https://rechrome.pages.dev` and loopback pages (add custom origins to `"origins": [...]` in `~/.rechrome/admin.json`).
+- **Isolation**: admin keys (`rech1_admin_…` in `~/.rechrome/admin.json`) only talk to `/api/*` on admin sockets/rooms; `/run` and profile routes refuse them, and share transports never serve `/api/*`. New admin links can only be created locally (`rech admin link` or `rech ui`), not from an admin browser session. Inspect and revoke with `rech admin ls`, `rech admin revoke <name>`, and `rech admin rm <name>`.
 
-## Setup reference
+#### Audit
+
+The Audit tab shows what every client did with this computer's Chrome, newest first, and refreshes while it is open. Filter it by share, device and profile; each row links to its share, and a share's **Activity** button opens its rows. It records:
+
+- each browser command: when, which share and device (or which listener key), the transport (LAN, Tailscale, WebRTC, this machine, or a proxy) and address, the profile and session, the command with its non-secret arguments (refs, keys, URLs with query values masked), the page it acted on, and the result: ok, error, or refused with the reason (a revoked share, a device waiting for approval, a command the listener doesn't allow, an unknown key, an admin key);
+- secret-handling commands (`fill-secret`, `read-secret`, `read-cookie`, `read-storage`, `read-headers`, uploads) as events with names only;
+- share and admin-link changes: created, new invite, renewed, revoked, expired, deleted; an invite redeemed or refused (a second use means the link leaked); devices approved and removed; admin links made, opened and revoked; and every change an admin key makes, with which key.
+
+Never recorded: tokens, keys, passwords, cookie or storage values, the text typed with `fill`, `type` and the like (only its length), URL query values. The daemon's log uses the same masking. The trail stays on this computer in `~/.rechrome/audit.jsonl` (mode `0600`, append-only; it rotates at 8 MB and keeps three older files; entries older than 90 days are no longer shown). Only the settings window and admin keys can read it (`GET /api/audit?share=&device=&profile=&kind=&since=&before=&limit=`); share listeners and share rooms never serve it.
+
+### Remote access
+
+Scoped HTTP listeners (`rech listener add`) allow navigation (`http://`, `https://`, `about:blank`), tabs, snapshots, screenshots, basic page interactions, `fill-secret`, `record`, `console`, `dialog-accept`/`dialog-dismiss`, and (by default) `upload`. They always reject `run-code`, `audio`, raw CDP, global session commands, and CLI/browser option overrides. Scoped output directories are isolated per profile (and per device on shares).
+
+Opt-in widening flags on `rech listener set <name>`:
+
+- `--eval` / `--no-eval` — allow `rech eval` in browser pages (`page-eval` in `rech listener ls`). Can read page data and act as signed-in accounts, bypassing snapshot masking; does not enable `run-code`, raw CDP, or non-HTTP navigation.
+- `--read-secrets` / `--no-read-secrets` — allow `rech read-secret` and `rech read-storage` (`read-secrets` in `rech listener ls`). Caller chooses `--allow-domain`, so any reachable field or storage value (including saved passwords) can be piped out.
+- `--read-cookies` / `--no-read-cookies` — allow `rech read-cookie` (can extract `HttpOnly` session cookies).
+- `--read-headers` / `--no-read-headers` — allow `rech read-headers`.
+- `--uploads` / `--no-uploads` — enable or disable `rech upload` (on by default).
+- `--host-upload-dir <dir>` / `--no-host-uploads` — allow `rech upload --host <path>` from named host directories (off by default).
+- `--keep-downloads` / `--no-keep-downloads` — also retain browser downloads/recordings on the host (off by default).
+- `--public-url <url>` / `--clear-public-url` — record or clear the external proxy URL.
+
+**Reverse proxy notes:** see [Use it from another machine](#use-it-from-another-machine) for the setup workflow. A prefixed listener accepts requests with or without its prefix (`--prefix=rechrome` and `--prefix=/rechrome/` normalize to `/rechrome/`), so the proxy may either strip or forward the path. Never expose the unrestricted local management listener through any proxy or tunnel. LAN listeners use plain HTTP unless TLS (`RECH_TLS_CERT` / `RECH_TLS_KEY`) is configured; Tailscale provides private WireGuard encryption without configuring ACLs or public Funnels.
+
+When upgrading an older installation without `listeners.json`, running `rech setup` migrates existing non-loopback `RECH_HOST` access for currently registered profiles onto a new scoped listener key without restarting Chrome.
+
+## Fill a password without exposing it
+
+### Passwords and 2FA codes: `fill-secret`
+
+`rech fill <ref> <password>` puts the password in command arguments, daemon logs, and command output. `fill-secret` keeps it out of all three:
 
 ```bash
-rech setup                                        # choose a network, then a Chrome profile
-rech setup --profile you@example.com              # non-interactive profile selection
-rech setup --listen lan --profile you@example.com # expose the profile on a LAN address
+rech fill-secret e7 --from-env SITE_PASSWORD --allow-domain '*.app.example.com'
+rech fill-secret e9 --totp-from-env SITE_TOTP_SEED --env-file ~/secrets/.env --allow-domain '*.app.example.com' --submit
+printf '%s\n' "$PW" | rech fill-secret e7 --from-stdin
 ```
 
-If no supported daemon manager is available, setup asks before installing `oxmgr` globally
-(default: No). It uses `bun i -g oxmgr` when launched with bunx and `npm i -g oxmgr`
-when launched with npx. Pass `--yes` to approve this without prompting,
-for example `bunx rechrome setup --profile Default --yes`.
+- Sources: `--from-env VAR`, `--from-stdin`, `--totp-from-env VAR`, `--totp-from-stdin`, plus `--env-file PATH` (for dotenv files) and `--submit` (press Enter).
+- Base32 TOTP seeds (`SHA1`, 6 digits, 30 s) are computed on the client and never leave it; if fewer than 5 seconds remain in the window, rechrome waits for the next code automatically.
+- `--allow-domain` (repeatable or comma-separated) is verified against the target field's **own frame** in the same handle used to fill, preventing cross-origin iframe tricks or navigation races.
+- Values of 6+ characters are masked as `***` in outputs, logs, and saved text files (passwords for the daemon's lifetime; TOTP codes for 15 minutes).
+- **Snapshot password scrubbing**: whenever a command returns a snapshot, the daemon inspects live `input[type=password]` fields across all frames (plus fields marked as passwords by `autocomplete` or name/id, covering "show password" toggles, and password-like textbox labels) and masks their values. If that check fails, the snapshot is withheld. Works on macOS, Linux, and Windows daemons.
+- **Output redaction**: all command `stdout`/`stderr` runs through built-in secret rules (including `url-secret-param`, `sk-key`, `otp-code`) unless `RECH_REDACT=0`.
+- **Limits**: snapshot masking stops accidental leaks, not someone with `--eval` or `run-code` deliberately reading a field back. Snapshot files are scrubbed immediately after creation (downloads wait for scrubbing). A page script replacing a neutrally labeled password field in the tiny window between snapshot and read can still slip past.
 
-On macOS, a daemon started by launchd or oxmgr cannot read Chrome's profile folder
-until its bun binary has Full Disk Access. `rech status` and the serve log report
-this and name the binary. See [Keeping rech serve running on macOS](docs/macos-daemon.md)
-for the grant, a LaunchAgent, and the terminal keep-alive alternative.
+### Copy secrets, storage, cookies, or headers out
 
-Agents setting up Chrome on macOS can use the [rechrome setup skill](skills/rechrome-setup/SKILL.md),
-which covers native extension installation with Computer Use and CLI connection verification.
-`rech setup` detects Codex and Claude Code environment hints and prints agent-specific guidance;
-set `RECH_SETUP_AGENT=codex`, `claude`, or `none` to override. Detection changes guidance only.
+| Command | Purpose & host gate |
+|---|---|
+| `rech read-secret <ref\|selector> --allow-domain <glob> \| <cmd>` | Pipe a field value (or revealed text) into `<cmd>`. Pipe-only stdout, never logged, masked afterwards. Scoped gate: `--read-secrets`. |
+| `rech read-storage <local\|session> <key> [json-path] --allow-domain <glob> [--goto <url>] \| <cmd>` | Pipe a `localStorage`/`sessionStorage` value (supports dot/bracket `json-path` like `teams[T0123].token`) from the matching tab/frame into `<cmd>`. Pipe-only stdout, never logged, masked afterwards. Scoped gate: `--read-secrets`. |
+| `rech read-cookie <name> <domain> --allow-domain <glob> \| <cmd>` | Pipe a cookie (including `HttpOnly` cookies via `context.cookies()`) into `<cmd>`. Pipe-only stdout, never logged, masked afterwards. Scoped gate: `--read-cookies`. |
+| `rech read-headers --allow-domain <glob>... [--seconds N] [--goto <url>]` | Capture response status codes and headers (no bodies) for `1`–`50` seconds (default `5`) into a redacted JSON file in `<project>/.rechrome/output/`. Credential headers (`cookie`, `set-cookie`, `authorization`, `*-token`, `*-secret`, `*-api-key`, etc.) and URL query/fragment/userinfo values are `<redacted>`. Scoped gate: `--read-headers`. |
 
-What it does per Chrome profile:
-
-1. **Network** — choose where this profile should be accessible: Local (default),
-   LAN, Tailscale (only when detected), or another detected interface. One daemon
-   serves multiple addresses; changing this profile's exposure preserves other
-   profiles. Listener changes reload without restarting the daemon or Chrome.
-2. **Profile** — choose a Chrome profile; automatically select it when only one exists.
-3. **Extension** — if the multi-tab extension isn't installed in the chosen profile, it opens an
-   install guide **in that exact profile**; load it once via `chrome://extensions → Load unpacked`
-   (a one-time manual click — Chrome only allows unpacked extensions through the GUI).
-4. **Token and connection** — once the extension is present, the auth token is **read automatically** from the
-   profile's `localStorage` (no copy-paste). For headless/agent runs you can also pass it
-   explicitly:
-
-   ```bash
-   rech setup --profile "Profile 18" --token <PLAYWRIGHT_MCP_EXTENSION_TOKEN>   # or RECH_TOKEN=… rech setup …
-   ```
-
-For unattended runs, `--listen local`, `--listen lan`, `--listen tailscale`, or
-`--listen <detected-IP>` chooses the network. Multiple LAN addresses require an
-explicit IP. Without `--listen`, setup selects local-only access for this profile.
-Choosing Local removes this profile from remote listener allowlists. LAN binds to the selected address,
-not `0.0.0.0`. Discovery lists IPv4 interfaces; it does not configure port forwarding
-or publish through external tunnel providers.
-
-`setup` opens a live guide in the selected profile. On macOS, the Extensions tab
-is immediately before the guide: copy the path, switch to the previous tab, choose
-Load unpacked, paste the path, and return. Setup monitors installation and reads
-the token automatically, then verifies the browser connection. The page updates
-without a refresh and offers Retry connection if the handshake fails.
-
-Manual token paste remains available in the guide and interactive terminal;
-`--token` / `RECH_TOKEN` also work. Keep the setup process running while using the
-guide. Installation/token detection and connection retries each time out after
-15 minutes. Non-interactive setup waits for browser installation rather than
-prompting for stdin, then uses the default configuration save location.
-
-> **Managed QA profiles (experimental):** `rech provision-profile <name> --experimental` spins up a
-> fully isolated profile on **Chrome for Testing** (run `npx playwright install chromium` first) with
-> the extension auto-loaded and the token auto-seeded — zero GUI, zero TTY. It is *not* your real
-> Chrome (branded Google Chrome 149+ rejects `--load-extension`), so it has no logins/cookies; use it
-> for clean QA fixtures, and `rech setup` for your real, logged-in Chrome.
-> After provisioning, `rech --profile <name> open https://example.com` automatically launches
-> that managed browser with the bridge loaded; no separate browser launch is needed.
-
-## Configuration
-
-
-Profiles are stored in `~/.rechrome/profiles.yaml`. Existing `profiles.json` registries are also supported and automatically migrated on first read; the original JSON is retained as a private backup. YAML takes precedence when both exist. Registry writes are atomic and use owner-only permissions because entries contain Playwright bridge tokens. Invalid YAML fails explicitly instead of falling back to potentially stale JSON credentials.
-
-Connection parameters also accept URL fragments:
-
-```sh
-RECHROME_URL='https://your-host.ts.net/rechrome/?profile=qa#key=DAEMON_KEY' rech status
-```
-
-`rech setup` prints and saves this URI format. Retrieve it later with `rech share qa` (alias: `rech profile qa --print-uri`), or omit `qa` to use the configured profile. `profiles` remains an alias. The command prints only the URI to stdout, using the configured `RECHROME_URL` endpoint; `--listener local` selects a local listener instead. For example: `rech profile qa --print-uri --listener local`. The output contains a secret daemon key.
-
-Direct connections use the root path, such as `http://127.0.0.1:13775/?profile=qa#key=DAEMON_KEY`. A prefix is optional and only added when explicitly configured with `--prefix`, for example for a proxy mounted at `/rechrome/`. Tailscale can also serve at the root without a prefix.
-
-Setup generates this format: the profile is in the query and the daemon listener's bearer `key` is in the fragment. The daemon looks up the registered profile's separate Playwright bridge token and browser paths locally. Advanced clients can still supply the bridge credential as `token` (for example `#key=DAEMON_KEY&token=BRIDGE_TOKEN`). Fragment parameters override matching query parameters; fragment `key` overrides legacy `KEY@host`. Both `#?key=…` and `#key=…` work. The CLI reads these locally and sends the daemon key as an Authorization header; fragments are omitted from HTTP request URLs. Opening the URL in a browser does not configure a client or display a dashboard. Fragments can still be stored in browser history and copied links, so treat the complete connection URL as a secret.
-
-To configure by hand instead, copy `.env.example` to `.env.local` and edit:
+Example:
 
 ```bash
-cp .env.example .env.local
+rech read-secret e12 --allow-domain api.example.com | vault-put my-app/signing-secret
+rech read-storage local appConfig teams.T0123.token --allow-domain app.example.com | auth-cli import
+rech read-cookie session_id chat.example.com --allow-domain chat.example.com | auth-cli cookie
+rech read-headers --allow-domain app.example.com --seconds 10 --goto https://app.example.com/
 ```
 
-| Variable                            | Description                                                                                                                         | Default          |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `RECHROME_URL`                      | Connection URL, saved by `rech setup` / `rech connect` / `rech share --save`. Also accepts `?extension_id=`, `?token=`, `?profile=` query params | —                |
-| `PLAYWRIGHT_CLI`                    | Override the playwright-cli command/path (defaults to the bundled `@playwright/cli`; set this only for a custom or forked CLI)       | bundled `@playwright/cli` |
-| `RECH_HOST`                         | Legacy bind address, used only before listeners.json is configured                                                                  | `127.0.0.1`      |
-| `PLAYWRIGHT_MCP_EXTENSION_ID`       | Chrome extension ID (client overrides server)                                                                                       | —                |
-| `PLAYWRIGHT_MCP_EXTENSION_TOKEN`    | Chrome extension token — profile-specific, get it from the extension's status page (client overrides server)                        | —                |
-| `PLAYWRIGHT_MCP_USER_DATA_DIR`      | Chrome user data directory — use to pin connections to a specific Chrome install (client overrides server)                          | —                |
-| `RECHROME_PROFILE` | Default profile selector for browser commands, equivalent to `--profile`. An explicit flag wins; blank values are ignored. Remote listeners still enforce their allowlist. | — |
-| `PLAYWRIGHT_MCP_PROFILE_DIRECTORY`  | Chrome profile — accepts directory name (`Profile 2`), display name (`Snowstar`), or **email** (`you@example.com`) (client overrides server) | —         |
+## Upload, download, record, and audio
 
-> **Multi-profile tip:** Each project's `.env.local` can specify a different Chrome profile via the `?profile=` query param in `RECHROME_URL`. The server resolves display names and email addresses to the actual Chrome profile directory automatically (reads `~/Library/Application Support/Google/Chrome/Local State`).
->
-> ```
-> # <project>/.rechrome/.env.local for a work project
-> RECHROME_URL="http://127.0.0.1:13775/?profile=you%40company.com#key=KEY"
-> ```
->
-> Shell-set `PLAYWRIGHT_MCP_*` variables take priority over `.env.local`, so you can always override per-command without editing files.
+### Uploading images: `rech upload`
+
+Upload a local image from the client machine (only bytes cross the network) to a file chooser, `<input type=file>` (even hidden), drag-and-drop zone, or paste editor:
+
+```bash
+rech upload ./shot.png                     # open chooser, else the page's only file input
+rech upload ./shot.png --chooser           # require an already-open file chooser
+rech upload ./shot.png --into e42          # file input or button that opens the chooser
+rech upload ./shot.png --into 'input#avatar'
+rech upload ./shot.png --drop e17          # drag-and-drop zone
+rech upload ./shot.png --paste e9          # paste target (default: focused element)
+rech upload --name shot.png < ./shot.png   # read bytes from stdin (--content-type overrides MIME)
+rech upload --host /Users/you/shots/a.png  # opt-in host file inside --host-upload-dir
+```
+
+- **Allowed types and cap**: PNG, JPEG, GIF, WebP, and SVG up to **10 MiB** (validated by magic bytes on both client and host, or UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`; the host never renders SVGs).
+- **Defaults & audit**: uploads are on for every listener (`--no-uploads` disables); each attempt writes an `upload:` JSON audit record (listener, profile, filename, size, SHA-256, mode, origin, result — never file bytes or URL paths/queries). Temporary files (`0700` dir, `0600` file) are deleted immediately after upload.
+- Listeners can narrow `uploads` in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"], "hostDirs": ["/path"] }` (cannot exceed 10 MiB or add other MIME types).
 
 ### Downloading files
 
-A file the page downloads (a link, an export button) goes to **your** machine. Any type
-works. It lands in `<project>/.rechrome/output/` with the command's other files. The host
-saves it in a private folder, hands it to the client once, and then deletes it. A download
-that is never fetched is deleted after 10 minutes. Each download is logged on the host
-with its name, size and sha256.
+Files a page downloads land on the **client** in `<project>/.rechrome/output/`. The host stages each file privately, serves it once, and deletes it (unfetched downloads expire after **10 minutes**). Downloads are logged on the host with filename, size, and SHA-256. Keep a host copy per listener with `rech listener set <listener> --keep-downloads`. Downloads finishing after a command returns are handed over by the next command on that tab.
 
-Keeping a copy on the host is opt-in, per listener:
+### Recording the tab: `rech record`
 
-```bash
-rech listener set <listener> --keep-downloads    # --no-keep-downloads: back to client-only
-```
-
-A download that finishes after its command has returned is reported, and handed over,
-by the next command on that tab.
-
-### Recording the tab
-
-`rech record` saves a video of the tab to `<project>/.rechrome/output/`. It needs no click
-and no new permission, and it works on a background tab. There is no audio.
+Save a video of the active tab (works on background tabs, no click or permission prompt, no audio) to `<project>/.rechrome/output/`:
 
 ```bash
 rech open https://mdn.github.io/learning-area/javascript/oojs/bouncing-balls/index-finished.html
-rech record --seconds 4 --fps 10 --filename balls.mp4   # one call: record, then hand over the file
-rech record start                                     # or open-ended (stops by itself after --max-seconds, default 600)
+rech record --seconds 4 --fps 10 --filename balls.mp4
+rech record start --max-seconds 600 --quality 70 --format mp4
 rech record stop --filename demo.mp4
 ```
 
-![rech record --seconds 4 of MDN's bouncing balls example](https://raw.githubusercontent.com/snomiao/rechrome/main/docs/record-demo.gif)
+![Recording MDN's bouncing balls example with rechrome](https://raw.githubusercontent.com/snomiao/rechrome/main/docs/record-demo.gif)
 
-The frames are screenshots, so the rate tops out around 10 fps (`--fps`, default 8). The
-host encodes them with ffmpeg into mp4 or webm (`--format`). Without ffmpeg it saves raw
-MJPEG and says so.
+- **Options**: `--seconds 1..60` (default `5`), `--max-seconds 1..3600` (default `600`), `--fps 1..30` (default `8`; actual rate depends on screenshot speed), `--quality 1..100` (default `70`), `--format mp4|webm|mjpeg` (default `mp4`), `--filename <name>`.
+- Encodes with `ffmpeg` (`FFMPEG_BIN` or PATH) when available; otherwise saves raw MJPEG and says so. Auto-stopped recordings expire after 10 minutes if not picked up.
 
-### Full-duplex PCM pipes and audio routing
+### Virtual microphone and audio streaming: `rech audio`
 
-`rech audio stream` sends and receives continuous raw PCM concurrently after
-`rech audio install <url>`. There is no WAV-file feed or manual drain in the streaming
-path. Use explicit source and destination IDs, for example:
-
-```sh
-ffmpeg -i fixture.wav -f s16le -ar 16000 -ac 1 pipe:1 | \
-  rech audio stream --source ffmpeg --destination browser-live --rate 16000 --channels 1 \
-  | ffmpeg -f s16le -ar 16000 -ac 1 -i pipe:0 response.wav
-```
-
-stdout is PCM only; metadata and errors go to stderr. Input EOF half-closes input
-while output stays active. Cancel with Ctrl-C or `rech audio stream stop`. This is
-bounded duplex (60 seconds by default, configurable up to 300), not an unlimited
-live session. Slow consumers and navigation fail closed. Browser output is routed
-to silent capture sinks; use browser-level mute independently for unsupported graphs.
-
-For same-machine web routing, `rech audio stream ticket` writes a private one-use,
-30-second, Origin-bound ticket for explicit local file import. It never gives the
-frontend the reusable management key. Remote/mobile connections require a separate
-trusted WSS gateway; one is not provisioned here. See [the versioned protocol,
-backpressure and mix-minus contract](docs/audio-duplex.md) for the full interface.
-
-### Virtual microphone and silent audio capture
-
-`rech audio` supplies a page with a virtual microphone and saves its newly
-connected audio output locally. Install it **before** starting the page's call.
-It is available only through a trusted management connection; scoped and shared
-listeners remain denied, even when page `eval` is enabled. Audio commands never
-upgrade a restricted connection to management access.
+`rech audio` supplies a page with an origin-pinned virtual microphone, silent output capture (`s-N.webm` + `manifest.json`), and bounded full-duplex `s16le` PCM pipes (`60 s` default, up to `300 s`):
 
 ```bash
-rech open about:blank
-rech audio install https://aistudio.google.com/live
-# Select the service's project/key and start its call in the page when ready.
+rech audio install https://voice.example.com/
 rech audio capture start
 rech audio feed ./fixture.wav
 rech audio drain --dir ./captured-audio
 rech audio stop --dir ./captured-audio
 ```
 
-Use the same worktree, profile, session and output directory throughout. A named
-`--isolate=audio-test` works; bare `--isolate` creates a different session on
-every command and is refused for this workflow. `install` navigates the selected
-tab and pins its origin and bridge generation. Navigation or a new installation
-cannot silently redirect a later feed. `install --capture` also starts capture.
+Available only on a trusted management connection (refused on scoped listeners and share links) for `https:` or loopback `http:` origins. See [Virtual microphone, capture, and PCM streaming](docs/audio-bridge.md) and [PCM duplex v1 contract](docs/audio-duplex.md) for WAV/capture limits, retry receipts, and WebSocket ticket routing.
 
-Input is a regular PCM WAV file: 16-bit integer or 32-bit float, mono/stereo,
-8–96 kHz, at most 2 MiB and 30 seconds. Queued input is bounded to 30 seconds.
-The virtual stream never falls back to the physical microphone. Newly connected
-Web Audio output and explicitly played HTML audio are routed to silent capture
-sinks. Already-connected graphs and parser-native autoplay cannot be claimed as
-fully covered; `status` reports these limits. Protected/EME media is refused.
-
-Capture is explicit, lasts at most 60 seconds (`--max-seconds` can lower it),
-and buffers at most 2 MiB. Drain regularly. `stop` waits for final recorder
-events, saves remaining fragments, and leaves the microphone/output guards
-closed. To start again, stop and drain first, then install a new generation.
-This is a bounded diagnostic bridge, not an indefinite call recorder.
-
-WAV bytes travel in the request body and on the local session socket, not in
-command arguments or daemon logs. Capture bytes return in a separate response
-field; the CLI prints only status and local paths. Each bridge has a private
-output folder containing ordered `s-N.webm` files and a manifest. Fragments of
-one stream are concatenated, not presented as independently decodable clips.
-Saving is retryable: the daemon retains a drained batch until a durable local
-write is acknowledged. Keep the same `--dir` when retrying. Files are created
-with mode 0600 on platforms supporting POSIX permissions.
-
-Both the CLI and daemon need this version. Updating the daemon requires its
-normal service reload; it does not require restarting Chrome or reloading the
-extension. The bridge does not create API keys, change service billing, or
-start a paid model call automatically.
-
-The isolated browser check uses only generated tones and muted throwaway Chrome:
+## Setup reference
 
 ```bash
-RECH_AUDIO_PLAYWRIGHT=/path/to/playwright-core/index.mjs \
-RECH_AUDIO_CHROME=/path/to/chromium \
-RECH_AUDIO_SMOKE_HTML=1 bun scripts/audio-bridge-smoke.ts
+rech setup                                        # interactive setup
+rech setup you@example.com                        # positional profile selector (same as --profile)
+rech setup --listen lan --profile you@example.com --yes
+rech setup --profile you@example.com --listen local --prefix=rechrome --port 13776
 ```
 
-### Uploading files
+### Options and lifecycle
 
-`rech upload <file>` puts a local image into the page: a file picker, an
-`<input type=file>` (hidden ones too), a drag-and-drop zone, or an editor that
-takes pasted images. The file is read on **your** machine and only its bytes are
-sent, so it works the same against a remote host.
+- `--profile <selector>` / `[name]` — exact email, Chrome profile name, or folder (e.g. `"Profile 1"`), not menu numbers.
+- `--token <tok>` (or `RECH_TOKEN`) — supply the extension token explicitly for headless setups instead of auto-reading Chrome storage.
+- `--listen <local|lan|tailscale|IP>` — choose profile exposure up front (`local` is default and removes the profile from remote allowlists; multiple LAN IPs require an explicit IP; LAN binds the selected IP, not `0.0.0.0`).
+- `--prefix <path>` / `--port <1-65535>` — path-mounted scoped listener for a reverse proxy (`--prefix` defaults `--port` to management port + 1, i.e. `13776`).
+- `--yes` / `-y` — approve installing `oxmgr` globally (`bun i -g oxmgr` or `npm i -g oxmgr`; default prompt is No) without asking.
 
-```bash
-rech upload ./shot.png                     # the chooser a click opened, else the page's only file input
-rech upload ./shot.png --into e42          # a file input, or the button that opens the picker (clicks it)
-rech upload ./shot.png --into 'input#avatar'
-rech upload ./shot.png --drop e17          # a drag-and-drop zone
-rech upload ./shot.png --paste e9          # an editor that takes pasted images (default: the focused element)
-rech upload --name shot.png < ./shot.png   # bytes from stdin instead of a path
-```
+**5-step flow:** `[1/5]` detect networks and verify/start the local management daemon → `[2/5]` select Chrome profile (auto-picked if only one exists; non-TTY without `--profile` reads a profile number from stdin if multiple exist) → `[3/5]` open the live install guide in that exact profile and auto-read the extension token (up to 15 min) → `[4/5]` verify the extension bridge handshake (15 min interactive retry window with **Retry connection**) and bind the requested listener → `[5/5]` save `RECHROME_URL` (`1` `<cwd>/.env.local`, `2` `<cwd>/.rechrome/.env.local`, `3` `~/.env.local`, `4` skip), optionally register extra profiles, and run the interactive share picker when running in a TTY without `--listen`.
 
-Targets are snapshot refs (`rech snapshot`) or selectors, the same as `rech click`.
-The usual flow for a site's "add image" button is `rech snapshot`, then
-`rech upload ./shot.png --into <the button's ref>`: rech clicks it and fills the file
-chooser that opens. Run the steps in one session (`-s=<name>`) when they span
-several commands.
+**Platform & daemon commands:**
 
-**Types and size:** PNG, JPEG, GIF, WebP and SVG, up to **10 MiB**. Both the client
-and the host check the size, and check the bytes against the type (PNG/JPEG/GIF/WebP
-signatures; UTF-8 SVG without DTD/entities). These checks identify the format; they
-don't sanitize SVG or scan for malware. The host never renders the file.
+- `rech serve` runs the daemon in the foreground; `rech serve daemon` registers/starts it under `oxmgr` (or `pm2` fallback) while keeping any client `RECHROME_URL`.
+- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
+- **macOS Full Disk Access**: launchd/oxmgr daemons need Full Disk Access for their `bun` binary to read `~/Library/Application Support/Google/Chrome` (or keep `rech serve` under a Terminal session). See [Keeping `rech serve` running on macOS](docs/macos-daemon.md) and [oxmgr env leak troubleshooting](docs/oxmgr-env-leak.md).
+- **Windows interactive desktop**: Chrome's extension bridge must share Chrome's interactive Windows session, not session 0. See [Windows desktop sessions](docs/windows-sessions.md).
+- **AI coding agent skills**: agents automating setup can use [rechrome setup skill](skills/rechrome-setup/SKILL.md) (macOS) or [Windows desktop UI skill](skills/windows-desktop-ui/SKILL.md). `rech setup` auto-detects Codex and Claude Code hints; override with `RECH_SETUP_AGENT=codex|claude|none`.
 
-**On by default:** uploads are on for every listener, shared ones too. The client
-reads the file and sends only its bytes, and the host never reads a path for an
-upload, so a link holder can only upload files they already have. Each upload is
-logged in the daemon log with its name, size, sha256 and the page's origin. The
-host can turn them off for a shared listener:
-
-```bash
-rech listener set <listener> --no-uploads   # writes "uploads": false; --uploads turns them on again
-```
-
-**Files already on the host (opt-in):** off by default. The host can let a shared
-listener's links upload files that are already on the host, but only from
-directories it names:
-
-```bash
-rech listener set <listener> --host-upload-dir ~/shots   # repeatable; --no-host-uploads turns it off
-rech upload --host /Users/me/shots/a.png                  # on the client: sends the path, not bytes
-```
-
-The host resolves symlinks and refuses anything outside those directories, anything
-that isn't a regular file, and anything over the size cap. The log line also records
-the host path.
-
-An `uploads` object in the listener's entry in `~/.rechrome/listeners.json` sets limits.
-The host can tune it by hand, lowering the byte limit or narrowing the types, but not
-going above the 10 MiB cap or adding other types:
-
-```json
-"uploads": { "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"] }
-```
-
-**On the host:** the bytes are written under their original file name inside a fresh
-private temporary directory (0700, file 0600), outside the downloadable output tree,
-and the directory is removed afterwards (on success, error or timeout). Neither the
-name, the target nor any other payload field can select a host file or inject code:
-the drop/paste/input steps run as a server-built script that embeds them as JSON
-data. Each upload writes one `upload:` JSON audit record: listener, profile,
-original name, size, SHA-256, delivery mode, the page origin just before the
-upload, and the result. It never contains file contents, credentials, or the page's
-path, query or fragment. An HTTP(S) origin must be known before an upload is
-attempted. Scoped `eval`, `run-code`, host paths and CLI option overrides stay
-unavailable; enabling uploads doesn't change that.
-
-### Remote access
-
-`rech setup --profile <profile> --listen tailscale` exposes that profile through a
-dedicated authenticated listener while retaining local management. The daemon
-stores listener addresses, keys, and profile allowlists in `~/.rechrome/listeners.json`
-(mode 0600), reloads changes automatically, and rejects invalid changes while keeping
-the last working configuration. Each listener has its own bearer key. Use `rech profile ls`
-to see configured exposure, and `rech listener ls` to list bindings without credentials.
-
-```bash
-rech listener add qa --listen tailscale --profile qa-remote --port 13776
-rech listener remove qa
-```
-
-Repeat `--profile` to allow several registered profiles. A profile may appear on
-multiple listeners; `setup --listen` selects its exposure afresh. Change an existing
-listener with `rech listener allow|deny <name> <profile...>`, and replace its key with
-`rech listener rotate-key <name>` (URLs carrying the old key stop working). Changes do not terminate
-browser sessions; removed listeners reject further requests. An occupied or unavailable
-address causes reload to retain the old configuration, so verify reachability after editing.
-
-Remote listeners permit navigation, tabs, snapshots, screenshots, and basic page interactions.
-By default they reject `eval`; they always reject `run-code`, raw CDP, filesystem
-commands, global session commands, and browser/config overrides. Those commands remain available on the unrestricted **loopback
-management listener**. Scoped sessions and output directories are separate from management
-sessions; a listener cannot download another profile's output. This is an application access
-policy, not an OS sandbox for the browser. Never publish the management listener through a
-proxy or tunnel to clients that should have restricted access.
-
-For trusted clients, `rech listener set <name> --eval` enables JavaScript evaluated
-inside browser pages (`rech pw eval`). This can read page data and act as signed-in
-accounts, bypassing page-level redaction; only grant it to clients you trust with those
-accounts. It does not enable host-process `run-code`, raw CDP, output-path options,
-profile overrides, or non-HTTP navigation commands. Other permission checks remain
-active. `--no-eval` revokes the grant; `rech listener ls` shows it as `page-eval` in
-GRANTS. This is not a sandbox for arbitrary browser code or a way to grant full CDP.
-
-LAN traffic is plain HTTP unless TLS is configured. Tailscale provides its private transport;
-binding an address does not configure Tailscale ACLs, port forwarding, or public tunnels.
-
-#### Reverse proxies
-
-See [Use it from another machine](#4-use-it-from-another-machine) for the workflow. Details:
-a prefixed listener accepts requests with or without its prefix, so the proxy may strip the
-mount path (bare port target) or keep it (`http://127.0.0.1:13776/rechrome`).
-`--prefix=rechrome` and `--prefix=/rechrome/` both normalize to `/rechrome/`. `rech setup
---listen local --prefix=rechrome` also creates such a listener and, when a matching Tailscale
-Serve route exists, prints the remote URL. `rech status` shows the URL in use and which
-listener answered. Never proxy the unrestricted management listener. The setup guide is a
-temporary local page owned by the setup process; it is not published through a proxy.
-
-Existing installations retain the legacy listener until `rech setup` initializes the new
-configuration. The first migration restarts only the daemon to load the new source. Existing
-remote access is retained for currently registered profiles with a **new scoped key**; remote
-clients need the new listener credentials. Browser processes are left running.
+> **Managed QA profiles (experimental):** `rech provision-profile <name> --experimental [--headed]` creates an isolated Chrome-for-Testing profile (`npx playwright install chromium` first) with the extension auto-loaded and token pre-seeded — no GUI or TTY needed, and no existing Chrome logins. Afterward, `rech --profile <name> open https://example.com` launches it automatically.
 
 ## Session namespacing
 
-Each client gets its own browser session, keyed by the **git worktree root path** (submodules
-roll up to their parent), or the current directory outside git. So two worktrees of one repo
-get separate sessions, and `git checkout` keeps you in the same one. `RECH_IDENTITY=branch`
-restores the older `<remote>/tree/<branch>` keying and `RECH_IDENTITY=cwd` keys on the exact
-directory. Pass `-s=<name>` for a named sub-session, `--isolate` for a throwaway one (a new session per
-command), or `--isolate=<name>` for a named isolated session (`-s=iso_<name>`) that later
-`--isolate=<name>` commands from the same worktree reuse until `rech session close <name>`.
-An isolated session is its own tab group in the same Chrome profile: it shares the profile's
-cookies, so profile-scoped listeners still refuse `eval`, `run-code` and other arbitrary code in it.
-A share device's sessions are additionally keyed by its share and device, so they never meet
-another device's or a listener link's; `rech session ls` lists the ones this link drove.
+- Default key (`RECH_IDENTITY=worktree`): realpath of the git worktree root (submodules roll up to the outermost superproject; non-git directories use cwd). `git checkout` keeps the same session; two worktrees get two sessions.
+- `RECH_IDENTITY=branch` restores `<remote>/tree/<branch>` keying; `RECH_IDENTITY=cwd` keys on the exact directory.
+- `-s=<name>` opens a named sub-session within the project; `--isolate` / `--isolated` opens a throwaway session (`iso-<hex>`, reaped after 15 minutes idle, configurable via `RECH_ISOLATE_TTL_MS`); `--isolate=<name>` / `--isolated=<name>` reuses a named isolated session (`iso_<name>`) until `rech session close <name>`.
+- Note that an isolated session is still a tab group inside the same Chrome profile (sharing cookies and logins), so scoped listeners still enforce command restrictions there.
+- Share devices get sessions namespaced by share and device; `rech session ls` lists sessions for the current link.
+
+## Configuration
+
+### Where files live
+
+| Path | Contents |
+|---|---|
+| `<project>/.rechrome/` | Project `.env.local` (`RECHROME_URL`, mode `0600`) and `output/` (screenshots, snapshots, downloads, recordings). Git-ignores itself. |
+| `~/.rechrome/` | `profiles.yaml` (auto-migrates `profiles.json`), `listeners.json` (`0600`), `shares.json` (`0600`), `admin.json` (`0600`), `saved-links.json`, `.env.local` (written by `rech connect --global`), `extension/`, `profiles/` (managed QA profiles), `bridges/`, `webrtc/`, `logs/`, `audit.jsonl` (the [audit trail](#audit)) |
+
+### `RECHROME_URL` lookup and syntax
+
+rechrome resolves `RECHROME_URL` in this order:
+
+1. Explicit shell environment variable
+2. Walking up from `cwd` to `/`: `<dir>/.rechrome/.env.local` before `<dir>/.env.local`
+3. `~/.rechrome/.env.local` (written by `rech connect --global`; note `rech setup` option `3` writes `~/.env.local`, which applies under `$HOME`)
+
+Connection URLs place the default profile in the query and secrets in the fragment (`#key=…` or `#rech1_…`):
+
+```sh
+RECHROME_URL="https://host.example.ts.net/rechrome/?profile=work%40example.com#key=LISTENER_KEY"
+```
+
+Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragment parameters override matching query parameters, and fragment `key=` overrides legacy `KEY@host` userinfo; fragments are stripped before sending HTTP requests (though copied URLs/browser history can still keep them, so treat full URLs as secrets). Retrieve a scoped listener link later with `rech share <profile> --listener <name>` (or `rech profile <profile> --print-uri --listener <name>`); `--listener local` is refused because the management listener is never shared.
+
+### Default ports
+
+| Port | Usage |
+|---|---|
+| `13775` | Local management listener (`local`); default for `rech listener add` without `--port` |
+| `13776` | Default for `rech setup --prefix <path>` (management port + 1) |
+| `13777+` | Auto-assigned for new share and admin HTTP listeners (skips active and up to 32 retired ports) |
+| `8787` | `rech signal serve` default port |
+
+### Environment variables
+
+| Variable | Description | Default |
+|---|---|---|
+| `RECHROME_URL` | Connection URL (`http(s)://…#key=…` or `#rech1_…`; accepts `?profile=`, `?extension_id=`, `?token=`, `?user_data_dir=`) | Generated `127.0.0.1:13775` on `serve` |
+| `RECHROME_PROFILE` | Default profile selector (`--profile` overrides it; ignored by `status`/`profile`) | — |
+| `RECH_IDENTITY` | Session bucket mode: `worktree` \| `branch` \| `cwd` | `worktree` |
+| `RECH_TOKEN` | Extension auth token for `rech setup` (`--token` overrides) | Auto-read from Chrome |
+| `RECH_SETUP_AGENT` | Setup guidance hint: `codex` \| `claude` \| `none` | Auto-detected |
+| `RECH_REDACT` | Set to `0` to disable automatic gitleaks/secret output redaction | Enabled |
+| `RECH_HOST` | Legacy bind address before `listeners.json` exists | `127.0.0.1` |
+| `RECH_TLS_CERT`, `RECH_TLS_KEY` | PEM cert/key paths enabling TLS in `rech serve` (auto-renews via `TAILSCALE_BIN` if < 7 days left) | — |
+| `RECH_SIGNAL` | Default WebRTC signal URL for bare `--webrtc` (`--signal` overrides) | `https://rechrome.pages.dev/` |
+| `RECH_ICE_SERVERS` | JSON array of STUN/TURN servers replacing the built-in public STUN servers | Built-in public STUN |
+| `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN` | Host Cloudflare TURN credentials for short-lived ICE servers | — |
+| `RECH_BRIDGE_IDLE_MS` | Detached WebRTC bridge idle exit timeout (ms) | `900000` (15 min) |
+| `RECH_ISOLATE_TTL_MS` | Idle TTL (ms) for bare `--isolate` sessions | `900000` (15 min) |
+| `RECH_DAEMON_MANAGER`, `RECH_OXMGR` | Force `oxmgr` or `pm2`, or specify `oxmgr` binary path | `oxmgr` (POSIX) / auto |
+| `RECH_SERVE_MANAGED`, `RECH_SERVE_IDLE_TIMEOUT_MS` | `RECH_SERVE_MANAGED=1` disables orphan idle exit; timeout ms (`0` disables) | `300000` (5 min) |
+| `RECH_SESSION_CLOSE_TIMEOUTS`, `RECH_WATCHDOG_TIMEOUTS` | Consecutive relay timeouts before closing session / exiting daemon | `2` / `3` |
+| `RECH_TRAY`, `RECH_TRAY_BIN`, `RECH_UI_BIN` | `RECH_TRAY=0` disables tray; binary overrides for tray and `rech ui` | Auto-detected |
+| `PLAYWRIGHT_CLI` | Custom playwright-cli command string | Vendored `lib/` or `vendor/` fork |
+| `PLAYWRIGHT_MCP_PROFILE_DIRECTORY` | Fallback Chrome profile (directory, display name, or email; `RECHROME_URL ?profile=` wins) | — |
+| `PLAYWRIGHT_MCP_EXTENSION_ID`, `PLAYWRIGHT_MCP_EXTENSION_TOKEN`, `PLAYWRIGHT_MCP_USER_DATA_DIR`, `PLAYWRIGHT_MCP_LOAD_EXTENSION` | Local override / passthrough settings (server registry wins on scoped listeners) | From `profiles.yaml` |
+| `PWMCP_TEST_CONNECTION_TIMEOUT` | Extension bridge handshake timeout (ms) | `30000` |
+| `PLAYWRIGHT_BROWSERS_PATH` | Playwright browser cache (checked by `provision-profile --experimental`) | OS cache dir |
+| `PLAYWRIGHT_MCP_BRIDGE_LOG_DIR` | Directory for `.bridge.jsonl` connection diagnostics | `~/.cache/ms-playwright/bridge` |
+| `FFMPEG_BIN`, `TAILSCALE_BIN` | Override `ffmpeg` (used by `rech record`) or `tailscale` binary path | Auto-detected |
 
 ## Development
 
 ```bash
 git clone https://github.com/snomiao/rechrome.git
 cd rechrome
-bun install       # `prepare` also builds vendor/ from vendor-src/, so the checkout has a working CLI
-bun link          # makes this checkout the global rechrome / rech
-bun run test      # rechrome's own tests (plain `bun test` also finds the vendored forks' suites)
+bun install       # `prepare` unpacks vendor-src/ into vendor/ so the checkout runs immediately
+bun link          # exposes global rechrome / rech from this checkout
+bun run test      # rechrome's test suite (plain `bun test` also picks up submodule tests)
 ```
 
-To use a different playwright-cli, set `PLAYWRIGHT_CLI=<cmd>` in `.env.local` (for example a
-local checkout of the [playwright-cli fork](https://github.com/snomiao/playwright-cli)).
+Settings UI (`ui/`, Vite + React + Tauri in `ui/src-tauri`, and built into `public/admin/` for `rechrome.pages.dev/admin/`):
 
-## Why we fork playwright
+```bash
+bun run ui:dev                  # Vite dev server at http://127.0.0.1:5173/
+bun run ui:app                  # native Tauri app pointing at ui:dev
+bun scripts/ui-dev-api.ts       # optional API against ~/.rechrome; pair with RECH_UI_TARGET=http://127.0.0.1:<port>
+bun scripts/ui-dev-daemon.ts    # throwaway daemon with example data and fake browser
+bun run ui:check && bun run ui:app:build
+bun run build-admin-page        # rebuild public/admin/ after editing ui/
+```
 
-rechrome depends on [playwright-multi-tab](https://github.com/snomiao/playwright-multi-tab), which is a fork of [microsoft/playwright](https://github.com/microsoft/playwright). We maintain it because the upstream does not yet support several features required for rechrome's use case:
+Additional guides:
 
-| Feature | Our change | Status |
-|---------|-----------|--------|
-| Multi-tab control | `playwright-multi-tab` fork adds `tab-new`, `tab-list`, `tab-select`, `tab-close` commands and a persistent session daemon | Not in upstream |
-| `PLAYWRIGHT_MCP_EXTENSION_ID` | Lets you specify a custom extension ID instead of the hardcoded default | Not in upstream |
-| `PLAYWRIGHT_MCP_PROFILE_DIRECTORY` | Passes `--profile-directory` to Chrome so the correct system profile is used; auto-detects the Chrome user data dir by OS | Not in upstream |
-
-We also fork [playwright-mcp](https://github.com/snomiao/playwright-mcp) (inside `playwright-multi-tab/lib/playwright-mcp`) to support the custom extension ID and multi-tab session routing.
-
-PRs upstream are welcome. Once these features land in the official packages we will drop the forks.
+- [Playwright forks and bridge diagnostics](docs/playwright-forks.md)
+- [Upstream sync workflow](docs/upstream-sync.md)
+- [Extension licensing and release](docs/extension-release.md)
+- [Run your own signal server](docs/signal-selfhost.md)
+- [Keeping `rech serve` running on macOS](docs/macos-daemon.md)
+- [Windows desktop sessions](docs/windows-sessions.md)
+- [oxmgr daemon env leak](docs/oxmgr-env-leak.md)
+- [Virtual microphone, capture, and PCM streaming](docs/audio-bridge.md)
+- [PCM duplex v1 contract](docs/audio-duplex.md)
 
 ## Related
 
-- [playwright-multi-tab](https://github.com/snomiao/playwright-multi-tab) — the underlying Playwright fork powering rechrome's multi-tab and multi-session browser control
+- [snomiao/playwright](https://github.com/snomiao/playwright) · [snomiao/playwright-cli](https://github.com/snomiao/playwright-cli) — the Playwright forks powering rechrome
 - [microsoft/playwright](https://github.com/microsoft/playwright) — upstream
 
 ## License
 
-MIT
-
-### Bridge connection diagnostics and recovery
-
-Each connection attempt records fixed phase names (launch, retry, WebSocket
-accepted, initialized, timeout/close) in its own private `.bridge.jsonl` file under
-`~/.cache/ms-playwright/bridge`, or `PLAYWRIGHT_MCP_BRIDGE_LOG_DIR` when configured
-for the Playwright process. Records contain an attempt ID, PID and timing only;
-no URLs, tokens, page text or raw error messages. CLI startup stderr is retained
-separately in a unique `.err` file for each launch and is not the sanitized log.
-
-A failed automated connection page retires itself at its deadline only if it
-still shows the original connection URL. The profile's worker can remove an older
-page for the same attempt and relay; it excludes other attempts, attached tabs,
-and tabs that navigated away. Automatic recovery no longer reloads the extension,
-which could disconnect other working lanes. A genuinely unresponsive worker can
-still require an explicit operator-approved extension reload.
-
-This source change requires rebuilding the vendored Playwright bundle and
-reloading the updated extension before use. It does not modify a running daemon
-or extension. The draft PR records isolated-browser validation and negative
-controls; passing recovery tests does not establish the original intermittent
-timeout's root cause.
+MIT (the bundled Playwright Chrome extension is Apache-2.0; see [docs/extension-release.md](docs/extension-release.md)).

@@ -47,7 +47,7 @@ export async function deriveDirKeys(token: string, transcriptHash: Uint8Array): 
   };
 }
 
-const fingerprints = (sdp: string) => [...sdp.matchAll(/^a=fingerprint:(.*)$/gim)].map(m => m[1].trim().toLowerCase()).sort();
+const fingerprints = (sdp: string) => [...sdp.matchAll(/^a=fingerprint:(.*)$/gim)].map(m => m[1]!.trim().toLowerCase()).sort();
 const firstAttr = (sdp: string, name: string) => (new RegExp(`^a=${name}:(.*)$`, "im").exec(sdp)?.[1] ?? "").trim().toLowerCase();
 
 /** Bind the session to the negotiated DTLS handshake. Both sides compute it from (offer, answer). */
@@ -96,7 +96,7 @@ export async function open(key: CryptoKey, frame: ArrayBuffer | Uint8Array, th: 
   if (state.last === -1n && ctr !== 0n) throw new Error("e2e: first frame must be counter-0");
   if (ctr <= state.last) throw new Error("e2e: replay/reorder");
   state.last = ctr;
-  return { flags: header[1], plaintext: new Uint8Array(plain) };
+  return { flags: header[1]!, plaintext: new Uint8Array(plain) };
 }
 
 export const pack = (obj: unknown) => enc.encode(JSON.stringify(obj));

@@ -10,6 +10,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
 import { bearerOf, credentialIdOf, newToken, parseToken, safeEqual } from "./secret.ts";
+import { recordChanges, shareEvents, type AuditMeta } from "./audit.ts";
 
 export const WEBRTC = "webrtc";
 export const DEFAULT_SIGNAL = "https://rechrome.pages.dev/";
@@ -71,9 +72,23 @@ export async function writeShares(config: ShareConfig, path = SHARES_FILE): Prom
 
 /**
  * Read-modify-write under a lock directory, so the daemon (redeeming invites, noting device
- * use) and the CLI (allow, revoke, approve) can't drop each other's changes.
+ * use) and the CLI (allow, revoke, approve) can't drop each other's changes. What changed is
+ * recorded in the audit trail (audit.ts) as made by `audit.by` (this machine's terminal unless
+ * said otherwise).
  */
-export async function updateShares<T>(fn: (config: ShareConfig) => T | Promise<T>, path = SHARES_FILE): Promise<T> {
+export async function updateShares<T>(fn: (config: ShareConfig) => T | Promise<T>, path = SHARES_FILE, audit?: AuditMeta): Promise<T> {
+  return withFileLock(path, async () => {
+    const config = await readShares(path);
+    const before = structuredClone(config);
+    const result = await fn(config);
+    await writeShares(config, path);
+    recordChanges(shareEvents(before, config), path, audit);
+    return result;
+  });
+}
+
+/** Run `fn` holding `<path>.lock` (a directory: atomic to create on every platform). */
+export async function withFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
   const lock = `${path}.lock`;
   await mkdir(join(path, ".."), { recursive: true });
   for (;;) {
@@ -86,12 +101,8 @@ export async function updateShares<T>(fn: (config: ShareConfig) => T | Promise<T
     }
   }
   await writeFile(join(lock, "owner"), JSON.stringify({ pid: process.pid, at: Date.now() }));
-  try {
-    const config = await readShares(path);
-    const result = await fn(config);
-    await writeShares(config, path);
-    return result;
-  } finally { await rm(lock, { recursive: true, force: true }); }
+  try { return await fn(); }
+  finally { await rm(lock, { recursive: true, force: true }); }
 }
 
 async function staleLock(lock: string): Promise<boolean> {
@@ -174,19 +185,22 @@ export function inviteLink(share: Share, origin: string): string {
 export type Credential = { share: Share; kind: "invite"; token: string } | { share: Share; kind: "device"; token: string; device: Device };
 
 const bearerCache = new Map<string, string>();
+/** "" for a token that doesn't parse (a hand-edited shares.json): it matches nothing, and one bad
+ *  entry can't turn every request on every listener into a 500. */
 const cachedBearer = (token: string) => {
   let b = bearerCache.get(token);
-  if (!b) { b = bearerOf(token); bearerCache.set(token, b); }
+  if (b === undefined) { try { b = bearerOf(token); } catch { b = ""; } bearerCache.set(token, b); }
   return b;
 };
+const matches = (token: string, bearer: string) => { const b = cachedBearer(token); return !!b && safeEqual(b, bearer); };
 
 /** The share credential an HTTP bearer belongs to, if any. */
 export function credentialForBearer(config: ShareConfig, bearer: string | null | undefined): Credential | null {
   if (!bearer) return null;
   for (const share of config.shares) {
-    if (safeEqual(cachedBearer(share.invite), bearer)) return { share, kind: "invite", token: share.invite };
+    if (matches(share.invite, bearer)) return { share, kind: "invite", token: share.invite };
     for (const device of share.devices)
-      if (safeEqual(cachedBearer(device.token), bearer)) return { share, kind: "device", token: device.token, device };
+      if (matches(device.token, bearer)) return { share, kind: "device", token: device.token, device };
   }
   return null;
 }
@@ -261,7 +275,7 @@ export function redeemInvite(config: ShareConfig, shareId: string, name: string,
   const token = newToken("device");
   const device: Device = {
     id: credentialIdOf(token),
-    name: (name || "device").replace(/[^\w .@-]/g, "").slice(0, 40) || "device",
+    name: (name || "device").replace(/[^\w .:@-]/g, "").trim().slice(0, 40) || "device",
     token, addedAt: now, approved: !share.approve,
   };
   share.devices.push(device);

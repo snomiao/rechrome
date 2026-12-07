@@ -1,13 +1,14 @@
-// The invite page (rechrome.pages.dev/share/#rech1_invite_…): what this link gives, before anyone reaches the
-// CLI. It connects like `rech connect` does (same room, same sealed channel), asks for /ping and
-// shows the answer; it never redeems the invite. Bundled to public/invite.js, which is committed
-// since Pages has no build step: `bun run build-invite-page`.
-import { transcriptHash, randomHex } from "./e2e.ts";
-import { SealedChannel, SignalSocket, signalSocketUrl } from "./rtc-channel.ts";
-import { base58, parseToken } from "./token.ts";
+// What an invite link gives, before anyone redeems it: the share page (public/share/, see
+// share-page-ui.ts) connects like `rech connect` does (same room, same sealed channel), asks for
+// /ping and shows the answer as text. Checking never redeems the invite.
+import { ConnectError, ShareClient, deriveRoom } from "./share-client.ts";
+
+export { deriveRoom };
 
 export type PingInfo = {
   share?: string; kind?: "invite" | "device"; expiresAt?: number; profiles?: string[] | "*";
+  /** The host computer's name (daemons from this page's release on). */
+  host?: string;
   device?: { id: string; name: string; approved: boolean };
   invite?: { state: "open" | "used" | "expired"; maxDevices: number; used: number; expiresAt?: number };
   profileInfo?: { key: string; name: string; registered: boolean }[];
@@ -23,97 +24,34 @@ export type InviteResult =
 
 const NO_PROOF = "The host couldn't prove it holds this link's secret, so nothing it sent is shown.";
 
-async function hkdf(token: string, label: string, bytes: number): Promise<Uint8Array> {
-  const parsed = parseToken(token);
-  if (!parsed.ok) throw new Error("not a complete rech1_ link");
-  const key = await crypto.subtle.importKey("raw", parsed.secret as BufferSource, "HKDF", false, ["deriveBits"]);
-  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: new TextEncoder().encode(`rech/${label}`) }, key, bytes * 8));
+/** What a failed connection means for the invite's status line. */
+export function inviteFailure(error: unknown, hostSeen: boolean): InviteResult {
+  if (!(error instanceof ConnectError)) return { state: "failed", reason: error instanceof Error ? error.message : String(error) };
+  if (error.code === "offline") return { state: "offline" };
+  if (error.code === "no-proof") return { state: "failed", reason: NO_PROOF };
+  if (error.code === "refused") return { state: "failed", reason: error.step === "signal" && /refused/.test(error.message) ? "The signal server refused this link." : error.message };
+  return hostSeen ? { state: "no-path" } : { state: "unknown" };
 }
 
-/** secret.ts's roomOf and roomAuthOf, on WebCrypto. */
-export async function deriveRoom(token: string): Promise<{ room: string; auth: string }> {
-  const auth = Array.from(await hkdf(token, "auth", 32), b => b.toString(16).padStart(2, "0")).join("");
-  return { room: base58(await hkdf(token, "room", 12), 17), auth };
+/** /ping over a connected client; the client stays open (the page redeems over it next). */
+export async function pingInvite(client: ShareClient): Promise<InviteResult> {
+  try {
+    const { status, data } = await client.call("GET", "/ping");
+    if (status !== 200 || !data || data.error) return { state: "failed", reason: data?.error ?? `The host answered ${status}.` };
+    return { state: "online", info: data };
+  } catch (error) {
+    return { state: "failed", reason: client.connected ? (error instanceof Error ? error.message : String(error)) : "The connection to the host was lost." };
+  }
 }
 
 export async function fetchInviteInfo(token: string, opts: { signal: string; RTCPeerConnection?: any; timeoutMs?: number; onHost?: () => void }): Promise<InviteResult> {
-  let derived: { room: string; auth: string };
-  try { derived = await deriveRoom(token); }
-  catch (error) { return { state: "failed", reason: error instanceof Error ? error.message : String(error) }; }
-  const RTC = opts.RTCPeerConnection ?? (globalThis as any).RTCPeerConnection;
-  let sock: SignalSocket | undefined, pc: any, channel: SealedChannel | undefined;
-  let hostSeen = false, confirmed = false;
-  return new Promise<InviteResult>(resolve => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const done = (result: InviteResult) => {
-      clearTimeout(timer);
-      resolve(result);
-      sock?.close(); channel?.close();
-      try { pc?.close(); } catch {}
-    };
-    const gaveUp = () => done(confirmed ? { state: "failed", reason: "The connection to the host was lost." } : hostSeen ? { state: "no-path" } : { state: "unknown" });
-    timer = setTimeout(gaveUp, opts.timeoutMs ?? 20_000);
-
-    const ask = () => {
-      const id = randomHex(8);
-      const chunks: Uint8Array[] = [];
-      let status = 0;
-      channel!.onFrame = f => {
-        if (f?.id !== id) return;
-        if (f.t === "res") status = f.status;
-        else if (f.t === "data" && typeof f.b64 === "string") chunks.push(Uint8Array.from(atob(f.b64), c => c.charCodeAt(0)));
-        else if (f.t === "end") {
-          let body: any = null;
-          try { body = JSON.parse(new TextDecoder().decode(Uint8Array.from(chunks.flatMap(c => [...c])))); } catch {}
-          if (f.error || status !== 200 || !body) done({ state: "failed", reason: body?.error ?? f.error ?? `The host answered ${status}.` });
-          else done({ state: "online", info: body });
-        }
-      };
-      void channel!.sendFrame({ t: "req", id, method: "GET", path: "/ping" });
-    };
-
-    const onOffer = (m: any) => {
-      if (!RTC) return gaveUp();
-      pc = new RTC({ iceServers: Array.isArray(m.ice) ? m.ice : [] });
-      pc.onicecandidate = (e: any) => { if (e.candidate?.candidate) sock!.send({ type: "candidate", candidate: { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid } }); };
-      pc.onconnectionstatechange = () => { if (pc.connectionState === "failed") gaveUp(); };
-      const th = (async () => {
-        await pc.setRemoteDescription({ type: "offer", sdp: m.sdp });
-        await pc.setLocalDescription(await pc.createAnswer());
-        sock!.send({ type: "answer", sdp: pc.localDescription.sdp });
-        return transcriptHash(m.sdp, pc.localDescription.sdp);
-      })();
-      th.catch(() => done({ state: "failed", reason: NO_PROOF }));
-      pc.ondatachannel = (e: any) => {
-        channel = new SealedChannel(e.channel, "client");
-        channel.onClose = () => { if (confirmed) gaveUp(); };
-        const ready = async () => {
-          try {
-            await channel!.setKeys(token, await th);
-            if (!(await channel!.confirm())) return done({ state: "failed", reason: NO_PROOF });
-          } catch { return done({ state: "failed", reason: NO_PROOF }); }
-          confirmed = true;
-          ask();
-        };
-        if (e.channel.readyState === "open") void ready(); else e.channel.onopen = ready;
-      };
-    };
-
-    sock = new SignalSocket(signalSocketUrl(opts.signal, derived.room), { role: "client", auth: derived.auth }, m => {
-      if (m.type === "welcome") {
-        if (m.hostPresent === false) return done({ state: "offline" });
-        hostSeen = true;
-        opts.onHost?.();
-      } else if (m.type === "host-leave") { if (!confirmed) done({ state: "offline" }); }
-      else if (m.type === "offer" && typeof m.sdp === "string" && !pc) onOffer(m);
-      else if (m.type === "candidate" && m.candidate && pc) pc.addIceCandidate(m.candidate).catch(() => {});
-    }, code => {
-      if (code === 4404) done({ state: "offline" });
-      else if (code === 1008) done({ state: "failed", reason: "The signal server refused this link." });
-      else if (!confirmed) gaveUp();
-    });
-    sock.open().catch(() => done({ state: "unknown" }));
-  });
+  const client = new ShareClient(token, opts.signal, { RTCPeerConnection: opts.RTCPeerConnection, timeoutMs: opts.timeoutMs ?? 20_000, onProgress: p => { if (p === "host") opts.onHost?.(); } });
+  try {
+    await client.connect();
+    return await pingInvite(client);
+  } catch (error) {
+    return inviteFailure(error, client.diag.hostSeen);
+  } finally { client.close(); }
 }
 
 const when = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
@@ -130,8 +68,8 @@ export function inviteLines(r: InviteResult): { text: string; list?: boolean }[]
   if (info.invite) {
     const { state, used, maxDevices, expiresAt } = info.invite;
     if (state === "open") out.push({ text: `Invite: open, ${used} of ${maxDevices} device${maxDevices === 1 ? "" : "s"} joined${expiresAt ? `, expires ${when(expiresAt)}` : ""}` });
-    if (state === "used") out.push({ text: "Invite: already used, so the command won't work. Ask the host for a fresh one; if you didn't use it, tell them, since someone else did." });
-    if (state === "expired") out.push({ text: "Invite: expired unused, so the command won't work. Ask the host for a fresh one." });
+    if (state === "used") out.push({ text: "Invite: already used, so it can't connect anything else. Ask the host for a fresh one; if you didn't use it, tell them, since someone else did." });
+    if (state === "expired") out.push({ text: "Invite: expired unused, so it can't connect anything. Ask the host for a fresh one." });
   }
   if (info.device) out.push({ text: `This is the link of device ${info.device.name}${info.device.approved ? "" : ", still waiting for the host's approval"}.` });
   if (info.profileInfo) {
@@ -158,14 +96,5 @@ export function renderInvite(el: any, r: InviteResult, doc: any): void {
     const row = doc.createElement("div");
     row.textContent = line.list ? `  • ${line.text}` : line.text;
     el.append(row);
-  }
-}
-
-if (typeof document !== "undefined") {
-  const match = /^#(rech1_(?:(?:invite|reusable)_)?[1-9A-HJ-NP-Za-km-z]{28})$/.exec(location.hash);
-  const el = document.getElementById("host-status");
-  if (match && el) {
-    void fetchInviteInfo(match[1]!, { signal: `${location.origin}/`, onHost: () => { el.textContent = "● Host online, getting details…"; } })
-      .then(result => renderInvite(el, result, document));
   }
 }

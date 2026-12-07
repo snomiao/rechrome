@@ -1,15 +1,17 @@
 import { receiveUpload, readRequestJson } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
-import { readListeners, listenerAddress, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, type Listener } from "./listeners.ts";
+import { readListeners, listenerAddress, listenerUrl, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
+import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
+import { appendAudit, auditArgs, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
 import { windowsSessionWarning } from "./daemon-manager.ts";
 import { createHash, randomBytes, X509Certificate } from "crypto";
 import { mkdirSync, lstatSync, statSync, chmodSync, unlinkSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
 import { join, resolve, relative, isAbsolute, sep } from "path";
-import { tmpdir } from "os";
+import { tmpdir, hostname } from "os";
 import {
   log,
   parseUrl,
@@ -27,7 +29,14 @@ import {
   chromeDataAccessHint,
   inspectWindowsSession,
   interactiveServeHint,
+  writeTokenRegistry,
+  detectListenChoices,
+  chooseListenAddress,
+  freeListenerPort,
+  addRtcListenerTo,
+  rechromeVersion,
 } from "./rechrome.ts";
+import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 
@@ -684,7 +693,11 @@ export async function serve() {
   }
   // The daemon owns logs/ and output/, so it migrates them before writing anything.
   const migrated = migrateLegacyDataDir();
-  const url = await getOrCreateUrl();
+  // Host configuration and the client's selected share are independent. In
+  // particular, starting a host must not replace a saved WebRTC device link.
+  const initialConfig = await readListeners();
+  const primary = initialConfig?.listeners.find(l => l.profiles === "*") ?? initialConfig?.listeners[0];
+  const url = primary ? listenerUrl(primary) : await getOrCreateUrl();
   const { key, port } = parseUrl(url);
 
   const workDir = join(RECH_DIR, "output");
@@ -742,8 +755,30 @@ export async function serve() {
   // Shares (shares.json) are reloaded with the listeners below. sessionOwners remembers which
   // credential drove each session, for `rech session ls` and for closing a revoked share's sessions.
   let shares: ShareConfig = { version: 1, shares: [] };
+  // Admin access (admin.ts, ~/.rechrome/admin.json): the hosted settings page's own tokens,
+  // sockets and rooms. Reloaded with the shares below.
+  let admin: AdminConfig = emptyAdmin();
   const sessionOwners = new Map<string, { owner: string; label: string; profile?: string; name: string; lastUsed: number }>();
   const deviceSeen = new Map<string, number>();
+  // The audit trail (audit.ts, ~/.rechrome/audit.jsonl): what each client did, for the Audit tab.
+  // Every string also goes through the masker of values filled or read this session.
+  let auditFailure = "";
+  const audit = (entry: NewAuditEntry) => appendAudit(entry, {
+    // Values filled or read this session, and every listener key (a client may paste one into a command).
+    mask: text => [...policies.values()].reduce((t, l) => l.key && l.key.length >= 16 ? t.replaceAll(l.key, "[redacted:listener-key]") : t, secretMasker.mask(text)),
+    onError: error => { const m = String(error); if (m !== auditFailure) log(`audit: could not write the audit trail: ${m}`); auditFailure = m; },
+  });
+  // Unknown keys are recorded at most once per address every UNKNOWN_KEY_EVERY_MS, with how many
+  // more came meanwhile, so a flood of junk requests can't rotate the real history out.
+  const UNKNOWN_KEY_EVERY_MS = 10_000;
+  const unknownKeys = new Map<string, { at: number; skipped: number }>();
+  const auditUnknownKey = (entry: NewAuditEntry) => {
+    const now = Date.now(), key = `${entry.listener}|${entry.addr ?? ""}`, seen = unknownKeys.get(key);
+    if (seen && now - seen.at < UNKNOWN_KEY_EVERY_MS) { seen.skipped++; return; }
+    unknownKeys.set(key, { at: now, skipped: 0 });
+    if (unknownKeys.size > 1024) for (const [k, v] of unknownKeys) if (now - v.at >= UNKNOWN_KEY_EVERY_MS) unknownKeys.delete(k);
+    audit({ ...entry, ...(seen?.skipped ? { detail: `${seen.skipped} more like it from here since the last entry` } : {}) });
+  };
   const noteDeviceUse = (cred: Credential & { kind: "device" }) => {
     const now = Date.now();
     if (now - (deviceSeen.get(cred.device.id) ?? cred.device.lastSeen ?? 0) < 10 * 60_000) return;
@@ -764,9 +799,73 @@ export async function serve() {
     try { return new Set(readdirSync(tmpSocketRoot()).filter(f => f.endsWith(".sock")).map(f => f.slice(0, -5))); } catch { return new Set<string>(); }
   };
 
-  const handle = async (req: Request, initialListener: Listener, remoteAddr: () => string): Promise<Response> => {
+  // What the management API (manage-api.ts) needs from this daemon. `management` is the listener
+  // the request came in on; UI remote control runs through it like a local client would.
+  const manageCtx = (management: Listener, caller: ManageCtx["caller"]): ManageCtx => ({
+    caller,
+    hostname: hostname().replace(/\.local$/, ""),
+    reloadAdmin: () => reloadAdmin(),
+    freeAdminPort: () => {
+      const used = admin.transports.flatMap(t => t.kind === "http" ? [{ port: t.port }] : []);
+      return freeListenerPort({ listeners: [...policies.values(), ...used] as Listener[] });
+    },
+    version: rechromeVersion(),
+    readRegistry: () => readTokenRegistry(),
+    writeRegistry: registry => writeTokenRegistry(registry),
+    readChromeProfiles: () => readChromeProfileCache(),
+    listenChoices: () => detectListenChoices(),
+    chooseListenAddress,
+    freeListenerPort: config => freeListenerPort(config),
+    addRtcListener: addRtcListenerTo,
+    managedProfilesDir: join(RECH_DIR, "profiles"),
+    sessions: () => {
+      const live = liveSessions();
+      return [...sessionOwners.entries()]
+        .map(([id, o]) => ({ id, name: o.name, profile: o.profile, client: o.label, owner: o.owner, lastUsed: o.lastUsed, live: live.has(id) }))
+        .sort((a, b) => b.lastUsed - a.lastUsed);
+    },
+    closeSession: id => {
+      if (!sessionOwners.has(id) && !liveSessions().has(id)) return false;
+      sessionOwners.delete(id);
+      const [bin, ...binArgs] = splitCommand(resolvePlaywrightCli());
+      try { Bun.spawn([bin, ...binArgs, "close", `-s=${id}`], { cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true, env: playwrightCliEnv() }); } catch {}
+      log(`closed session ${id} from the web UI`);
+      return true;
+    },
+    run: async (profile, session, args) => {
+      const entry = (await readTokenRegistry())[profile];
+      if (!entry) throw new Error(`"${profile}" is not registered`);
+      const env: Record<string, string> = {
+        PLAYWRIGHT_MCP_PROFILE_DIRECTORY: entry.profileDir,
+        PLAYWRIGHT_MCP_EXTENSION_ID: entry.extensionId,
+        PLAYWRIGHT_MCP_EXTENSION_TOKEN: entry.token,
+        ...(entry.userDataDir ? { PLAYWRIGHT_MCP_USER_DATA_DIR: entry.userDataDir } : {}),
+        ...(entry.loadExtension ? { PLAYWRIGHT_MCP_LOAD_EXTENSION: entry.loadExtension } : {}),
+      };
+      const res = await handle(new Request("http://127.0.0.1/run", {
+        method: "POST",
+        headers: { authorization: `Bearer ${management.key}`, "content-type": "application/json" },
+        body: JSON.stringify({ args: [...args, `-s=${session}`], identity: { key: "rech-ui", label: "settings", profile }, env }),
+      }), management, () => "settings");
+      return await res.json();
+    },
+    outputDir: workDir,
+    chromeAccessProblem: () => chromeAccessProblem,
+    reloadShares: () => reloadShares(),
+  });
+
+  const handle = async (req: Request, initialListener: Listener, remoteAddr: () => string, socketAddr?: () => string | undefined): Promise<Response> => {
       let listener = initialListener;
       const reqUrl = new URL(req.url);
+      // Where this request came from, for the audit trail: the transport and the peer's address
+      // (with what a proxy in front says it forwarded for).
+      const peerOf = (): Pick<NewAuditEntry, "listener" | "transport" | "addr"> => {
+        const peer = socketAddr?.();
+        const transport = transportOf(initialListener.host, peer, req.headers);
+        const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 64);
+        const addr = transport === "webrtc" || !peer ? undefined : forwarded && forwarded !== peer ? `${forwarded} via ${peer}` : peer;
+        return { listener: initialListener.name, transport, ...(addr ? { addr } : {}) };
+      };
       const prefix = normalizePrefix(listener.prefix);
       // Accept the path with or without the prefix, so a proxy works whether it keeps the
       // mount path (target .../rechrome) or strips it (bare port). The key, not the prefix,
@@ -780,11 +879,26 @@ export async function serve() {
       // share credential (an invite or a device, see shares.ts) offered on this transport. A
       // share narrows the listener to the share's own profiles.
       const presented = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+      // An admin key (admin.ts) only ever reaches the settings API on its own sockets and rooms:
+      // it may mint profile access, but is never itself a way into a profile or a browser session.
+      const adminCred = presented && !safeEqual(presented, listener.key) ? adminCredentialForBearer(admin, presented) : null;
+      if (adminCred) {
+        const message = "This is a management key for the settings page (rechrome.pages.dev/admin); it never opens a browser session. Make a share for that: rech share <profile>.";
+        if (reqUrl.pathname === "/run") audit({ kind: "command", ...peerOf(), auth: "admin", admin: { id: adminCred.grant.id, label: adminCred.grant.label }, result: "refused", reason: "an admin key never drives a browser" });
+        return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, error: message }, { status: 403 });
+      }
       const cred = presented && !safeEqual(presented, listener.key) ? credentialForBearer(shares, presented) : null;
       if (cred) {
         const route = reqUrl.pathname === "/ping" ? "ping" : reqUrl.pathname === "/redeem" ? "redeem" : "use";
         const denial = authorizeCredential(cred, listener.name, route);
-        if (denial) return Response.json({ status: 1, stdout: "", stderr: `[rech] ${denial.message}\n`, error: denial.message, pending: denial.pending }, { status: denial.status });
+        if (denial) {
+          // A refused use of a share credential is worth seeing: a revoked device still trying, or a
+          // used invite tried again (the link leaked).
+          const who = { share: { id: cred.share.id, label: cred.share.label }, ...(cred.kind === "device" ? { auth: "device" as const, device: { id: cred.device.id, name: cred.device.name } } : { auth: "invite" as const }) };
+          if (route === "use" && reqUrl.pathname === "/run") audit({ kind: "command", ...peerOf(), ...who, result: "refused", reason: denial.message });
+          else if (route === "redeem") audit({ kind: "share", event: "invite-refused", ...peerOf(), ...who, result: "refused", reason: denial.message });
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${denial.message}\n`, error: denial.message, pending: denial.pending }, { status: denial.status });
+        }
         if (cred.kind === "device") noteDeviceUse(cred);
         listener = { ...listener, key: presented, profiles: cred.share.profiles };
       }
@@ -797,12 +911,26 @@ export async function serve() {
         if (cred?.kind !== "invite") return Response.json({ error: "Only an invite link can be redeemed." }, { status: 400 });
         const { name } = await req.json().catch(() => ({})) as { name?: string };
         try {
-          const device = await updateShares(config => redeemInvite(config, cred.share.id, String(name ?? "")));
+          const device = await updateShares(config => redeemInvite(config, cred.share.id, String(name ?? "")), undefined, { by: { kind: "invite" }, extra: peerOf() });
           // Open the device's room now, not on the next 1 s reload: the client uses it right away.
           await reloadShares().catch(error => log(`shares.json reload rejected; previous shares retained: ${error}`));
           log(`share ${cred.share.label}: invite redeemed by device ${device.id} (${device.name})${device.approved ? "" : ", waiting for approval"}`);
           return Response.json({ token: device.token, device: { id: device.id, name: device.name, approved: device.approved }, share: cred.share.label, profiles: cred.share.profiles });
-        } catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 403 }); }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          audit({ kind: "share", event: "invite-refused", ...peerOf(), auth: "invite", share: { id: cred.share.id, label: cred.share.label }, result: "refused", reason: message });
+          return Response.json({ error: message }, { status: 403 });
+        }
+      }
+
+      // The management API behind the rechrome settings app (ui/src-tauri): only on the local
+      // management listener, never through a share credential or a scoped/remote listener. No page
+      // is served to browsers: the settings window holds the key, not a browser tab.
+      if (reqUrl.pathname.startsWith("/api/")) {
+        if (cred || !canManage(listener)) return new Response("rech server: nothing at this path\n", { status: 404 });
+        const denied = authCheck(req, key);
+        if (denied) return denied;
+        return handleManageApi(req, reqUrl.pathname, manageCtx(listener, { kind: "local" }));
       }
 
       if (reqUrl.pathname === "/profiles") {
@@ -872,9 +1000,9 @@ export async function serve() {
         if (scoped || !reqUrl.searchParams.get("deep"))
           return Response.json({
             ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem,
-            ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError } : {}),
+            ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError, adminApi: 1 } : {}),
             ...(cred ? {
-              share: cred.share.label, kind: cred.kind, ...(cred.kind === "device" ? { device: { id: cred.device.id, name: cred.device.name, approved: cred.device.approved } } : { invite: inviteState(cred.share) }), expiresAt: cred.share.expiresAt,
+              share: cred.share.label, kind: cred.kind, host: hostname().replace(/\.local$/, ""), ...(cred.kind === "device" ? { device: { id: cred.device.id, name: cred.device.name, approved: cred.device.approved } } : { invite: inviteState(cred.share) }), expiresAt: cred.share.expiresAt,
               profileInfo: await profileInfo(cred.share.profiles), sessions: shareSessions(cred.share, sessionOwners, liveSessions()),
             } : {}),
           });
@@ -908,16 +1036,39 @@ export async function serve() {
       // reused by another with a different prefix) must fail loudly, not look like a live daemon.
       if (reqUrl.pathname !== "/run") return reqUrl.pathname === "/" ? new Response("rech server\n") : new Response("rech server: nothing at this path\n", { status: 404 });
       const denied = authCheck(req, key);
-      if (denied) return denied;
+      if (denied) {
+        auditUnknownKey({ kind: "command", ...peerOf(), auth: "unknown", result: "refused", reason: presented ? "a key this machine doesn't know (revoked, rotated or wrong)" : "no key" });
+        return denied;
+      }
       markActivity(); // a real command: this serve is not idle
       let runDone = () => {};
       const running = new Promise<void>((r) => { runDone = r; });
       runsInFlight.set(running, undefined); // dir not known yet: holds every text download
-      try { return await (async () => {
+      // This command's audit entry, filled in as it is resolved and written once it is answered.
+      const started = Date.now();
+      const rec: NewAuditEntry = {
+        kind: "command", ...peerOf(),
+        ...(cred?.kind === "device" ? { auth: "device" as const, share: { id: cred.share.id, label: cred.share.label }, device: { id: cred.device.id, name: cred.device.name } } : { auth: "listener" as const }),
+      };
+      let typedValues: string[] = [];
+      // Typed text never reaches the log or the audit trail, even inside an error message.
+      const maskTyped = (text: string) => typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text);
+      try {
+      const res = await (async () => {
 
       let body: any;
       try { body = await readRequestJson(req); }
       catch { return Response.json({ status: 1, stdout: "", stderr: "Invalid JSON or request exceeds 3 MiB\n" }, { status: 400 }); }
+      {
+        const raw: unknown[] = Array.isArray(body) ? body : Array.isArray(body?.args) ? body.args : [];
+        const shown = auditArgs(raw.filter((a): a is string => typeof a === "string" && !a.startsWith("-s=")));
+        typedValues = shown.typedValues;
+        rec.cmd = shown.args[0] ?? "";
+        rec.args = shown.args.slice(1);
+        if (SECRET_COMMANDS.has(rec.cmd)) rec.secret = true;
+        if (typeof body?.identity?.profile === "string") rec.profile = body.identity.profile.slice(0, 200);
+        if (typeof body?.identity?.label === "string") rec.client = body.identity.label.slice(0, 200);
+      }
       let scopedProfile: string | undefined;
       let profileEnv: Record<string, string> = {};
       if (scoped) {
@@ -1010,6 +1161,9 @@ export async function serve() {
         return true;
       });
       const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
+      rec.session = namespacedSession;
+      rec.profile = scopedProfile ?? rec.profile ?? clientEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
+      rec.client ??= clientName || undefined;
       // Track --isolate sessions so the idle-TTL reaper can close them later.
       const nowMs = Date.now();
       sessionOwners.set(namespacedSession, { owner, label: cred ? `${cred.share.label}/${(cred as any).device?.name ?? ""}` : clientName, profile: scopedProfile ?? (body as any)?.identity?.profile, name: clientSession || "default", lastUsed: nowMs });
@@ -1034,7 +1188,7 @@ export async function serve() {
         log(`exit: ${reply.status} | audio`);
         return Response.json(reply);
       }
-      log(`run: rech ${filteredArgs.join(" ")} (session=${namespacedSession})`);
+      log(`run: rech ${[rec.cmd, ...rec.args ?? []].join(" ")} (session=${namespacedSession})`);
 
       // fill-secret: the value arrives in body.secret, never in args; it is handed to the live
       // session over its socket (no child argv) and never logged. See fill-secret.ts.
@@ -1065,6 +1219,7 @@ export async function serve() {
           const { host, value } = await readSecretOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, ref, allowDomains });
           if (!value) throw new Error(`read-secret: ${ref} on ${host} is empty`);
           secretMasker.add(value, Infinity);
+          rec.host = host;
           log(`exit: 0 | read-secret ${ref} on ${host} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
         } catch (error) {
@@ -1081,6 +1236,7 @@ export async function serve() {
           const { host, value } = await readStorageOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, area, key, path, allowDomains, gotoUrl });
           if (!value) throw new Error(`read-storage: ${area} ${key} on ${host} is empty`);
           secretMasker.add(value, Infinity);
+          rec.host = host;
           log(`exit: 0 | read-storage ${area} ${key}${path.length ? " " + path.join(".") : ""} on ${host} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
         } catch (error) {
@@ -1097,6 +1253,7 @@ export async function serve() {
           const { domain: dom, value } = await readCookieOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, name, domain, allowDomains });
           if (!value) throw new Error(`read-cookie: ${name} for ${dom} is empty`);
           secretMasker.add(value, Infinity);
+          rec.host = dom;
           log(`exit: 0 | read-cookie ${name} for ${dom} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
         } catch (error) {
@@ -1115,6 +1272,7 @@ export async function serve() {
           const { host, captured } = await readHeadersOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, allowDomains, seconds, gotoUrl });
           const name = `read-headers-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
           await Bun.write(join(runWorkDir, name), readHeadersEvidence(captured, t => secretMasker.mask(t)));
+          rec.host = host;
           log(`exit: 0 | read-headers ${allowDomains.join(",")} (${captured.length} responses, ${seconds}s window, header values redacted)`);
           return Response.json({ status: 0, stdout: `[rech] read-headers: captured ${captured.length} responses on ${host} to ${name}\n`, stderr: "", files: [(outputPrefix + name).replaceAll("\\", "/")] });
         } catch (error) {
@@ -1208,6 +1366,7 @@ export async function serve() {
         } catch (error) {
           if (!(error instanceof ProfileResolutionError)) throw error;
           log(`refused unresolvable profile "${error.profile}" (session=${namespacedSession})`);
+          rec.result = "refused";
           return Response.json({ status: 1, stdout: "", stderr: error.message, files: [] });
         }
         if (resolved !== passthroughEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY)
@@ -1230,6 +1389,7 @@ export async function serve() {
           ? `[rech] profile "${requested}" has no extension token on this machine, so rech would open a separate headless browser instead of your Chrome. Refusing.\n  Register it: rech setup --profile ${JSON.stringify(requested)}\n  ${known}\n`
           : `[rech] no Chrome profile selected, so rech would open a separate headless browser instead of your Chrome. Refusing.\n  Pick one: rech --profile <email> open <url>, or add ?profile=<email> to RECHROME_URL\n  ${known}\n`;
         log(`refused open without a profile (session=${namespacedSession}, requested=${requested ?? "-"})`);
+        rec.result = "refused";
         return Response.json({ status: 1, stdout: "", stderr, files: [] });
       }
 
@@ -1284,7 +1444,12 @@ export async function serve() {
         const result = await receiveUpload({
           // The management key can already run any code, so uploads need no extra opt-in there.
           policy: listener.uploads === false ? undefined : listener.uploads ?? {}, payload: body.upload, args: filteredArgs,
-          audit: event => log(`upload: ${JSON.stringify({ listener: listener.name, profile: scopedProfile ?? body.identity?.profile ?? null, ...event })}`),
+          audit: event => {
+            log(`upload: ${JSON.stringify({ listener: listener.name, profile: scopedProfile ?? body.identity?.profile ?? null, ...event })}`);
+            rec.upload = { name: event.name, size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
+            if (event.origin) rec.url = event.origin;
+            if (event.result === "rejected") rec.result = "refused";
+          },
           run: async uploadArgs => {
             const child = Bun.spawn([bin, ...binArgs, ...uploadArgs, `-s=${namespacedSession}`], {
               cwd: runWorkDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, env: playwrightCliEnv(childEnv),
@@ -1382,7 +1547,8 @@ export async function serve() {
       stdout = maskPasswordLines(secretMasker.mask(stdout));
       stderr = maskPasswordLines(secretMasker.mask(stderr));
       if (withheld) { stdout = withholdSnapshots(stdout, withheld); stderr = withholdSnapshots(stderr, withheld); }
-      log(`exit: ${status}${stdout.trim() ? ` | ${stdout.trim().slice(0, 200)}` : ""}`);
+      log(`exit: ${status}${stdout.trim() ? ` | ${maskTyped(stdout.trim()).slice(0, 200)}` : ""}`);
+      rec.url = pageUrlOf(rawOutput) ?? rec.url;
 
       // Relay self-heal (see notes at SESSION_CLOSE_TIMEOUTS). A command that RETURNS usually
       // proves the relay answered — but NOT when the CLI short-circuited locally without ever
@@ -1501,7 +1667,26 @@ export async function serve() {
         // a cross-OS daemon↔client (e.g. Windows daemon serving a Linux container client).
         files: outputFiles.map((p) => (outputPrefix + p).replaceAll("\\", "/")),
       });
-      })(); } finally { runsInFlight.delete(running); runDone(); }
+      })();
+      await recordRun(rec, res, started, maskTyped);
+      return res;
+      } catch (error) {
+        audit({ ...rec, result: "error", reason: maskTyped(error instanceof Error ? error.message : String(error)).split("\n")[0], ms: Date.now() - started });
+        throw error;
+      } finally { runsInFlight.delete(running); runDone(); }
+  };
+  /** Write a command's audit entry from its answer: ok, error (with the first line of why) or refused. */
+  const recordRun = async (rec: NewAuditEntry, res: Response, started: number, maskTyped: (text: string) => string) => {
+    const reply = await res.clone().json().catch(() => null) as { status?: number; stdout?: string; stderr?: string; error?: string; files?: string[] } | null;
+    const failed = reply?.status !== 0 || /^### Error\b/m.test(reply?.stdout ?? "");
+    const result = rec.result ?? (res.status === 401 || res.status === 403 ? "refused" : failed ? "error" : "ok");
+    // Some failures come back on stdout only ("The browser '…' is not open"): use its first line,
+    // but never from a ### section (they echo the code that ran, typed text included).
+    const plain = (reply?.stdout ?? "").trimStart();
+    const why = result === "ok" ? undefined : whyOf(`${reply?.error ?? ""}\n${reply?.stderr ?? ""}\n${/^### Error\b/m.test(reply?.stdout ?? "") ? reply!.stdout!.slice(reply!.stdout!.search(/^### Error\b/m)) : ""}`)
+      ?? (plain && !plain.startsWith("###") ? whyOf(plain.split("\n")[0]!) : undefined);
+    const files = reply?.files?.map(f => f.split("/").pop()!).filter(Boolean);
+    audit({ ...rec, result, ...(why ? { reason: maskTyped(why) } : {}), ...(files?.length ? { files } : {}), ms: Date.now() - started });
   };
 
   // WebRTC: the same handler, reached over an encrypted DataChannel. Each request carries the
@@ -1519,6 +1704,122 @@ export async function serve() {
     headers.set("Authorization", `Bearer ${bearerOf(token)}`);
     return handle(new Request(req, { headers }), webrtcListener(listenerName), () => "webrtc");
   }, log);
+
+  // ---- admin access (admin.ts): the hosted settings page, on its own sockets and rooms ----------
+  // Nothing here goes through handle(): an admin socket or room answers /api/* and nothing else,
+  // and only to an admin key. Share credentials and listener keys are unknown here.
+  const localManagement = () => [...policies.values()].find(l => l.profiles === "*" && isLoopback(l.host));
+  const adminSeen = new Map<string, number>();
+  const noteAdminUse = (cred: AdminCredential) => {
+    if (cred.kind !== "browser") return;
+    const now = Date.now();
+    if (now - (adminSeen.get(cred.grant.id) ?? cred.browser.lastSeen ?? 0) < 10 * 60_000) return;
+    adminSeen.set(cred.grant.id, now);
+    void updateAdmin(c => { const g = c.grants.find(x => x.id === cred.grant.id); if (g?.browser) g.browser.lastSeen = now; })
+      .catch(error => log(`could not record admin use: ${error}`));
+  };
+  const adminHandle = async (req: Request, via: { name: string; prefix?: string; host?: string }, rtcToken?: string, socketAddr?: string): Promise<Response> => {
+    const peer = (): Pick<NewAuditEntry, "listener" | "transport" | "addr"> => ({
+      listener: via.name, transport: rtcToken ? "webrtc" : transportOf(via.host ?? "", socketAddr, req.headers), ...(!rtcToken && socketAddr ? { addr: socketAddr } : {}),
+    });
+    const origin = req.headers.get("origin");
+    const cors = origin && originAllowed(origin, admin) ? corsHeaders(origin, req) : undefined;
+    const reply = (res: Response) => { if (cors) for (const [k, v] of Object.entries(cors)) res.headers.set(k, v); res.headers.set("cache-control", "no-store"); return res; };
+    // A page from anywhere else is refused even with a key: only the settings page drives this.
+    if (origin && !cors) return new Response(`rech admin: pages from ${origin} may not use this. To allow one, add it to "origins" in ~/.rechrome/admin.json.\n`, { status: 403 });
+    if (req.method === "OPTIONS") return reply(new Response(null, { status: 204 }));
+    let path = new URL(req.url).pathname;
+    const prefix = normalizeAdminPrefix(via.prefix);
+    if (prefix !== "/" && path.startsWith(prefix)) path = "/" + path.slice(prefix.length);
+    if (!path.startsWith("/api/")) return reply(new Response("rech admin: nothing here; this address only serves the settings API (/api/)\n", { status: 404 }));
+    const presented = rtcToken ? bearerOf(rtcToken) : req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+    const cred = adminCredentialForBearer(admin, presented);
+    if (!cred) return reply(Response.json({ error: "Not an admin key for this machine: it was revoked or removed, or it belongs to another machine." }, { status: 401 }));
+    const route = path === "/api/redeem" ? "redeem" : "api";
+    const denial = authorizeAdmin(cred, route);
+    if (denial) return reply(Response.json({ error: denial.message }, { status: denial.status }));
+    if (route === "redeem") {
+      if (req.method !== "POST") return reply(Response.json({ error: "Redeem with POST." }, { status: 405 }));
+      const { name } = await req.json().catch(() => ({})) as { name?: string };
+      try {
+        const redeemed = await updateAdmin(c => redeemGrant(c, cred.grant.id, String(name ?? "")), undefined, { by: { kind: "invite" }, extra: peer() });
+        // Open the browser key's room now, not on the next 1 s reload: the page uses it right away.
+        await reloadAdmin().catch(error => log(`admin.json reload rejected: ${error}`));
+        log(`admin link ${redeemed.grant.label} opened by ${redeemed.name} via ${via.name}`);
+        return reply(Response.json({ token: redeemed.token, id: redeemed.grant.id, label: redeemed.grant.label, host: hostname().replace(/\.local$/, ""), machine: admin.machine ?? null }));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        // A second use of a single-use admin link: the link leaked.
+        audit({ kind: "admin", event: "link-refused", ...peer(), auth: "admin", admin: { id: cred.grant.id, label: cred.grant.label }, result: "refused", reason: message });
+        return reply(Response.json({ error: message }, { status: 403 }));
+      }
+    }
+    noteAdminUse(cred);
+    const management = localManagement();
+    if (!management) return reply(Response.json({ error: "This machine has no local management listener; run rech setup on it." }, { status: 503 }));
+    const res = await handleManageApi(req, path, manageCtx(management, { kind: "admin", grant: cred.grant.id }));
+    // Every change an admin key makes (reads are not recorded): who, from which key, and how it went.
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      const answer = res.ok ? null : await res.clone().json().catch(() => null) as { error?: string } | null;
+      audit({
+        kind: "admin", event: "api", ...peer(), auth: "admin",
+        admin: { id: cred.grant.id, label: cred.grant.label, ...(cred.kind === "browser" ? { name: cred.browser.name } : {}) },
+        detail: `${req.method} ${path.slice(0, 200)}`, result: res.ok ? "ok" : res.status === 401 || res.status === 403 ? "refused" : "error",
+        ...(answer?.error ? { reason: whyOf(answer.error) } : {}),
+      });
+    }
+    return reply(res);
+  };
+  const adminRtc = new WebrtcHost((req, token, listenerName) => adminHandle(req, { name: listenerName ?? "webrtc" }, token), log);
+  const adminServers = new Map<string, { server: ReturnType<typeof Bun.serve>; transport: AdminHttp }>();
+  const adminBindErrors = new Map<string, string>();
+  const adminAddress = (t: AdminHttp) => `${t.host.includes(":") ? `[${t.host}]` : t.host}:${t.port}`;
+  const reconcileAdmin = () => {
+    const wanted = new Map(admin.transports.filter((t): t is AdminHttp => t.kind === "http").map(t => [adminAddress(t), t]));
+    for (const [address, entry] of adminServers) {
+      if (!wanted.has(address)) { entry.server.stop(false); adminServers.delete(address); log(`admin: stopped serving ${address}`); }
+    }
+    for (const [address, transport] of wanted) {
+      const live = adminServers.get(address);
+      if (live) { live.transport = transport; continue; }
+      try {
+        if (servers.has(address)) throw new Error("a listener already uses this address");
+        const unsafe = adminHttpProblem(transport.host);
+        if (unsafe) throw new Error(unsafe);
+        const entry = { transport } as { server: ReturnType<typeof Bun.serve>; transport: AdminHttp };
+        entry.server = Bun.serve({
+          hostname: transport.host, port: transport.port,
+          error(err) { log(`admin: unhandled error: ${err.message}`); return Response.json({ error: err.message }, { status: 500 }); },
+          fetch: (req, server) => adminHandle(req, entry.transport, undefined, server.requestIP(req)?.address),
+        });
+        adminServers.set(address, entry);
+        adminBindErrors.delete(address);
+        log(`admin: settings API on ${address} (${transport.name})`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (adminBindErrors.get(address) !== message) log(`admin: can't serve "${transport.name}" on ${address}: ${message}`);
+        adminBindErrors.set(address, message);
+      }
+    }
+  };
+  let appliedAdmin = "";
+  const reloadAdmin = async () => {
+    const next = await readAdmin();
+    const now = Date.now();
+    // Expiry is time-based: fold "live right now" into the fingerprint, as for shares.
+    const fingerprint = JSON.stringify(next) + JSON.stringify(next.grants.map(g => [!!grantProblem(g, now), !!(g.inviteExpiresAt && now >= g.inviteExpiresAt)]));
+    const unbound = next.transports.some(t => t.kind === "http" && !adminServers.has(adminAddress(t)));
+    if (fingerprint === appliedAdmin && !unbound) return;
+    admin = next;
+    appliedAdmin = fingerprint;
+    reconcileAdmin();
+    const rtc = next.transports.flatMap(t => t.kind === "webrtc" ? [t] : []);
+    const rooms = adminRtcCredentials(next, now).flatMap(c => rtc.map(t => ({
+      token: c.token, signal: t.signal, listener: t.name, ...(t.ice?.length ? { ice: t.ice } : {}),
+      label: `admin ${c.grant.label}${c.kind === "invite" ? " (link)" : ""} via ${t.name}`,
+    })));
+    adminRtc.sync(rooms);
+  };
 
   const startServer = (initial: Listener, reusePort = false) => Bun.serve({
     hostname: initial.host,
@@ -1539,7 +1840,7 @@ export async function serve() {
       if (req.method === "POST") server.timeout(req, RUN_IDLE_SECONDS);
       const listener = policies.get(listenerAddress(initial));
       if (!listener) return new Response("Listener removed", { status: 403 });
-      return handle(req, listener, () => `${req.headers.get("x-forwarded-for") || server.requestIP(req)?.address || "unknown"}`);
+      return handle(req, listener, () => `${req.headers.get("x-forwarded-for") || server.requestIP(req)?.address || "unknown"}`, () => server.requestIP(req)?.address);
     },
   });
 
@@ -1562,8 +1863,7 @@ export async function serve() {
         if (!isEaddrInUse(e)) throw e;
         // Something answers at this exact address: a live server (never killed, never port-shared).
         if (await answersAt(listener.host, listener.port)) {
-          log(`port ${listener.port} is held by a live server that answers requests — not touching it`);
-          throw e;
+          throw new Error(`Port ${listener.port} already has a live server. Run rech status to inspect it. To move rechrome into this Terminal, first stop its managed daemon (oxmgr stop rechrome, or pm2 stop rechrome), then run rech serve again. Chrome does not need to be restarted.`);
         }
         if (attempt === MAX_BIND_ATTEMPTS) {
           log(`port ${listener.port} still held after ${attempt - 1} cleanup attempts — binding with reusePort (last resort)`);
@@ -1611,6 +1911,7 @@ export async function serve() {
   // Shares change independently of listeners (redeem, approve, revoke); a bad shares.json keeps
   // the previous one, like listeners.json.
   let appliedShares = "";
+  const expiryNoted = new Set<string>();
   const reloadShares = async () => {
     const next = await readShares();
     const listenerConfig = await readListeners().catch(() => null);
@@ -1619,6 +1920,16 @@ export async function serve() {
     const now = Date.now();
     const fingerprint = JSON.stringify(next) + JSON.stringify(listenerConfig?.rtcListeners ?? []) + JSON.stringify(next.shares.map(s => [!!shareProblem(s, now), !!(s.inviteExpiresAt && now >= s.inviteExpiresAt)]));
     if (fingerprint === appliedShares) return;
+    // A share that runs out is a lifecycle event nobody makes: record it when it happens (and, at
+    // startup, one that ran out since the trail last heard anything, while the daemon was down).
+    const since = appliedShares ? -Infinity : lastAuditTime() ?? Infinity;
+    for (const s of next.shares) {
+      if (!s.expiresAt || now < s.expiresAt || s.revokedAt) { expiryNoted.delete(s.id); continue; }
+      if (expiryNoted.has(s.id)) continue;
+      expiryNoted.add(s.id);
+      if (s.expiresAt > since)
+        audit({ kind: "share", event: "expired", share: { id: s.id, label: s.label }, by: { kind: "daemon" }, detail: `expired ${new Date(s.expiresAt).toISOString().slice(0, 16).replace("T", " ")} UTC` });
+    }
     const allowed = new Set(next.shares.filter(s => !shareProblem(s, now)).flatMap(s => s.devices.map(d => `share:${s.id}:${d.id}`)));
     const dropped = [...sessionOwners.entries()].filter(([, o]) => o.owner.startsWith("share:") && !allowed.has(o.owner));
     shares = next;
@@ -1641,8 +1952,10 @@ export async function serve() {
     webrtc.sync(rooms);
     if (rooms.length || webrtc.size) log(`webrtc: listening for ${creds.length} share credential(s) in ${rooms.length} room(s)`);
   };
-  await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
   await reload(true);
+  await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
+  await reloadAdmin().catch(error => log(`admin.json rejected: ${error}`));
+  let adminError = "";
   let reloading = false;
   let lastError = "";
   setInterval(async () => {
@@ -1650,6 +1963,8 @@ export async function serve() {
     reloading = true;
     // Independent: a broken listeners.json must not freeze revocations (and vice versa).
     try { await reloadShares(); } catch (error) { log(`shares.json reload rejected; previous shares retained: ${error}`); }
+    try { await reloadAdmin(); adminError = ""; }
+    catch (error) { if (String(error) !== adminError) log(`admin.json reload rejected; previous admin access retained: ${error}`); adminError = String(error); }
     try { await reload(); lastError = ""; }
     catch (error) {
       const message = String(error);
