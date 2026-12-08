@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { formatToken, newToken } from "./secret.ts";
@@ -241,6 +241,28 @@ test("a reader that stops early (| head) is not an error", async () => {
     expect(stdout).toBe("xxxxx");
     expect(stderr).not.toContain("EPIPE");
   } finally { server.stop(true); }
+});
+
+test("a reader gone before a download says nothing; a download this machine cannot save is named", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    if (new URL(req.url).pathname === "/run") return Response.json({ status: 0, stdout: "saved\n", stderr: "", files: ["a.png"] });
+    return new Response("PNG");
+  } });
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rech-download-")));
+  try {
+    const env = { ...process.env, RECH_NO_CLIENT_DAEMON: "1", RECH_IDENTITY: "cwd", RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` };
+    // bun emits the failed write as an 'error' event too; nothing reports it while the download runs.
+    const gone = Bun.spawn(["sh", "-c", `"$0" "$1" screenshot | true`, process.execPath, `${import.meta.dir}/rechrome.ts`], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+    const [, goneErr] = await Promise.all([gone.exited, new Response(gone.stderr).text()]);
+    expect(goneErr).not.toContain("EPIPE");
+    expect(goneErr).toContain(`[rech] downloaded: ${join(dir, ".rechrome", "output", "a.png")}`);
+    rmSync(join(dir, ".rechrome", "output", "a.png"));
+    mkdirSync(join(dir, ".rechrome", "output", "a.png"));
+    const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, "screenshot"], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code).toBe(1);
+    expect(stderr).toContain(`[rech] cannot save ${join(dir, ".rechrome", "output", "a.png")}: EISDIR`);
+  } finally { server.stop(true); rmSync(dir, { recursive: true, force: true }); }
 });
 
 // playwright-cli's reply to an unknown command: the error on stderr, its usage listing on stdout.

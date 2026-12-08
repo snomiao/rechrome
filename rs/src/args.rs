@@ -1,0 +1,175 @@
+//! rech's own handling of a browser command's arguments, before they go to
+//! the daemon: rechSeparatorIndex (`pw`, `playwright`, `--`),
+//! extractGlobalProfileArg, applyIsolateArg, normalizeCommandArgs and
+//! withDefaultScheme.
+
+use crate::jsstr::{lossy, lower_for_ascii, units};
+
+pub fn separator_index(args: &[String]) -> Option<usize> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" || a == "pw" || a == "playwright" {
+            return Some(i);
+        }
+        if a == "--profile" {
+            i += 2;
+            continue;
+        }
+        if a.starts_with("--profile=") || a == "--isolate" || a == "--isolated" || a.starts_with("--isolate=") || a.starts_with("--isolated=") {
+            i += 1;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+pub const PROFILE_ERROR: &str = "--profile requires a value (e.g. --profile you@gmail.com)";
+
+/// `extractGlobalProfileArg(args)`: the rest and the selector, or the error.
+pub fn extract_global_profile(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
+    let mut rest = args.to_vec();
+    let mut selector = None;
+    let mut i = 0;
+    while i < rest.len() && rest[i].starts_with('-') {
+        if rest[i] == "--profile" {
+            let value = rest.get(i + 1).cloned().unwrap_or_default();
+            if value.is_empty() || value.starts_with("--") {
+                return Err(PROFILE_ERROR.into());
+            }
+            selector = Some(value);
+            rest.drain(i..i + 2);
+            continue;
+        }
+        if let Some(value) = rest[i].strip_prefix("--profile=") {
+            if value.is_empty() {
+                return Err(PROFILE_ERROR.into());
+            }
+            selector = Some(value.to_string());
+            rest.remove(i);
+            continue;
+        }
+        i += 1;
+    }
+    Ok((rest, selector))
+}
+
+/// `applyIsolateArg(args)`, with `random` the 16 hex digits of a throwaway
+/// session.
+pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result<Vec<String>, String> {
+    let Some(idx) = args.iter().position(|a| a == "--isolate" || a == "--isolated" || a.starts_with("--isolate=") || a.starts_with("--isolated=")) else {
+        return Ok(args.to_vec());
+    };
+    let flag = &args[idx];
+    let mut rest: Vec<String> = args.iter().enumerate().filter(|(i, _)| *i != idx).map(|(_, a)| a.clone()).collect();
+    let Some(eq) = flag.find('=') else {
+        rest.push(format!("-s=iso-{}", random()));
+        return Ok(rest);
+    };
+    let name = &flag[eq + 1..];
+    if name.is_empty() || name.len() > 60 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err(format!("--isolate=<name> takes 1-60 letters, digits, '-' or '_' (got \"{name}\")"));
+    }
+    if rest.iter().any(|a| a.starts_with("-s=")) {
+        return Err("Pass --isolate=<name> or -s=<session>, not both.".into());
+    }
+    rest.push(format!("-s=iso_{name}"));
+    Ok(rest)
+}
+
+const BOOLEAN_OPEN_FLAGS: [&str; 4] = ["--headed", "--persistent", "--in-memory", "--extension"];
+
+pub fn normalize_command_args(args: &[String]) -> Vec<String> {
+    let mut normalized = args.to_vec();
+    if matches!(normalized.first().map(String::as_str), Some("tabs" | "list")) {
+        normalized[0] = "tab-list".into();
+    }
+    if matches!(normalized.first().map(String::as_str), Some("open" | "goto" | "tab-new")) {
+        let takes_value = |flag: &str| flag.starts_with('-') && !flag.contains('=') && !BOOLEAN_OPEN_FLAGS.contains(&flag);
+        let i = (1..normalized.len()).find(|&idx| !normalized[idx].starts_with('-') && !takes_value(&normalized[idx - 1]));
+        if let Some(i) = i {
+            normalized[i] = with_default_scheme(&normalized[i]);
+        }
+    }
+    normalized
+}
+
+fn is_letter(c: u8) -> bool {
+    c.is_ascii_alphabetic()
+}
+
+/// `withDefaultScheme(target)`.
+pub fn with_default_scheme(target: &str) -> String {
+    let b = target.as_bytes();
+    // /^[./\\~]/ and /^[a-z]:[\\/]/i: a file path.
+    if matches!(b.first(), Some(b'.' | b'/' | b'\\' | b'~')) || (b.len() >= 3 && is_letter(b[0]) && b[1] == b':' && matches!(b[2], b'\\' | b'/')) {
+        return target.to_string();
+    }
+    // /^[a-z][a-z0-9+.-]*:/i
+    let scheme = b.first().is_some_and(|&c| is_letter(c)) && {
+        let end = b.iter().position(|&c| !(c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))).unwrap_or(b.len());
+        b.get(end) == Some(&b':')
+    };
+    // /^[^/:]+:\d+(\/|$|[?#])/
+    let host_port = {
+        let end = b.iter().position(|&c| c == b'/' || c == b':').unwrap_or(b.len());
+        end > 0 && b.get(end) == Some(&b':') && {
+            let digits = b[end + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+            digits > 0 && matches!(b.get(end + 1 + digits), None | Some(b'/' | b'?' | b'#'))
+        }
+    };
+    if scheme && !host_port {
+        return target.to_string();
+    }
+    // /^(\[[^\]]*\]|[^/:?#]*)/, lowercased.
+    let host: &str = if b.first() == Some(&b'[') && target[1..].contains(']') {
+        &target[..target[1..].find(']').map_or(0, |i| i + 2)]
+    } else {
+        let end = target.find(['/', ':', '?', '#']).unwrap_or(target.len());
+        &target[..end]
+    };
+    let lower = lossy(&lower_for_ascii(&units(host)));
+    let loopback = lower == "localhost" || lower == "[::1]" || is_127(&lower);
+    if loopback {
+        format!("http://{target}")
+    } else {
+        format!("https://{target}")
+    }
+}
+
+/// `/^127(\.\d{1,3}){3}$/`.
+fn is_127(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').collect();
+    parts.len() == 4 && parts[0] == "127" && parts[1..].iter().all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn schemes() {
+        for (t, want) in [("hello.com", "https://hello.com"), ("localhost:3000", "http://localhost:3000"), ("https://x", "https://x"), ("./a", "./a"), ("c:\\x", "c:\\x"), ("about:blank", "about:blank"), ("x:80/a", "https://x:80/a"), ("127.0.0.1", "http://127.0.0.1"), ("[::1]:5", "http://[::1]:5"), ("LOCALHOST", "http://LOCALHOST"), ("[x", "https://[x")] {
+            assert_eq!(with_default_scheme(t), want, "{t}");
+        }
+        assert_eq!(normalize_command_args(&v(&["open", "--profile", "p", "x.com"])), v(&["open", "--profile", "p", "https://x.com"]));
+        assert_eq!(normalize_command_args(&v(&["open", "--headed", "x.com"])), v(&["open", "--headed", "https://x.com"]));
+        assert_eq!(normalize_command_args(&v(&["tabs"])), v(&["tab-list"]));
+    }
+
+    #[test]
+    fn flags() {
+        assert_eq!(separator_index(&v(&["--profile", "x", "pw", "a"])), Some(2));
+        assert_eq!(separator_index(&v(&["open", "--"])), None);
+        assert_eq!(extract_global_profile(&v(&["--profile=a", "--x", "--profile", "b", "open"])), Ok((v(&["--x", "open"]), Some("b".into()))));
+        assert!(extract_global_profile(&v(&["--profile"])).is_err());
+        assert_eq!(apply_isolate(&v(&["open", "--isolate=n"]), String::new), Ok(v(&["open", "-s=iso_n"])));
+        assert_eq!(apply_isolate(&v(&["--isolated", "open"]), || "ab".into()), Ok(v(&["open", "-s=iso-ab"])));
+        assert!(apply_isolate(&v(&["--isolate=", "open"]), String::new).is_err());
+    }
+}
