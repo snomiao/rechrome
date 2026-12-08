@@ -53,6 +53,9 @@ jobs:
       smoke: rech --version
       smoke-extra: |
         rechrome --help => rechrome (rech)
+      smoke-no-binary: |
+        rech --version
+        rechrome --help => rechrome (rech)
       smoke-node-only: |
         rech --version
         [handback] rechrome --help => rechrome (rech)
