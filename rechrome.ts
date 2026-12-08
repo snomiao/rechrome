@@ -2480,24 +2480,41 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   }
   // Wait for the write: process.exit() below would otherwise cut a pipe off at its buffer
   // (128 KiB), e.g. a large run-code result read through `| jq`. A reader that stops early
-  // (`| head`) closes the pipe: that is EPIPE, not an error.
-  if (stdout) await new Promise<void>((done, fail) => process.stdout.write(stdout, e => {
-    if (!e || (e as NodeJS.ErrnoException).code === "EPIPE") done(); else fail(e);
-  }));
+  // (`| head`) closes the pipe: that is EPIPE, not an error. Any other failure ends the
+  // command here, before any download. bun also emits a failed write as an 'error' event,
+  // and reports it on stderr when nothing listens (while the downloads below run): the
+  // callback alone decides.
+  if (stdout) await new Promise<void>(done => {
+    process.stdout.on("error", () => {});
+    process.stdout.write(stdout, e => {
+      if (!e || (e as NodeJS.ErrnoException).code === "EPIPE") return done();
+      console.error(`[rech] cannot write to stdout: ${(e as NodeJS.ErrnoException).code ?? e.message}`);
+      process.exit(1);
+    });
+  });
 
   if (files?.length) {
     // Saved files belong to the project: <project>/.rechrome/output. The folder also holds
-    // .env.local (secrets), so it is git-ignored as a whole when first created.
+    // .env.local (secrets), so it is git-ignored as a whole when first created. Where this
+    // machine cannot save them (a file in the way, a directory where a file goes, a full
+    // disk), say so and stop.
+    const cannotSave = (what: string, e: unknown): never => {
+      console.error(`[rech] cannot save ${what}: ${(e as NodeJS.ErrnoException)?.code ?? String(e)}`);
+      process.exit(1);
+    };
     const dlDir = join(identity.dataDir, "output");
-    await ensureProjectDir(identity.dataDir);
-    mkdirSync(dlDir, { recursive: true });
+    try {
+      await ensureProjectDir(identity.dataDir);
+      mkdirSync(dlDir, { recursive: true });
+    } catch (e) { cannotSave(`the downloads into ${dlDir}`, e); }
     for (const name of files) {
       const fileRes = await fetch(serviceUrl(url, `files/${name}`), {
         headers: { Authorization: `Bearer ${parseUrl(url).key}` },
       });
       if (!fileRes.ok) continue;
       const dest = join(dlDir, basename(name));
-      await Bun.write(dest, await fileRes.arrayBuffer());
+      const body = await fileRes.arrayBuffer();
+      try { await Bun.write(dest, body); } catch (e) { cannotSave(dest, e); }
       console.error(`[rech] downloaded: ${dest}`);
     }
   }
