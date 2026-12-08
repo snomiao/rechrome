@@ -38,6 +38,7 @@ import {
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
@@ -1278,6 +1279,24 @@ export async function serve() {
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           log(`exit: 1 | read-headers: ${message.split("\n")[0]}`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+        }
+      }
+
+      if (filteredArgs[0] === "network") {
+        try {
+          const { action, json } = parseNetworkWire(filteredArgs);
+          const result = await networkOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, action });
+          const stdout = json
+            ? `${JSON.stringify(result)}\n`
+            : action === "start"
+              ? `[rech] network capture started (session=${namespacedSession})\n`
+              : `[rech] network ${action}: ${Number(result.count ?? 0)} request(s)\n`;
+          log(`exit: 0 | network ${action} (count=${Number(result.count ?? 0)})`);
+          return Response.json({ status: 0, stdout, stderr: "", files: [] });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          log(`exit: 1 | network: ${message.split("\n")[0]}`);
           return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
         }
       }

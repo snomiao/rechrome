@@ -55,7 +55,8 @@ jobs:
       # --version, the "not connected" message and browser commands sent to
       # a daemon at an IPv4 address this machine does not run; rech's own
       # commands, what rs/src/client.rs hands back, and everything on Windows
-      # in this release go to rechrome.ts (rs/src/main.rs). No smoke line
+      # in this release go to rechrome-cli.mjs, the package's entry
+      # (rs/src/main.rs). No smoke line
       # runs a browser command natively: the smoke step has no way to start
       # a stand-in daemon, and a RECHROME_URL in smoke-env would reach every
       # line (and a port nothing listens on is handed back, before anything
@@ -67,14 +68,19 @@ jobs:
         [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
         [native:linux,darwin] [handback:win32] [1] rechrome pw --help => not connected to a rechrome daemon
         [handback] rech help => rechrome (rech)
-      # No smoke-no-binary yet: on Windows, with the platform package taken
-      # away, the launcher's `rech --version` printed nothing and exited 0
-      # under bun, npm and pnpm (PR #157, runs at 61026b0's parent and at
-      # f1e0f24). That is the launcher and rechrome.ts without any binary,
-      # not the binary, for the owner to look into; build-stable in
-      # release.yml calls this workflow, so the step would hold back every
-      # release until then.
-      # rs/parity.json against rechrome.ts behind a stand-in daemon on a free
+      # The install without the platform package, and the installs on a
+      # machine with node and no bun and one with bun and no node.
+      smoke-no-binary: |
+        rech --version
+        rechrome --help => rechrome (rech)
+      smoke-node-only: |
+        rech --version
+        [handback] rechrome --help => rechrome (rech)
+      smoke-bun-only: |
+        rech --version
+        [handback] rechrome --help => rechrome (rech)
+      # rs/parity.json against the package's entry (rechrome-cli.mjs, which
+      # runs rechrome.ts under bun) behind a stand-in daemon on a free
       # 127.0.0.1 port (rs/parity/with-stub.mjs; on Linux and macOS the cases
       # of malformed or unusual HTTP answers are skipped, an accepted
       # deviation, see rs/parity/cases.mjs), then which cases the binary
@@ -93,14 +99,14 @@ jobs:
         && bun rs/gen/redact-gate.ts --check
         && (corpus_home="$(mktemp -d)" && cd "$corpus_home" && HOME="$corpus_home" bun "$GITHUB_WORKSPACE/rs/gen/corpus.ts" --check) ;; esac
         && node "$RUSTIFY_PARITY" --cases rs/parity.json
-        --ts "node rs/parity/with-stub.mjs bun rechrome.ts"
+        --ts "node rs/parity/with-stub.mjs bun rechrome-cli.mjs"
         --rs "env RECHROME_PACKAGE_ROOT=$GITHUB_WORKSPACE node rs/parity/with-stub.mjs $RUSTIFY_BIN_DIR/rechrome"
         && node "$RUSTIFY_PARITY" --cases rs/parity.json
         --rs "node rs/parity/with-stub.mjs $RUSTIFY_BIN_DIR/rechrome"
-        --handback RECHROME_PACKAGE_ROOT=rechrome.ts
+        --handback RECHROME_PACKAGE_ROOT=rechrome-cli.mjs
         && case "$RUSTIFY_PLATFORM" in win32*) true ;; *)
         node "$RUSTIFY_PARITY" --cases rs/parity.json --tty stdout,stderr
-        --ts "node rs/parity/with-stub.mjs bun rechrome.ts"
+        --ts "node rs/parity/with-stub.mjs bun rechrome-cli.mjs"
         --rs "env RECHROME_PACKAGE_ROOT=$GITHUB_WORKSPACE node rs/parity/with-stub.mjs $RUSTIFY_BIN_DIR/rechrome" ;; esac
       parity-platforms: '["linux-x64", "darwin-arm64", "win32-x64"]'
       parity-timeout-minutes: 60

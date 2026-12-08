@@ -5,6 +5,7 @@ node_modules/
 .playwright-cli-multi-tab/
 bun.lock
 rechrome.js
+/cli-help.txt
 daemon-manager.js
 extension-token.js
 listeners.js
@@ -38,4 +39,6 @@ signal-relay.js
 audio-stream.js
 audio-stream-client.js
 audio-stream-server.js
+network.js
+client-daemon.js
 /ui/dist

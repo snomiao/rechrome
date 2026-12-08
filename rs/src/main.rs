@@ -2,9 +2,10 @@
 //!
 //! Installed from npm, this binary is the command users run (`rech`,
 //! `rechrome`). It answers itself what it has been ported for and parity
-//! cases prove (rs/parity.json), and hands every other invocation to
-//! rechrome.ts, the JavaScript the package still ships, before it has
-//! printed or changed anything.
+//! cases prove (rs/parity.json), and hands every other invocation, before it
+//! has printed or changed anything, to rechrome-cli.mjs, the package's
+//! entry, which runs rechrome.ts under bun and answers `--version` and the
+//! help itself under node.
 //!
 //! Native, on Linux and macOS: `rech --version`, the "not connected"
 //! message, and browser commands sent to a daemon over plain HTTP at an IPv4
@@ -35,8 +36,9 @@ use std::path::{Path, PathBuf};
 use client::Stop;
 use js_fallback::HandBack;
 
-/// The package's JavaScript entry, relative to the package root.
-const JS_ENTRY: &str = "rechrome.ts";
+/// The package's JavaScript entry, relative to the package root: the
+/// package's `bin` (prefers bun, runs on node).
+const JS_ENTRY: &str = "rechrome-cli.mjs";
 
 /// `RECHROME_NO_NATIVE=1` hands every command back to the JavaScript: the way
 /// out for a user if a ported command misbehaves.
