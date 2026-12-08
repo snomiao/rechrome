@@ -24,3 +24,15 @@ pub fn version(root: &Path) -> Result<String, HandBack> {
         _ => Ok("unknown".into()),
     }
 }
+
+/// `JSON.parse(readFileSync(package.json, "utf8")).version` where that is a
+/// string without a lone surrogate, as rechrome-cli.mjs reads it under node;
+/// None for anything else (node would throw, or print something else).
+pub fn plain(root: &Path) -> Option<String> {
+    let bytes = crate::gate::read_regular(&root.join("package.json")).ok()??;
+    let text = String::from_utf8(bytes).ok()?;
+    match json::parse(&text)?.get("version") {
+        Some(Value::Str(s)) if s.lone.is_none() => Some(s.text.clone()),
+        _ => None,
+    }
+}

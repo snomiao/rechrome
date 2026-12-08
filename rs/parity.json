@@ -1,6 +1,7 @@
 {
   "env": {
-    "PARITY_ROOT": "<ROOT>"
+    "PARITY_ROOT": "<ROOT>",
+    "RECH_NO_CLIENT_DAEMON": "1"
   },
   "normalize": [
     [
@@ -2666,7 +2667,7 @@
       "after": [
         "sort -u <ROOT>/requests.log 2>/dev/null || true"
       ],
-      "handback": "nothing was sent: the connection is opened before git runs, and a refused one goes back"
+      "handback": "nothing was sent: a connection is tried before git runs, and a refused one goes back"
     },
     {
       "name": "answer: large output",
@@ -5409,6 +5410,644 @@
       "handback": {
         "win32": "every command goes back to the JavaScript on Windows in this release"
       }
+    },
+    {
+      "name": "r5: stdout's reader gone at once, with a download",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}",
+        "PARITY_STDOUT_GONE": "0"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat .rechrome/output/shot.png 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: stdout's reader gone at once, status 7, with a download",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":7,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}",
+        "PARITY_STDOUT_GONE": "0"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat .rechrome/output/shot.png 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: stdout's reader gone at once, without a download",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STDOUT_GONE": "0"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: stdout's reader gone after 5 bytes of 300 KB, with a download",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STDOUT_GONE": "5",
+        "PARITY_STUB": "@<ROOT>/big-stub.json"
+      },
+      "files": {
+        "gen-big.mjs": "process.stdout.write(JSON.stringify({ run: { \"*\": [{ status: 200, json: { status: 0, stdout: \"row\\n\".repeat(75000), stderr: \"\", files: [\"shot.png\"] } }] }, files: { \"shot.png\": { status: 200, raw: \"PNG\" } } }));\n"
+      },
+      "setup": [
+        "node gen-big.mjs > <ROOT>/big-stub.json"
+      ],
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat .rechrome/output/shot.png 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: a directory where the download goes",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"status\":200,\"raw\":\"new\"}}}"
+      },
+      "setup": [
+        "mkdir -p .rechrome/output/a.png"
+      ],
+      "after": [
+        "ls -A .rechrome/output/a.png 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: a directory where the second download goes",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":3,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"a.png\",\"b.png\"]}}]},\"files\":{\"a.png\":{\"status\":200,\"raw\":\"A\"},\"b.png\":{\"status\":200,\"raw\":\"B\"}}}"
+      },
+      "setup": [
+        "mkdir -p .rechrome/output/b.png"
+      ],
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: .rechrome is a file",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "files": {
+        ".rechrome": "not a directory\n"
+      },
+      "after": [
+        "cat .rechrome",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: .rechrome/output is a file",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "files": {
+        ".rechrome/output": "not a directory\n"
+      },
+      "after": [
+        "ls -A .rechrome",
+        "cat .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: .rechrome/.gitignore is a dangling link into a missing directory",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "setup": [
+        "mkdir -p .rechrome && ln -s missing/x .rechrome/.gitignore"
+      ],
+      "after": [
+        "ls -A .rechrome",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: rech client-daemon --help",
+      "args": [
+        "client-daemon",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "client-daemon is one of rech's own commands (RECH_COMMANDS)"
+    },
+    {
+      "name": "r5: rech CLIENT-DAEMON --help",
+      "args": [
+        "CLIENT-DAEMON",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "client-daemon is one of rech's own commands (RECH_COMMANDS)"
+    },
+    {
+      "name": "r5: network --help",
+      "args": [
+        "network",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "rechrome.ts prints the network usage itself"
+    },
+    {
+      "name": "r5: network with no action",
+      "args": [
+        "network"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "rechrome.ts checks the network arguments itself (exit 2)"
+    },
+    {
+      "name": "r5: network with a bad action",
+      "args": [
+        "network",
+        "bogus"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "rechrome.ts checks the network arguments itself (exit 2)"
+    },
+    {
+      "name": "r5: network start --json",
+      "args": [
+        "network",
+        "start",
+        "--json"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "rechrome.ts rewrites the network arguments for the daemon"
+    },
+    {
+      "name": "r5: -s=x network dump",
+      "args": [
+        "-s=x",
+        "network",
+        "dump"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "rechrome.ts rewrites the network arguments for the daemon"
+    },
+    {
+      "name": "r5: notReplayed with an extension timeout: no retry",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Extension connection timeout after 5000ms\\n\",\"notReplayed\":true}},{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"opened\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: notReplayed false: the retry as before",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Extension connection timeout after 5000ms\\n\",\"notReplayed\":false}},{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"opened\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: git slower than the daemon's idle limit",
+      "args": [
+        "snapshot"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_IDLE_MS": "1000",
+        "PARITY_SLOW_GIT": "1500"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: git slower than the daemon's idle limit, in a repository",
+      "args": [
+        "snapshot"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_IDLE_MS": "1000",
+        "PARITY_SLOW_GIT": "1500"
+      },
+      "setup": [
+        "git init -q -b main",
+        "git -c user.name=p -c user.email=p@example.com commit -q --allow-empty -m init"
+      ],
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: through the client daemon: a command's answer",
+      "args": [
+        "click",
+        "e3"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_NO_CLIENT_DAEMON": null,
+        "RECH_CLIENT_DAEMON_IDLE_MS": "1"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: through the client daemon: the command failed",
+      "args": [
+        "click",
+        "e99"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_NO_CLIENT_DAEMON": null,
+        "RECH_CLIENT_DAEMON_IDLE_MS": "1",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Ref e99 not found in the current page snapshot.\\n\"}}]}}"
+      },
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: through the client daemon: a download",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_NO_CLIENT_DAEMON": null,
+        "RECH_CLIENT_DAEMON_IDLE_MS": "1",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat .rechrome/output/shot.png 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: through the client daemon: open on a session with tabs, then goto",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_NO_CLIENT_DAEMON": null,
+        "RECH_CLIENT_DAEMON_IDLE_MS": "1",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"existingSession\":true}}],\"goto\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"went\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: through the client daemon: the extension retry",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_NO_CLIENT_DAEMON": null,
+        "RECH_CLIENT_DAEMON_IDLE_MS": "1",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Extension connection timeout after 5000ms\\n\"}},{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"opened\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: through the client daemon: a key it does not know (401)",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_NO_CLIENT_DAEMON": null,
+        "RECH_CLIENT_DAEMON_IDLE_MS": "1",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":401,\"raw\":\"Unauthorized\"}]}}"
+      },
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: through the client daemon: a wrong path prefix (404 text)",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_NO_CLIENT_DAEMON": null,
+        "RECH_CLIENT_DAEMON_IDLE_MS": "1",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":404,\"raw\":\"rech server: nothing at this path\\n\"}]}}"
+      },
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: node only: --version",
+      "args": [
+        "--version"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_NO_BUN": "1"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: node only: --VERSION",
+      "args": [
+        "--VERSION"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_NO_BUN": "1"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r5: node only: --version, package.json without a version",
+      "args": [
+        "--version"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_NO_BUN": "1",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"engines\":{\"node\":\">=20\"}}"
+      },
+      "handback": "node prints undefined where rechrome.ts says unknown",
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r5: node only: -- --version",
+      "args": [
+        "--",
+        "--version"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_NO_BUN": "1"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "node hands the -- to rechrome-cli.mjs"
+    },
+    {
+      "name": "r5: node only: a browser command",
+      "args": [
+        "snapshot"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_NO_BUN": "1"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "the entry says under node that the command needs bun"
+    },
+    {
+      "name": "r5: node only: not connected",
+      "args": [
+        "snapshot"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": null,
+        "PARITY_NO_BUN": "1"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "the entry says under node that the command needs bun"
+    },
+    {
+      "name": "r5: node only: help",
+      "args": [
+        "--help"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_NO_BUN": "1"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "the entry serves the help under node"
     }
   ]
 }

@@ -131,9 +131,11 @@ jobs:
       smoke-node-only: |
         rech --version
         [handback] rechrome --help => rechrome (rech)
+        [handback] [127] rech snapshot => requires Bun
       smoke-bun-only: |
         rech --version
         [handback] rechrome --help => rechrome (rech)
+        [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
 
   candidate:
     if: github.event_name == 'workflow_dispatch'
@@ -195,6 +197,8 @@ jobs:
       smoke-node-only: |
         rech --version
         [handback] rechrome --help => rechrome (rech)
+        [handback] [127] rech snapshot => requires Bun
       smoke-bun-only: |
         rech --version
         [handback] rechrome --help => rechrome (rech)
+        [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon

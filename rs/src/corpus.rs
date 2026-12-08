@@ -52,6 +52,13 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 #[test]
+fn rech_commands() {
+    let c = corpus();
+    let want = strings(&entries(&c, "rech_commands")[0]);
+    assert_eq!(hints::RECH_COMMANDS.to_vec(), want);
+}
+
+#[test]
 fn env_lines() {
     let c = corpus();
     for e in entries(&c, "env_line") {

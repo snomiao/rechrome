@@ -3,7 +3,7 @@
 //
 //   node rs/parity/with-stub.mjs <command> [args...]
 //
-// The same wrapper goes in front of the TypeScript (`bun rechrome.ts`) and
+// The same wrapper goes in front of the TypeScript (`bun rechrome-cli.mjs`) and
 // the Rust binary, so both talk to the same stand-in and nothing can reach a
 // real daemon: the stub listens on 127.0.0.1 on a port the system picks
 // (never 13775, never a listener port of the machine), and RECHROME_URL is
@@ -52,6 +52,14 @@
 //                        nonblock-full.py (beside this file): that stream a
 //                        non-blocking pipe another writer has already filled
 //                        with <bytes> bytes, read late (the filler is dropped)
+//   PARITY_STDOUT_GONE   <bytes>: the command's stdout is a pipe whose reader
+//                        reads that many bytes (0: none) and then goes away
+//   PARITY_IDLE_MS       the stub closes a connection that has sent nothing
+//                        for this long, as the daemon (Bun.serve, 10 s) does
+//   PARITY_SLOW_GIT      <ms>: every git command the command runs waits this
+//                        long first (a git wrapper first on PATH)
+//   PARITY_NO_BUN        bun is not on PATH (a machine with node only); the
+//                        TypeScript side runs `bun <entry>` as `node <entry>`
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -133,20 +141,29 @@ async function startStub() {
       else answer();
     });
   });
+  const idle = Number(process.env.PARITY_IDLE_MS || 0);
+  if (idle) {
+    server.on("connection", (socket) => {
+      const timer = setTimeout(() => socket.destroy(), idle);
+      socket.once("data", () => clearTimeout(timer));
+      socket.once("close", () => clearTimeout(timer));
+    });
+  }
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return server;
 }
 
 /** A copy of the package next to the case, with its own package.json. */
 function packageCopy(text) {
-  const entry = programArgs.find((a) => a.endsWith("rechrome.ts")) ?? (program.endsWith("rechrome.ts") ? program : undefined);
+  const isEntry = (a) => a.endsWith("rechrome.ts") || a.endsWith("rechrome-cli.mjs");
+  const entry = programArgs.find(isEntry) ?? (isEntry(program) ? program : undefined);
   const source = entry ? path.dirname(path.resolve(entry)) : process.env.RECHROME_PACKAGE_ROOT;
   if (!source || !root) throw new Error("PARITY_PACKAGE_JSON needs PARITY_ROOT and a package to copy");
   const copy = path.join(root, "package");
   fs.mkdirSync(copy, { recursive: true });
   for (const name of fs.readdirSync(source)) {
     const from = path.join(source, name);
-    if (name.endsWith(".ts") && fs.statSync(from).isFile()) fs.copyFileSync(from, path.join(copy, name));
+    if ((name.endsWith(".ts") || name.endsWith(".mjs") || name === "cli-help.txt") && fs.statSync(from).isFile()) fs.copyFileSync(from, path.join(copy, name));
     else if (["node_modules", "vendor", "secret-rules", "extension"].includes(name)) fs.symlinkSync(from, path.join(copy, name), "junction");
   }
   fs.writeFileSync(path.join(copy, "package.json"), text);
@@ -158,7 +175,7 @@ const env = { ...process.env };
 const stdoutPath = process.env.PARITY_STDOUT;
 const nonblock = process.env.PARITY_NONBLOCK_STDOUT;
 const nonblockFull = process.env.PARITY_NONBLOCK_FULL;
-for (const name of ["PARITY_NONBLOCK_FULL", "PARITY_NONBLOCK_STDOUT", "PARITY_STDOUT", "PARITY_ROOT", "PARITY_URL", "PARITY_STUB", "PARITY_CD", "PARITY_PACKAGE_JSON", "PARITY_NO_STUB", "PARITY_UMASK", "PARITY_FILL"]) delete env[name];
+for (const name of ["PARITY_STDOUT_GONE", "PARITY_IDLE_MS", "PARITY_SLOW_GIT", "PARITY_NO_BUN", "PARITY_NONBLOCK_FULL", "PARITY_NONBLOCK_STDOUT", "PARITY_STDOUT", "PARITY_ROOT", "PARITY_URL", "PARITY_STUB", "PARITY_CD", "PARITY_PACKAGE_JSON", "PARITY_NO_STUB", "PARITY_UMASK", "PARITY_FILL"]) delete env[name];
 if (process.env.PARITY_UMASK) process.umask(parseInt(process.env.PARITY_UMASK, 8));
 if (!process.env.PARITY_NO_STUB) server = await startStub();
 const port = server ? server.address().port : 9;
@@ -171,14 +188,59 @@ for (const file of (process.env.PARITY_FILL ?? "").split(",").filter(Boolean)) {
 let argv = [program, ...programArgs];
 if (process.env.PARITY_PACKAGE_JSON !== undefined) {
   const { copy, entry } = packageCopy(process.env.PARITY_PACKAGE_JSON);
-  if (entry) argv = argv.map((a) => (a === entry ? path.join(copy, "rechrome.ts") : a));
+  if (entry) argv = argv.map((a) => (a === entry ? path.join(copy, path.basename(entry)) : a));
   else env.RECHROME_PACKAGE_ROOT = copy;
 }
 const cwd = process.env.PARITY_CD ? path.resolve(process.env.PARITY_CD) : process.cwd();
 
 if (nonblock) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-stdout.py"), ...argv];
 if (nonblockFull) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-full.py"), ...nonblockFull.split(":"), ...argv];
-const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: stdoutPath ? ["inherit", fs.openSync(stdoutPath, "w"), "inherit"] : "inherit" });
+/** The file `name` in the directories of PATH, as a shell finds it. */
+function which(name, searchPath = env.PATH ?? "") {
+  for (const dir of searchPath.split(path.delimiter)) {
+    const file = path.join(dir || ".", name);
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      if (fs.statSync(file).isFile()) return file;
+    } catch {}
+  }
+  return null;
+}
+/** A directory of its own under PARITY_ROOT (or the system's temporary one). */
+function binDir(label) {
+  const dir = path.join(root ?? fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "with-stub-")), label);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+if (process.env.PARITY_NO_BUN) {
+  // node, git and the shell's tools stay; every directory with a bun in it goes.
+  const dir = binDir("node-only-bin");
+  for (const name of ["node", "git"]) {
+    const found = name === "node" ? process.execPath : which(name);
+    if (found && !fs.existsSync(path.join(dir, name))) fs.symlinkSync(found, path.join(dir, name));
+  }
+  env.PATH = [dir, ...(env.PATH ?? "").split(path.delimiter).filter((d) => !fs.existsSync(path.join(d || ".", "bun")))].join(path.delimiter);
+  if (argv[0] === "bun") argv[0] = process.execPath;
+}
+if (process.env.PARITY_SLOW_GIT) {
+  const git = which("git");
+  const dir = binDir("slow-git-bin");
+  const wrapper = path.join(dir, "git");
+  fs.writeFileSync(wrapper, `#!/bin/sh\nsleep ${Number(process.env.PARITY_SLOW_GIT) / 1000}\nexec '${git}' "$@"\n`, { mode: 0o755 });
+  env.PATH = `${dir}${path.delimiter}${env.PATH ?? ""}`;
+}
+const gone = process.env.PARITY_STDOUT_GONE;
+const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: stdoutPath ? ["inherit", fs.openSync(stdoutPath, "w"), "inherit"] : gone !== undefined ? ["inherit", "pipe", "inherit"] : "inherit" });
+if (gone !== undefined) {
+  // Read that many bytes, then close the pipe's only reader.
+  let left = Number(gone);
+  if (left <= 0) child.stdout.destroy();
+  else
+    child.stdout.on("data", (chunk) => {
+      left -= chunk.length;
+      if (left <= 0) child.stdout.destroy();
+    });
+}
 child.on("error", (error) => {
   console.error(`with-stub: cannot start ${argv[0]}: ${error.message}`);
   process.exit(127);

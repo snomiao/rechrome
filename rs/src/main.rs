@@ -10,6 +10,9 @@
 //! Native, on Linux and macOS: `rech --version`, the "not connected"
 //! message, and browser commands sent to a daemon over plain HTTP at an IPv4
 //! address this machine does not run (see client.rs for what goes back).
+//! Where bun is not on PATH, the hand-back runs rechrome-cli.mjs under node,
+//! which says that the command needs bun: only `--version` is answered here
+//! then, as rechrome-cli.mjs answers it.
 
 mod args;
 mod client;
@@ -59,6 +62,8 @@ fn home() -> Result<String, HandBack> {
 
 /// One invocation: the exit code of a native answer, or `Stop::HandBack`.
 fn answer(argv: &[String]) -> Result<i32, Stop> {
+    // Without bun, node keeps that `--` (see node_only).
+    let given = argv;
     // bun takes a `--` right after the script's path as its own: rechrome.ts
     // never sees it.
     let argv = match argv.first() {
@@ -74,6 +79,9 @@ fn answer(argv: &[String]) -> Result<i32, Stop> {
     let cwd = cwd.to_str().ok_or(Stop::HandBack)?.to_string();
     let home = home()?;
     gate::startup(Path::new(&cwd), Path::new(&home), &root)?;
+    if redact::find_bun().is_none() {
+        return node_only(given, &root);
+    }
     let cmd = argv.first().map(|a| client::lowered(a));
     match cmd.as_deref() {
         None | Some("help" | "--help" | "-h") => Err(Stop::HandBack),
@@ -89,6 +97,20 @@ fn answer(argv: &[String]) -> Result<i32, Stop> {
             Err(stop) => Err(stop),
         },
     }
+}
+
+/// Without bun on PATH the hand-back starts rechrome-cli.mjs with node,
+/// which prints `manifest.version` for `--version` (its first argument,
+/// lowercased: node keeps a `--` before it) and says that bun is needed for
+/// anything else. The version is answered here where it is a plain string.
+fn node_only(argv: &[String], root: &Path) -> Result<i32, Stop> {
+    if argv.first().map(|a| client::lowered(a)).as_deref() != Some("--version") {
+        return Err(Stop::HandBack);
+    }
+    let text = version::plain(root).ok_or(Stop::HandBack)?;
+    js_fallback::commit();
+    let _ = std::io::stdout().write_all(format!("{text}\n").as_bytes());
+    Ok(0)
 }
 
 fn main() {

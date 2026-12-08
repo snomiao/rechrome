@@ -254,7 +254,7 @@ native("answer: not JSON, 200 and long", ["snapshot"], withStub({ "*": [{ status
 native("answer: not JSON, empty 404", ["snapshot"], withStub({ "*": [{ status: 404, raw: "" }] }));
 native("answer: 401 after an extension retry", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), { status: 401, raw: "Unauthorized" }], close: [ok("")] }));
 native("answer: 401, as the daemon sends it", ["snapshot"], withStub({ "*": [{ status: 401, raw: "Unauthorized", headers: { "Content-Type": "text/plain;charset=utf-8" } }] }));
-back("answer: connection refused", "nothing was sent: the connection is opened before git runs, and a refused one goes back", ["snapshot"], { env: { PARITY_NO_STUB: "1", PARITY_URL: `http://127.0.0.1:9/#key=${KEY}` } });
+back("answer: connection refused", "nothing was sent: a connection is tried before git runs, and a refused one goes back", ["snapshot"], { env: { PARITY_NO_STUB: "1", PARITY_URL: `http://127.0.0.1:9/#key=${KEY}` } });
 native("answer: large output", ["snapshot"], withStub({ "*": [ok("line of output\n".repeat(8000))] }));
 
 // ---- redaction ---------------------------------------------------------------------------
@@ -562,8 +562,80 @@ native("daemon: a password masked in the answer, a code redacted here", ["snapsh
 native("daemon: an answer that takes 2 s", ["snapshot"], withStub({ "*": [{ ...daemon({ status: 0, stdout: "slow\n", stderr: "", files: [] }), delay: 2000 }] }));
 }
 
+// ---- Round 5 (fix round 1 of the native browser commands).
+{
+const shotStub = (stdout = "saved\n", status = 0) => withStub({ "*": [ok(stdout, "", status, { files: ["shot.png"] })] }, { "shot.png": { status: 200, raw: "PNG" } });
+const OUT = ["ls -A .rechrome/output 2>&1 || true", "cat .rechrome/output/shot.png 2>&1 || true"];
+const POSIX = { win32: "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX" };
+// 1. stdout's reader goes away and the answer lists a download: run() takes EPIPE as
+// no error, and bun's report of it (an 'error' event nothing listened to, printed
+// while the download ran) is kept quiet in rechrome.ts now.
+native("r5: stdout's reader gone at once, with a download", ["screenshot"], { ...shotStub(), env: { ...shotStub().env, PARITY_STDOUT_GONE: "0" }, after: OUT });
+native("r5: stdout's reader gone at once, status 7, with a download", ["screenshot"], { ...shotStub("saved\n", 7), env: { ...shotStub("saved\n", 7).env, PARITY_STDOUT_GONE: "0" }, after: OUT });
+native("r5: stdout's reader gone at once, without a download", ["snapshot"], { env: { PARITY_STDOUT_GONE: "0" } });
+native("r5: stdout's reader gone after 5 bytes of 300 KB, with a download", ["screenshot"], {
+  env: { PARITY_STDOUT_GONE: "5", PARITY_STUB: "@<ROOT>/big-stub.json" },
+  files: { "gen-big.mjs": 'process.stdout.write(JSON.stringify({ run: { "*": [{ status: 200, json: { status: 0, stdout: "row\\n".repeat(75000), stderr: "", files: ["shot.png"] } }] }, files: { "shot.png": { status: 200, raw: "PNG" } } }));\n' },
+  setup: ["node gen-big.mjs > <ROOT>/big-stub.json"],
+  after: OUT,
+});
+// 2. This machine cannot save a download: rechrome.ts names the failure's code and
+// exits 1 (it crashed with bun's report before); the binary says the same.
+native("r5: a directory where the download goes", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "new" } }), setup: ["mkdir -p .rechrome/output/a.png"], after: ["ls -A .rechrome/output/a.png 2>&1 || true"] });
+native("r5: a directory where the second download goes", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 3, { files: ["a.png", "b.png"] })] }, { "a.png": { status: 200, raw: "A" }, "b.png": { status: 200, raw: "B" } }), setup: ["mkdir -p .rechrome/output/b.png"], after: ["ls -A .rechrome/output 2>&1 || true"] });
+native("r5: .rechrome is a file", ["screenshot"], { ...shotStub(), files: { ".rechrome": "not a directory\n" }, after: ["cat .rechrome"] });
+native("r5: .rechrome/output is a file", ["screenshot"], { ...shotStub(), files: { ".rechrome/output": "not a directory\n" }, after: ["ls -A .rechrome", "cat .rechrome/output"] });
+native("r5: .rechrome/.gitignore is a dangling link into a missing directory", ["screenshot"], { ...shotStub(), skip: POSIX, setup: ["mkdir -p .rechrome && ln -s missing/x .rechrome/.gitignore"], after: ["ls -A .rechrome"] });
+// 3. A stdout that fails otherwise (here a regular file's write is refused: not the
+// case on any machine the cases run on; /dev/full, a device, goes back, see r2a).
+// 4. Commands main added: rech's own `client-daemon` and the `network` command,
+// which rechrome.ts checks and rewrites itself: both go back.
+back("r5: rech client-daemon --help", "client-daemon is one of rech's own commands (RECH_COMMANDS)", ["client-daemon", "--help"]);
+back("r5: rech CLIENT-DAEMON --help", "client-daemon is one of rech's own commands (RECH_COMMANDS)", ["CLIENT-DAEMON", "--help"]);
+back("r5: network --help", "rechrome.ts prints the network usage itself", ["network", "--help"]);
+back("r5: network with no action", "rechrome.ts checks the network arguments itself (exit 2)", ["network"]);
+back("r5: network with a bad action", "rechrome.ts checks the network arguments itself (exit 2)", ["network", "bogus"]);
+back("r5: network start --json", "rechrome.ts rewrites the network arguments for the daemon", ["network", "start", "--json"]);
+back("r5: -s=x network dump", "rechrome.ts rewrites the network arguments for the daemon", ["-s=x", "network", "dump"]);
+// 5. An answer that says it was not replayed (the client daemon's, for a request it
+// could not finish) is not retried, even where it shows the extension timeout.
+native("r5: notReplayed with an extension timeout: no retry", ["open", "x.com"], withStub({ open: [ok("", "Error: Extension connection timeout after 5000ms\n", 1, { notReplayed: true }), ok("opened\n")] }));
+native("r5: notReplayed false: the retry as before", ["open", "x.com"], withStub({ open: [ok("", "Error: Extension connection timeout after 5000ms\n", 1, { notReplayed: false }), ok("opened\n")] }));
+// 6. git slower than the daemon's idle limit (Bun.serve's 10 s, here 1 s against git's
+// 1.5 s): no connection waits on the daemon while git runs.
+native("r5: git slower than the daemon's idle limit", ["snapshot"], { skip: POSIX, env: { PARITY_IDLE_MS: "1000", PARITY_SLOW_GIT: "1500" } });
+native("r5: git slower than the daemon's idle limit, in a repository", ["snapshot"], { skip: POSIX, env: { PARITY_IDLE_MS: "1000", PARITY_SLOW_GIT: "1500" }, setup: ["git init -q -b main", "git -c user.name=p -c user.email=p@example.com commit -q --allow-empty -m init"] });
+// 7. Through the JavaScript's persistent client daemon (rechrome.ts's default; every
+// other case sets RECH_NO_CLIENT_DAEMON=1, so that no case leaves a daemon behind): a
+// well-formed answer comes out the same. The binary sends the request itself.
+const CD = { skip: POSIX, env: { RECH_NO_CLIENT_DAEMON: null, RECH_CLIENT_DAEMON_IDLE_MS: "1" } };
+const viaDaemon = (name, args, opts = {}) => native(`r5: through the client daemon: ${name}`, args, { ...opts, skip: CD.skip, env: { ...CD.env, ...(opts.env ?? {}) } });
+viaDaemon("a command's answer", ["click", "e3"]);
+viaDaemon("the command failed", ["click", "e99"], withStub({ "*": [ok("", "Error: Ref e99 not found in the current page snapshot.\n", 1)] }));
+viaDaemon("a download", ["screenshot"], { ...shotStub(), after: OUT });
+viaDaemon("open on a session with tabs, then goto", ["open", "x.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [ok("went\n")] }));
+viaDaemon("the extension retry", ["open", "x.com"], withStub({ open: [ok("", "Error: Extension connection timeout after 5000ms\n", 1), ok("opened\n")] }));
+viaDaemon("a key it does not know (401)", ["click", "e1"], withStub({ "*": [{ status: 401, raw: "Unauthorized" }] }));
+viaDaemon("a wrong path prefix (404 text)", ["snapshot"], withStub({ "*": [{ status: 404, raw: "rech server: nothing at this path\n" }] }));
+// 8. A machine with node and no bun: the entry says under node that the command needs
+// bun; the binary answers --version alone and hands the rest back.
+const NODE = { skip: POSIX, env: { PARITY_NO_BUN: "1" } };
+local("r5: node only: --version", ["--version"], NODE);
+local("r5: node only: --VERSION", ["--VERSION"], NODE);
+local("r5: node only: --version, package.json without a version", ["--version"], { ...NODE, handback: "node prints undefined where rechrome.ts says unknown", env: { ...NODE.env, PARITY_PACKAGE_JSON: '{"name":"rechrome","engines":{"node":">=20"}}' } });
+back("r5: node only: -- --version", "node hands the -- to rechrome-cli.mjs", ["--", "--version"], NODE);
+back("r5: node only: a browser command", "the entry says under node that the command needs bun", ["snapshot"], NODE);
+back("r5: node only: not connected", "the entry says under node that the command needs bun", ["snapshot"], { ...NODE, env: { ...NODE.env, PARITY_URL: null } });
+back("r5: node only: help", "the entry serves the help under node", ["--help"], NODE);
+}
+
 const file = {
-  env: { PARITY_ROOT: "<ROOT>" },
+  env: {
+    PARITY_ROOT: "<ROOT>",
+    // rechrome.ts sends through a persistent client daemon it starts, unless this is
+    // set: off, so that no case leaves one running, except in the cases that show it.
+    RECH_NO_CLIENT_DAEMON: "1",
+  },
   // The stub's port, which the system picks for each run.
   normalize: [["(127\\.0\\.0\\.1|localhost):\\d{2,5}", "$1:<PORT>"]],
   cases,

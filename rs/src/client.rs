@@ -4,25 +4,29 @@
 //! listeners.json, no profile registry for 127.0.0.1).
 //!
 //! Every situation the binary does not take is handed back before anything
-//! has an effect: before git runs for the identity (the first connection is
-//! opened before that, and a refused one goes back), before the request, and
-//! before anything is printed (the profile warning and the "connecting to"
-//! line are kept back until the request has gone out). The JavaScript then
-//! does it all again, and no daemon has acted. From the request on, the
-//! binary answers whatever comes back: it prints, writes the downloaded files and exits with the command's
+//! has an effect: before git runs for the identity (a connection to the
+//! daemon is tried before that, and closed again at once: a refused one goes
+//! back), before the request, and before anything is printed (the profile
+//! warning is kept back until git has run). The JavaScript then does it all
+//! again, and no daemon has acted. From git on, the binary answers: it
+//! connects again for the request, as fetch() does after git, so that no
+//! connection waits idle on the daemon while git runs. From the request on,
+//! the binary answers whatever comes back: it prints, writes the downloaded files and exits with the command's
 //! status, as run() does, reading the answer with JavaScript's rules
 //! (truthiness, typeof, process.exit's). Where the TypeScript would crash
-//! after that point (process.exit of 1.5, a stdout that is a number), or
-//! show something the binary cannot reproduce, it says so and names
-//! RECHROME_NO_NATIVE=1 (`NO_NATIVE`); reaching it otherwise is a bug to
-//! report.
+//! after that point on an answer rechrome's daemon never sends (process.exit
+//! of 1.5, a stdout that is a number), or show something the binary cannot
+//! reproduce, it says so and names RECHROME_NO_NATIVE=1 (`NO_NATIVE`);
+//! reaching it otherwise is a bug to report. What this machine does to the
+//! output is not the daemon's answer: a stdout whose reader went away is
+//! quiet on both sides, and a stdout or a download that cannot be written is
+//! named by its code on both sides (rechrome.ts no longer crashes there).
 //!
 //! On Linux and macOS (see `DAEMON_NATIVE`); on Windows a command with a
 //! RECHROME_URL goes back to the JavaScript before anything is sent.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use crate::args;
@@ -41,7 +45,7 @@ pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot s
 
 /// Arguments that send rech down a path of its own (stdin, a pipe-only
 /// stdout, secrets, recordings, audio): handed back wherever they appear.
-const SPECIAL: [&str; 8] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "record"];
+const SPECIAL: [&str; 9] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "network", "fill-secret", "upload", "record"];
 
 /// Whether a browser command with a RECHROME_URL is answered here: on Linux
 /// and macOS. Every situation the binary does not take is handed back before
@@ -53,6 +57,15 @@ const SPECIAL: [&str; 8] = ["audio", "read-cookie", "read-storage", "read-secret
 /// show bun's: a deviation the owner accepted on 2026-12-07. Everything a
 /// well-formed answer of rechrome's daemon produces is the TypeScript's,
 /// byte for byte (rs/parity.json).
+///
+/// rechrome.ts sends the request through a persistent client daemon it
+/// starts (client-daemon.ts) unless RECH_NO_CLIENT_DAEMON=1, and directly
+/// where that daemon cannot start. The binary sends it itself, as that
+/// fallback does, and starts no client daemon: the daemon's answer reaches
+/// run() the same either way (the "through the client daemon" cases). Where
+/// the connection fails after the request, rechrome.ts words it as its
+/// client daemon does, the binary as bun's fetch does: the accepted
+/// deviation above.
 const DAEMON_NATIVE: bool = cfg!(unix);
 
 pub const NOT_CONNECTED: &str = "rech: not connected to a rechrome daemon (RECHROME_URL is not set).\n  On the machine with Chrome:   rech setup\n  On another machine:           rech connect '<URL printed by `rech share` on that machine>'";
@@ -187,7 +200,7 @@ impl Client {
     }
 
     /// callServe's request: the answer, or how it failed.
-    fn post_run(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>, opened: Option<TcpStream>) -> Step<Fetch> {
+    fn post_run(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>) -> Step<Fetch> {
         let mut body = String::from("{\"args\":[");
         body.push_str(&run_args.iter().map(|a| quote_str(a)).collect::<Vec<_>>().join(","));
         body.push_str("],\"identity\":{\"key\":");
@@ -205,31 +218,32 @@ impl Client {
         let Some((service, target)) = self.url.service_url("run") else { return Err(self.decline()) };
         let host_port = self.url.host_port();
         let request = self.request("POST", &service, &target, &host_port, Some(body.as_bytes()), Some(Instant::now() + Duration::from_millis(70_000)));
-        Ok(match opened {
-            Some(stream) => http::send(stream, &request),
-            None => http::fetch(&request),
-        })
+        Ok(http::fetch(&request))
     }
 
-    /// The connection for the first POST /run, opened before git runs for
-    /// the identity: where it is refused or cannot be made, nothing has run
-    /// or been sent, and the command goes back to the JavaScript.
-    fn open_first(&self) -> Step<TcpStream> {
+    /// A connection to the daemon, tried before git runs for the identity
+    /// and closed again at once: where it is refused or cannot be made,
+    /// nothing has run or been sent, and the command goes back to the
+    /// JavaScript. It is not kept for the request: the daemon (Bun.serve)
+    /// closes a connection that sends nothing for 10 s, and git can take
+    /// longer than that.
+    fn probe_first(&self) -> Step<()> {
         let Some((service, target)) = self.url.service_url("run") else { return Err(Stop::HandBack) };
         let host_port = self.url.host_port();
         let request = self.request("POST", &service, &target, &host_port, None, Some(Instant::now() + Duration::from_millis(70_000)));
-        http::connect(&request).map_err(|_| Stop::HandBack)
+        http::connect(&request).map(drop).map_err(|_| Stop::HandBack)
     }
 
     /// callServe, from the request to the parsed answer, with every way it
     /// ends the process.
     /// `quiet_broken`: an answer whose body breaks off is ignored, as the
     /// bridge retry's `.catch(() => {})` ignores the rejection of res.text().
-    fn call_serve(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>, quiet_broken: bool, opened: Option<TcpStream>) -> Step<Value> {
-        let fetched = self.post_run(run_args, identity, profile, opened)?;
+    fn call_serve(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>, quiet_broken: bool) -> Step<Value> {
+        let fetched = self.post_run(run_args, identity, profile)?;
         let (status, headers, body) = match fetched {
-            // No connection was made (only a later request of a committed
-            // run gets here: the first one's connection is already open).
+            // No connection was made, after git had run (the probe before it
+            // had connected): the daemon went away or cannot be reached in
+            // between, which the binary does not word as bun's fetch does.
             Fetch::NotSent => {
                 self.commit();
                 return Err(self.decline());
@@ -349,13 +363,17 @@ impl Client {
             Ok(pending) => pending,
             Err(HandBack) => return Err(self.decline()),
         };
-        // Before the first git command: the connection, which may still
-        // hand back.
-        let opened = if self.committed { None } else { Some(self.open_first()?) };
+        // Before the first git command: whether the daemon takes a
+        // connection, which may still hand back.
+        if !self.committed {
+            self.probe_first()?;
+        }
         let identity = pending.resolve();
+        // git has run: from here on the command is the binary's.
+        self.commit();
         let suffix = profile.as_ref().map(|p| format!(" profile:{p}")).unwrap_or_default();
         self.error_line(&format!("[rech] connecting to {}:{} (identity: {}{suffix})", self.url.host, self.url.port_number(), identity.label));
-        let served = self.call_serve(&run_args, &identity, profile.as_deref(), false, opened)?;
+        let served = self.call_serve(&run_args, &identity, profile.as_deref(), false)?;
         // `const { files, existingSession } = served` throws for null.
         if served == Value::Null {
             return Err(self.decline());
@@ -374,11 +392,14 @@ impl Client {
         let Some(stdout_text) = stdout.coerced() else { return Err(self.decline()) };
 
         let command = run_args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
-        if !bridge_retried && command == Some("open") && failed && hints::extension_timeout_ci(&stderr_text) {
+        // An answer the JavaScript's client daemon made up for a request it
+        // could not finish (`notReplayed`) is not retried.
+        let not_replayed = served.get("notReplayed").is_some_and(Value::truthy);
+        if !not_replayed && !bridge_retried && command == Some("open") && failed && hints::extension_timeout_ci(&stderr_text) {
             self.error_line("[rech] the Chrome extension bridge did not answer (common right after Chrome restarts); retrying once with a fresh connection…");
             let mut close: Vec<String> = run_args.iter().filter(|a| a.starts_with("-s=")).cloned().collect();
             close.push("close".into());
-            self.call_serve(&close, &identity, profile.as_deref(), true, None)?;
+            self.call_serve(&close, &identity, profile.as_deref(), true)?;
             return self.run(run_args, verbatim, true);
         }
         let existing_session = served.get("existingSession").is_some_and(Value::truthy);
@@ -452,13 +473,15 @@ impl Client {
         match &stdout {
             Out::Text(stdout) if !stdout.is_empty() => {
                 // run() waits for the write: EPIPE (a reader that went
-                // away) is not an error, any other failure ends rechrome.ts
-                // with exit code 1 (bun's report of it is not copied) before
-                // any download.
+                // away) is not an error and says nothing (rechrome.ts keeps
+                // bun's report of it quiet), any other failure ends the
+                // command with its code and exit code 1, before any
+                // download.
                 let mut out = std::io::stdout();
                 if let Err(e) = out.write_all(lossy(stdout).as_bytes()).and_then(|()| out.flush()) {
                     if e.kind() != std::io::ErrorKind::BrokenPipe {
-                        self.error_line(&format!("rech: cannot write to stdout: {e}"));
+                        let Some(code) = errno_code(&e) else { return Err(self.decline()) };
+                        self.error_line(&format!("[rech] cannot write to stdout: {code}"));
                         return Err(Stop::Exit(1));
                     }
                 }
@@ -489,8 +512,8 @@ impl Client {
             return Ok(());
         }
         let dl_dir = join(&identity.data_dir, "output");
-        if ensure_project_dir(&identity.data_dir).is_err() || std::fs::create_dir_all(&dl_dir).is_err() {
-            return Err(self.decline());
+        if let Err(e) = ensure_project_dir(&identity.data_dir).and_then(|()| std::fs::create_dir_all(&dl_dir)) {
+            return Err(self.cannot_save(&format!("the downloads into {dl_dir}"), &e));
         }
         // for…of: a string's code points, an array's items; an object is
         // not iterable.
@@ -533,12 +556,21 @@ impl Client {
             let Ok(body) = body else { return Err(self.decline()) };
             let Some(body) = http::decode_body(&headers, &body) else { return Err(self.decline()) };
             let dest = join(&dl_dir, base);
-            if write_new(Path::new(&dest), &body, 0o664).is_err() {
-                return Err(self.decline());
+            if let Err(e) = write_new(Path::new(&dest), &body, 0o664) {
+                return Err(self.cannot_save(&dest, &e));
             }
             self.error_line(&format!("[rech] downloaded: {dest}"));
         }
         Ok(())
+    }
+
+    /// A download this machine cannot save (a file in the way, a directory
+    /// where the file goes, a full disk): rechrome.ts names the failure's
+    /// code and exits 1.
+    fn cannot_save(&mut self, what: &str, e: &std::io::Error) -> Stop {
+        let Some(code) = errno_code(e) else { return self.decline() };
+        self.error_line(&format!("[rech] cannot save {what}: {code}"));
+        Stop::Exit(1)
     }
 
     /// A GET as fetch() makes it, redirects followed within the daemon's
@@ -703,6 +735,56 @@ fn to_number(text: &[u16]) -> f64 {
         return f64::NAN;
     }
     s.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// The code bun gives a failed system call (`error.code`): the name of its
+/// errno. None for an error without one, or one not named here.
+fn errno_code(e: &std::io::Error) -> Option<&'static str> {
+    #[cfg(unix)]
+    {
+        let n = e.raw_os_error()?;
+        const NAMES: [(i32, &str); 33] = [
+            (libc::EPERM, "EPERM"),
+            (libc::ENOENT, "ENOENT"),
+            (libc::EINTR, "EINTR"),
+            (libc::EIO, "EIO"),
+            (libc::ENXIO, "ENXIO"),
+            (libc::EBADF, "EBADF"),
+            (libc::EAGAIN, "EAGAIN"),
+            (libc::ENOMEM, "ENOMEM"),
+            (libc::EACCES, "EACCES"),
+            (libc::EFAULT, "EFAULT"),
+            (libc::EBUSY, "EBUSY"),
+            (libc::EEXIST, "EEXIST"),
+            (libc::EXDEV, "EXDEV"),
+            (libc::ENODEV, "ENODEV"),
+            (libc::ENOTDIR, "ENOTDIR"),
+            (libc::EISDIR, "EISDIR"),
+            (libc::EINVAL, "EINVAL"),
+            (libc::ENFILE, "ENFILE"),
+            (libc::EMFILE, "EMFILE"),
+            (libc::ETXTBSY, "ETXTBSY"),
+            (libc::EFBIG, "EFBIG"),
+            (libc::ENOSPC, "ENOSPC"),
+            (libc::ESPIPE, "ESPIPE"),
+            (libc::EROFS, "EROFS"),
+            (libc::EMLINK, "EMLINK"),
+            (libc::EPIPE, "EPIPE"),
+            (libc::ENAMETOOLONG, "ENAMETOOLONG"),
+            (libc::ENOTEMPTY, "ENOTEMPTY"),
+            (libc::ELOOP, "ELOOP"),
+            (libc::EDQUOT, "EDQUOT"),
+            (libc::ESTALE, "ESTALE"),
+            (libc::ETIMEDOUT, "ETIMEDOUT"),
+            (libc::ECONNRESET, "ECONNRESET"),
+        ];
+        NAMES.iter().find(|(code, _)| *code == n).map(|(_, name)| *name)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        None
+    }
 }
 
 /// `path.basename(p)` (POSIX) of any string.

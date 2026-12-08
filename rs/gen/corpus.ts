@@ -12,7 +12,7 @@
 // answers here. Run it with a HOME of its own: importing rechrome.ts loads env files.
 import fs from "node:fs";
 import path from "node:path";
-import { applyIsolateArg, extractGlobalProfileArg, normalizeCommandArgs, normalizeRemote, parseUrl, rechSeparatorIndex, unknownCommandHint, withDefaultScheme, shareLinkParts } from "../../rechrome.ts";
+import { applyIsolateArg, extractGlobalProfileArg, normalizeCommandArgs, normalizeRemote, parseUrl, rechSeparatorIndex, unknownCommandHint, withDefaultScheme, shareLinkParts, RECH_COMMANDS } from "../../rechrome.ts";
 import { serviceUrl } from "../../listeners.ts";
 import { bearerOf, formatToken } from "../../secret.ts";
 import { redact } from "../../redact.ts";
@@ -50,6 +50,9 @@ const WORDS = ["a", "B", "x1", "key", "RECHROME_URL", "export", "git", ".git", "
 
 const corpus: Record<string, unknown[]> = {};
 const add = (kind: string, entry: unknown) => (corpus[kind] ??= []).push(entry);
+
+// rech's own commands, which the binary hands back (hints.rs RECH_COMMANDS).
+add("rech_commands", [...RECH_COMMANDS]);
 
 const WS = () => text(SPACE, 3);
 for (let i = 0; i < 900; i++) {
