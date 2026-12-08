@@ -662,7 +662,8 @@ native("r6: stdout a file, over the file-size limit, with a download", ["screens
 native("r6: a download over the file-size limit", ["screenshot"], { skip: POSIX6, env: { ...fsize(4096), PARITY_STUB: stub({ "*": [ok("saved\n", "", 0, { files: ["a.png", "b.png"] })] }, { "a.png": { status: 200, raw: "A".repeat(10000) }, "b.png": { status: 200, raw: "B" } }) }, after: [...OUT6, "wc -c < .rechrome/output/a.png | tr -d ' '"] });
 native("r6: the daemon's stderr into a file, over the file-size limit, with a download", ["screenshot"], { skip: POSIX6, env: { ...fsize(4096), PARITY_STDERR: "err.txt", PARITY_STUB: stub({ "*": [ok("saved\n", `${"e".repeat(10000)}\n`, 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "PNG" } }) }, after: ["wc -c < err.txt | tr -d ' '", "tail -c 120 err.txt; echo", ...OUT6] });
 // 3. A download whose target is a FIFO or a socket: Bun.write opens it without
-// waiting, so a FIFO nothing reads (or a socket) fails at once with ENXIO; into a FIFO
+// waiting, so a FIFO nothing reads fails at once with ENXIO (a socket: ENXIO on Linux,
+// EOPNOTSUPP on macOS); into a FIFO
 // with a reader it writes. client.rs write_new opens it the same way.
 const fifoStub = (raw = "AAA") => stub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw } });
 native("r6: the download's target a FIFO nothing reads", ["screenshot"], { skip: POSIX6, setup: ["mkdir -p .rechrome/output && mkfifo .rechrome/output/a.png"], env: { PARITY_STUB: fifoStub() }, after: OUT6 });

@@ -747,7 +747,7 @@ fn errno_code(e: &std::io::Error) -> Option<&'static str> {
     #[cfg(unix)]
     {
         let n = e.raw_os_error()?;
-        const NAMES: [(i32, &str); 33] = [
+        const NAMES: &[(i32, &str)] = &[
             (libc::EPERM, "EPERM"),
             (libc::ENOENT, "ENOENT"),
             (libc::EINTR, "EINTR"),
@@ -781,6 +781,10 @@ fn errno_code(e: &std::io::Error) -> Option<&'static str> {
             (libc::ESTALE, "ESTALE"),
             (libc::ETIMEDOUT, "ETIMEDOUT"),
             (libc::ECONNRESET, "ECONNRESET"),
+            // macOS's open(2) of a socket (Linux says ENXIO); on Linux its
+            // number is ENOTSUP's, which is not named here.
+            #[cfg(target_os = "macos")]
+            (libc::EOPNOTSUPP, "EOPNOTSUPP"),
         ];
         NAMES.iter().find(|(code, _)| *code == n).map(|(_, name)| *name)
     }
