@@ -65,7 +65,14 @@ pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
     for dir in cwd.ancestors() {
         for name in ["package.json", "tsconfig.json", "jsconfig.json"] {
             let file = dir.join(name);
-            if exists(&file)? && !quiet_for_bun(&file, name) {
+            if !exists(&file)? {
+                continue;
+            }
+            // A link to nothing, or anything but a regular file (a FIFO, a
+            // device such as /dev/zero, a directory): handed back before it
+            // is opened.
+            let bytes = read_regular(&file)?.ok_or(HandBack)?;
+            if !quiet_for_bun(&bytes, name) {
                 return Err(HandBack);
             }
         }
@@ -75,6 +82,28 @@ pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
         return Err(HandBack);
     }
     Ok(())
+}
+
+/// Whether stdout is a device other than a terminal or /dev/null (/dev/full,
+/// a serial line): a write there may fail with an error other than EPIPE,
+/// where rechrome.ts dies with bun's own report. Handed back before a
+/// browser command sends anything.
+#[cfg(unix)]
+pub fn stdout_device() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: fstat only fills the struct it is given.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(1, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFCHR {
+        return false;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let rdev = st.st_rdev as u64;
+    fs::metadata("/dev/null").map_or(true, |null| null.rdev() != rdev)
+}
+
+#[cfg(not(unix))]
+pub fn stdout_device() -> bool {
+    false
 }
 
 /// Whether `fd` is open with O_NONBLOCK set (an fd fcntl cannot read is
@@ -100,6 +129,36 @@ pub fn exists(path: &Path) -> Result<bool, HandBack> {
     }
 }
 
+/// The bytes of `path` where it is a regular file (symbolic links
+/// followed), `None` where nothing is there (or a link leads nowhere), and
+/// `HandBack` for anything else: a FIFO, a device, a socket or a directory is
+/// never opened, so that nothing a writer sends into it is taken from bun or
+/// rechrome.ts, and nothing waits on it. The file is opened without waiting
+/// (O_NONBLOCK) and checked again once open, for one swapped in between.
+pub fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, HandBack> {
+    use std::io::Read;
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(HandBack),
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
+        Err(_) => return Err(HandBack),
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let mut file = options.open(path).map_err(|_| HandBack)?;
+    if !file.metadata().map_err(|_| HandBack)?.is_file() {
+        return Err(HandBack);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| HandBack)?;
+    Ok(Some(bytes))
+}
+
 /// A file bun reads without a word, by what bun 1.4.0 was seen to warn
 /// about, and narrower where that was not tried: strict JSON (bun reads
 /// comments and trailing commas too, but says nothing about what JSON.parse
@@ -113,10 +172,9 @@ pub fn exists(path: &Path) -> Result<bool, HandBack> {
 ///   error, and paths an object of arrays of strings with at most one `*`
 ///   in each pattern and substitution, every substitution relative (./ or
 ///   ../) unless baseUrl is a string.
-fn quiet_for_bun(file: &Path, name: &str) -> bool {
-    let Ok(bytes) = fs::read(file) else { return false };
-    let Ok(text) = String::from_utf8(bytes) else { return false };
-    let Some((value, twice)) = json::parse_noting_duplicates(&text) else { return false };
+fn quiet_for_bun(bytes: &[u8], name: &str) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    let Some((value, twice)) = json::parse_noting_duplicates(text) else { return false };
     if twice {
         return false;
     }
@@ -184,6 +242,31 @@ fn dotted_name(text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Only regular files are opened.
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_are_read() {
+        let dir = std::env::temp_dir().join(format!("rechrome-regular-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("d")).unwrap();
+        fs::write(dir.join("f"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("f"), dir.join("to-f")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero")).unwrap();
+        std::os::unix::fs::symlink(dir.join("nothing"), dir.join("dangling")).unwrap();
+        let fifo = std::ffi::CString::new(dir.join("fifo").to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_regular(&dir.join("f")).unwrap(), Some(b"x".to_vec()));
+        assert_eq!(read_regular(&dir.join("to-f")).unwrap(), Some(b"x".to_vec()));
+        assert_eq!(read_regular(&dir.join("missing")).unwrap(), None);
+        assert_eq!(read_regular(&dir.join("dangling")).unwrap(), None);
+        assert_eq!(read_regular(&dir.join("f").join("below")).unwrap(), None);
+        for name in ["d", "zero", "fifo"] {
+            assert!(read_regular(&dir.join(name)).is_err(), "{name}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// What bun 1.4.0 says nothing about, and what it warns about.
     #[test]
     fn files_bun_reads_quietly() {
@@ -192,7 +275,7 @@ mod tests {
         let quiet = |name: &str, text: &str| {
             let file = dir.join(name);
             fs::write(&file, text).unwrap();
-            quiet_for_bun(&file, name)
+            quiet_for_bun(&read_regular(&file).unwrap().unwrap(), name)
         };
         for (name, text) in [
             ("package.json", r#"{"name":"x","type":"module","browser":{"./a.js":"./b.js","fs":false}}"#),

@@ -16,30 +16,40 @@ pub struct Identity {
 }
 
 /// `gitOutput(args, cwd)`: stdout, trimmed, or `None` when git cannot be
-/// started or prints nothing. Output bun would decode differently (not
-/// UTF-8, or with a byte order mark) is handed back.
+/// started or prints nothing. Decoded as `new Response(stdout).text()`
+/// decodes it (UTF-8, a byte order mark dropped, every malformed sequence a
+/// U+FFFD): once git has run, nothing is handed back.
 ///
 /// Bun.spawn without `env` gives the child the environment the process
 /// started with, not `process.env`: what loadNearestEnv set from files
 /// (a GIT_DIR, a PATH) does not reach git (bun 1.4.5 on Linux; the case
 /// `identity: GIT_DIR from .rechrome/.env.local` shows it). So git gets the
 /// binary's own environment here, found on its own PATH.
-fn git_output(args: &[&str], cwd: &str) -> Result<Option<String>, HandBack> {
+fn git_output(args: &[&str], cwd: &str) -> Option<String> {
     let mut command = Command::new("git");
     command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let Ok(output) = command.output() else { return Ok(None) };
-    if output.stdout.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Err(HandBack);
-    }
-    let text = String::from_utf8(output.stdout).map_err(|_| HandBack)?;
+    let output = command.output().ok()?;
+    let bytes = output.stdout.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&output.stdout);
+    let text = String::from_utf8_lossy(bytes);
     let out = lossy(trim(&units(&text)));
-    Ok((!out.is_empty()).then_some(out))
+    (!out.is_empty()).then_some(out)
 }
 
+/// `realpathSafe(path)` before anything has run: a real path that is not
+/// UTF-8 is handed back.
 fn realpath_safe(path: &str) -> Result<String, HandBack> {
     match std::fs::canonicalize(path) {
         Ok(real) => real.into_os_string().into_string().map_err(|_| HandBack),
         Err(_) => Ok(path.to_string()),
+    }
+}
+
+/// `realpathSafe(path)` once git has run: decoded as node decodes a path
+/// that is not UTF-8, never handed back.
+fn realpath_lossy(path: &str) -> String {
+    match std::fs::canonicalize(path) {
+        Ok(real) => real.to_string_lossy().into_owned(),
+        Err(_) => path.to_string(),
     }
 }
 
@@ -164,32 +174,45 @@ pub fn mode(env: &Env) -> String {
     }
 }
 
-/// `getClientIdentity()`.
-pub fn client_identity(env: &Env, cwd: &str) -> Result<Identity, HandBack> {
-    let cwd = realpath_safe(cwd)?;
-    let mode = mode(env);
-    let mut root = None;
-    let mut remote = None;
-    let mut branch = None;
-    if let Some(top) = git_output(&["rev-parse", "--show-toplevel"], &cwd)? {
-        let mut super_cwd = top;
-        for _ in 0..16 {
-            match git_output(&["rev-parse", "--show-superproject-working-tree"], &super_cwd)? {
-                Some(sup) => super_cwd = sup,
-                None => break,
+/// What `getClientIdentity()` knows before it runs git: everything that can
+/// hand back (the real path of the directory, the host name) is settled
+/// here, so that `resolve` runs git and never hands back.
+pub struct Pending {
+    cwd: String,
+    host: String,
+    mode: String,
+}
+
+pub fn prepare(env: &Env, cwd: &str) -> Result<Pending, HandBack> {
+    Ok(Pending { cwd: realpath_safe(cwd)?, host: hostname()?, mode: mode(env) })
+}
+
+impl Pending {
+    /// The rest of `getClientIdentity()`: the git commands, in its order.
+    pub fn resolve(&self) -> Identity {
+        let mut root = None;
+        let mut remote = None;
+        let mut branch = None;
+        if let Some(top) = git_output(&["rev-parse", "--show-toplevel"], &self.cwd) {
+            let mut super_cwd = top;
+            for _ in 0..16 {
+                match git_output(&["rev-parse", "--show-superproject-working-tree"], &super_cwd) {
+                    Some(sup) => super_cwd = sup,
+                    None => break,
+                }
             }
+            let r = realpath_lossy(&super_cwd);
+            branch = git_output(&["rev-parse", "--abbrev-ref", "HEAD"], &r);
+            if branch.as_deref().is_none_or(|b| b == "HEAD") {
+                branch = git_output(&["rev-parse", "--short", "HEAD"], &r);
+            }
+            if let Some(url) = git_output(&["remote", "get-url", "origin"], &r) {
+                remote = Some(normalize_remote(&url));
+            }
+            root = Some(r);
         }
-        let r = realpath_safe(&super_cwd)?;
-        branch = git_output(&["rev-parse", "--abbrev-ref", "HEAD"], &r)?;
-        if branch.as_deref().is_none_or(|b| b == "HEAD") {
-            branch = git_output(&["rev-parse", "--short", "HEAD"], &r)?;
-        }
-        if let Some(url) = git_output(&["remote", "get-url", "origin"], &r)? {
-            remote = Some(normalize_remote(&url));
-        }
-        root = Some(r);
+        derive(&self.mode, &self.cwd, &self.host, root.as_deref(), remote.as_deref(), branch.as_deref())
     }
-    Ok(derive(&mode, &cwd, &hostname()?, root.as_deref(), remote.as_deref(), branch.as_deref()))
 }
 
 #[cfg(test)]

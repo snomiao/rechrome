@@ -52,9 +52,14 @@ jobs:
       # .js twins and checks that every shipped import is in the tarball.
       js-build: bun install && bun run prepublishOnly
       # Both commands are the same binary. On Linux and macOS it answers
-      # --version and the "not connected" message itself; everything else
-      # (browser commands with a RECHROME_URL included), and everything on
-      # Windows in this release, goes to rechrome.ts (rs/src/main.rs).
+      # --version, the "not connected" message and browser commands sent to
+      # a daemon at an IPv4 address this machine does not run; rech's own
+      # commands, what rs/src/client.rs hands back, and everything on Windows
+      # in this release go to rechrome.ts (rs/src/main.rs). No smoke line
+      # runs a browser command natively: the smoke step has no way to start
+      # a stand-in daemon, and a RECHROME_URL in smoke-env would reach every
+      # line (and a port nothing listens on is handed back, before anything
+      # is sent). The parity job proves them, behind rs/parity/with-stub.mjs.
       smoke: rech --version
       smoke-extra: |
         [handback] rechrome --help => rechrome (rech)
@@ -70,7 +75,9 @@ jobs:
       # release.yml calls this workflow, so the step would hold back every
       # release until then.
       # rs/parity.json against rechrome.ts behind a stand-in daemon on a free
-      # 127.0.0.1 port (rs/parity/with-stub.mjs), then which cases the binary
+      # 127.0.0.1 port (rs/parity/with-stub.mjs; on Linux and macOS the cases
+      # of malformed or unusual HTTP answers are skipped, an accepted
+      # deviation, see rs/parity/cases.mjs), then which cases the binary
       # answers itself (--handback), then the same cases with stdout and
       # stderr a terminal, where everything goes back (not on Windows, which
       # has no terminal for the runner). First, where the binary answers

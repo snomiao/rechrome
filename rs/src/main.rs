@@ -6,9 +6,9 @@
 //! rechrome.ts, the JavaScript the package still ships, before it has
 //! printed or changed anything.
 //!
-//! Native, on Linux and macOS: `rech --version` and the "not connected"
-//! message. A browser command with a RECHROME_URL goes back to the
-//! JavaScript before anything is sent (see `DAEMON_NATIVE` in client.rs).
+//! Native, on Linux and macOS: `rech --version`, the "not connected"
+//! message, and browser commands sent to a daemon over plain HTTP at an IPv4
+//! address this machine does not run (see client.rs for what goes back).
 
 mod args;
 mod client;

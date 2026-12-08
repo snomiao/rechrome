@@ -1,16 +1,17 @@
 //! Plain HTTP/1.1 over a TCP socket, for the one transport the binary takes
 //! (http:// to an IPv4 address), read as bun's fetch reads it (checked
 //! against bun 1.4.5). What can go wrong is told apart by whether the request
-//! can have reached the daemon: a connection that never opened or a request
-//! that could not be written is `NotSent` or `Refused`, and the caller may
-//! still hand back.
+//! can have reached the daemon: a connection that never opened is `NotSent`
+//! or `Refused`, and the caller may still hand back. Once it is open,
+//! everything is an answer (a request that cannot be written fails as bun's
+//! fetch does when the connection closes).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 pub enum Fetch {
-    /// Nothing reached the daemon.
+    /// No connection was made: nothing reached the daemon.
     NotSent,
     /// The connection was refused: nothing reached the daemon (bun's
     /// ECONNREFUSED).
@@ -75,10 +76,19 @@ fn remaining(deadline: Option<Instant>) -> Result<Option<Duration>, ()> {
 }
 
 pub fn fetch(req: &Request) -> Fetch {
-    let Ok(ip) = req.host.parse::<std::net::Ipv4Addr>() else { return Fetch::NotSent };
+    match connect(req) {
+        Ok(stream) => send(stream, req),
+        Err(failed) => failed,
+    }
+}
+
+/// The connection fetch() opens for `req`, or how that failed (`NotSent`,
+/// `Refused`, `Timeout`): nothing has reached the daemon either way.
+pub fn connect(req: &Request) -> Result<TcpStream, Fetch> {
+    let Ok(ip) = req.host.parse::<std::net::Ipv4Addr>() else { return Err(Fetch::NotSent) };
     let addr = SocketAddr::from((ip, req.port));
     let left = match remaining(req.deadline) {
-        Err(()) => return Fetch::Timeout,
+        Err(()) => return Err(Fetch::Timeout),
         Ok(left) => left,
     };
     let (limit, capped) = match (left, req.connect_cap) {
@@ -90,13 +100,17 @@ pub fn fetch(req: &Request) -> Fetch {
         None => TcpStream::connect(addr),
         Some(limit) => TcpStream::connect_timeout(&addr, limit),
     };
-    let mut stream = match stream {
-        Ok(stream) => stream,
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => return Fetch::Refused,
+    match stream {
+        Ok(stream) => Ok(stream),
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Err(Fetch::Refused),
         // The fetch's own signal fired while it was still connecting.
-        Err(e) if e.kind() == ErrorKind::TimedOut && !capped && req.deadline.is_some() => return Fetch::Timeout,
-        Err(_) => return Fetch::NotSent,
-    };
+        Err(e) if e.kind() == ErrorKind::TimedOut && !capped && req.deadline.is_some() => Err(Fetch::Timeout),
+        Err(_) => Err(Fetch::NotSent),
+    }
+}
+
+/// `req` over a connection `connect` opened, and the answer.
+pub fn send(mut stream: TcpStream, req: &Request) -> Fetch {
     let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", req.method, req.target, req.host_header);
     for (name, value) in &req.headers {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -109,14 +123,19 @@ pub fn fetch(req: &Request) -> Fetch {
     if let Some(body) = req.body {
         bytes.extend_from_slice(body);
     }
+    // From here the daemon may have seen (a part of) the request: whatever
+    // happens is an answer of fetch's, never `NotSent`.
     match remaining(req.deadline) {
-        Err(()) => return Fetch::NotSent,
+        Err(()) => return Fetch::Timeout,
         Ok(left) => {
             let _ = stream.set_write_timeout(left);
         }
     }
-    if stream.write_all(&bytes).is_err() || stream.flush().is_err() {
-        return Fetch::NotSent;
+    if let Err(e) = stream.write_all(&bytes).and_then(|()| stream.flush()) {
+        return match e.kind() {
+            ErrorKind::WouldBlock | ErrorKind::TimedOut => Fetch::Timeout,
+            _ => Fetch::Rejected(ECONNRESET.into()),
+        };
     }
     read_response(&mut stream, req.deadline, req.url)
 }

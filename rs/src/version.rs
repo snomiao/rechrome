@@ -10,7 +10,9 @@ use crate::json::{self, Value};
 /// "unknown" where that throws. A version that is not a string, which
 /// console.log would format, is handed back.
 pub fn version(root: &Path) -> Result<String, HandBack> {
-    let Ok(bytes) = std::fs::read(root.join("package.json")) else { return Ok("unknown".into()) };
+    // Not a regular file (a FIFO, a device, a directory): handed back
+    // before it is opened.
+    let Some(bytes) = crate::gate::read_regular(&root.join("package.json"))? else { return Ok("unknown".into()) };
     let text = String::from_utf8(bytes).map_err(|_| HandBack)?;
     let Some(value) = json::parse(&text) else { return Ok("unknown".into()) };
     match value {

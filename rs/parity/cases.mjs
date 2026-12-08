@@ -34,15 +34,10 @@ const BYTES = { capture: "files" };
 function local(name, args, opts = {}) {
   cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG], handback: opts.handback ?? WIN });
 }
-/** Why a browser command with a RECHROME_URL goes back (client.rs, DAEMON_NATIVE). */
-const DAEMON = "a browser command with a RECHROME_URL goes back to the JavaScript before anything is sent, in this release";
-/**
- * A browser command sent to a daemon. The binary has a client for it, but
- * hands it back before anything is sent (DAEMON_NATIVE in client.rs): the
- * cases stay, and compare the hand-back with rechrome.ts.
- */
+/** A browser command sent to a daemon: answered by the binary on Linux and macOS
+ * (DAEMON_NATIVE in client.rs), handed back on Windows. */
 function native(name, args, opts = {}) {
-  cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG], handback: opts.handback ?? DAEMON });
+  cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG], handback: opts.handback ?? WIN });
 }
 /** A case meant to reach the JavaScript everywhere. */
 function back(name, why, args, opts = {}) {
@@ -116,7 +111,7 @@ native("env: ~/.rechrome/.env.local comes last", ["snapshot"], {
   setup: [`mkdir -p <HOME>/.rechrome && printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\\nRECH_IDENTITY=cwd\\n' > <HOME>/.rechrome/.env.local`],
 });
 native("env: RECH_REDACT=0 from a file", ["snapshot"], fill({ ".rechrome/.env.local": `RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\nRECH_REDACT=0\n` }, { PARITY_STUB: stub({ "*": [ok("see ?token=abcdefghijkl here\n")] }) }));
-native("env: a .env.local that is a directory reads as empty", ["snapshot"], { setup: ["mkdir -p .rechrome/.env.local"] });
+back("env: a .env.local that is a directory", "not a regular file: handed back before it is opened", ["snapshot"], { setup: ["mkdir -p .rechrome/.env.local"] });
 native("env: a line the regex skips", ["snapshot"], { files: { ".rechrome/.env.local": "=x\n#RECH_IDENTITY=cwd\nRECH_IDENTITY=a\rb\nX#Y=1\n" } });
 back("env: a byte order mark", "bun's decoding is not reproduced", ["snapshot"], { files: { ".rechrome/.env.local": "﻿RECH_IDENTITY=cwd\n" } });
 back("env: a proxy from a file", "bun's fetch may read it", ["snapshot"], { files: { ".rechrome/.env.local": "NO_PROXY=*\n" } });
@@ -258,9 +253,8 @@ native("answer: not JSON, 502", ["snapshot"], withStub({ "*": [{ status: 502, ra
 native("answer: not JSON, 200 and long", ["snapshot"], withStub({ "*": [{ status: 200, raw: `  <html>${"x".repeat(300)}</html>` }] }));
 native("answer: not JSON, empty 404", ["snapshot"], withStub({ "*": [{ status: 404, raw: "" }] }));
 native("answer: 401 after an extension retry", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), { status: 401, raw: "Unauthorized" }], close: [ok("")] }));
-back("answer: 401", "nothing ran on the daemon; the JavaScript asks again", ["snapshot"], withStub({ "*": [{ status: 401, raw: "Unauthorized" }] }));
-back("answer: a redirect", "fetch follows it", ["snapshot"], withStub({ "*": [{ status: 302, raw: "", headers: { Location: "/elsewhere" } }] }));
-back("answer: connection refused", "bun's words for it change between releases", ["snapshot"], { env: { PARITY_NO_STUB: "1", PARITY_URL: `http://127.0.0.1:9/#key=${KEY}` } });
+native("answer: 401, as the daemon sends it", ["snapshot"], withStub({ "*": [{ status: 401, raw: "Unauthorized", headers: { "Content-Type": "text/plain;charset=utf-8" } }] }));
+back("answer: connection refused", "nothing was sent: the connection is opened before git runs, and a refused one goes back", ["snapshot"], { env: { PARITY_NO_STUB: "1", PARITY_URL: `http://127.0.0.1:9/#key=${KEY}` } });
 native("answer: large output", ["snapshot"], withStub({ "*": [ok("line of output\n".repeat(8000))] }));
 
 // ---- redaction ---------------------------------------------------------------------------
@@ -363,14 +357,25 @@ native("v1: a remote with a trailing newline in the branch name", ["snapshot"], 
 native("v1: an empty first argument", [""]);
 native("v1: an empty Unknown command line then a real one", ["clik"], withStub({ "*": [ok("", "Unknown command: \nUnknown command: clik\n  click <ref>  x\n", 1)] }));
 
-// ---- Round 2 of verification (a): what bun's fetch and stdout make of odd
-// answers, where the binary's client went wrong. All go back now
-// (DAEMON_NATIVE); they stay to compare the hand-back with rechrome.ts.
+// ---- Round 2 of verification (a): what bun's fetch and stdout make of odd answers.
+// Most are ACCEPTED DEVIATIONS (see `deviation` below): not run on Linux and macOS,
+// where the binary answers them in its own words; on Windows they go back and are
+// compared with rechrome.ts as before.
 {
 const NO_DEV_FULL = { win32: "no /dev/full on Windows", darwin: "no /dev/full on macOS" };
 // --handback cannot see these two go back: the stand-in's marker is written
 // to /dev/full. The same commands without it show the hand-back.
-const UNSEEN = { win32: DAEMON };
+const UNSEEN = WIN;
+// The owner's decision of 2026-12-07: where the daemon's HTTP answer is malformed or
+// unusual (bad or duplicate Content-Length, odd chunking or Transfer-Encoding,
+// Content-Encoding failures, zstd frames, redirects, 204/205/304 bodies, deep nesting
+// or other values rechrome's daemon never sends, bun's own fetch error wording), the
+// binary may answer in its own words instead of bun's. Everything a well-formed answer
+// of rechrome's own daemon produces stays byte for byte the TypeScript's (every other
+// case in this file), and every hand-back is still decided before anything is sent.
+const ACCEPTED = "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's";
+const deviation = (name, args, opts = {}) => native(name, args, { ...opts, skip: { linux: ACCEPTED, darwin: ACCEPTED, ...(opts.skip ?? {}) } });
+deviation("answer: a redirect", ["snapshot"], withStub({ "*": [{ status: 302, raw: "", headers: { Location: "/elsewhere" } }] }));
 const raw = (text) => ({ socketBase64: Buffer.from(text, "latin1").toString("base64") });
 const head = (status, headers, body = BODY) => raw(`${status}\r\n${headers.map((h) => `${h}\r\n`).join("")}Connection: close\r\n\r\n${body}`);
 const BODY = JSON.stringify({ status: 0, stdout: "answered\n", stderr: "" });
@@ -379,52 +384,55 @@ const hex = L.toString(16);
 
 // ---- 1. Heads bun's fetch rejects with a message (rechrome.ts prints it, the TCP
 // probe, exit 1); the binary says NO_NATIVE instead (Fetch::Unreadable).
-native("r2a: Content-Length empty (bun: InvalidContentLength)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Content-Length: "])] }));
-native("r2a: Content-Length +N (bun: InvalidContentLength)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", [`Content-Length: +${L}`])] }));
-native("r2a: two different Content-Length (bun: InvalidContentLength)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", [`Content-Length: ${L}`, `Content-Length: ${L + 1}`])] }));
-native("r2a: Content-Length beyond 64 bits (bun: InvalidContentLength)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Content-Length: 99999999999999999999999"])] }));
-native("r2a: a header name with a space (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["X A: b", `Content-Length: ${L}`])] }));
-native("r2a: an obs-fold header line (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["X-A: a", " b", `Content-Length: ${L}`])] }));
-native("r2a: lower-case http/1.1 (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("http/1.1 200 OK", [`Content-Length: ${L}`])] }));
-native("r2a: a control character in the reason phrase (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 a\x01b", [`Content-Length: ${L}`])] }));
-native("r2a: DEL in a header value (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["X-A: a\x7fb", `Content-Length: ${L}`])] }));
-native("r2a: 199 with a body before the answer (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [raw(`HTTP/1.1 199 X\r\nContent-Length: 3\r\n\r\nabcHTTP/1.1 200 OK\r\nContent-Length: ${L}\r\nConnection: close\r\n\r\n${BODY}`)] }));
-native("r2a: a malformed head on the goto after open (committed)", ["open", "x.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [head("HTTP/1.1 200 OK", ["X A: b", `Content-Length: ${L}`])] }));
+deviation("r2a: Content-Length empty (bun: InvalidContentLength)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Content-Length: "])] }));
+deviation("r2a: Content-Length +N (bun: InvalidContentLength)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", [`Content-Length: +${L}`])] }));
+deviation("r2a: two different Content-Length (bun: InvalidContentLength)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", [`Content-Length: ${L}`, `Content-Length: ${L + 1}`])] }));
+deviation("r2a: Content-Length beyond 64 bits (bun: InvalidContentLength)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Content-Length: 99999999999999999999999"])] }));
+deviation("r2a: a header name with a space (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["X A: b", `Content-Length: ${L}`])] }));
+deviation("r2a: an obs-fold header line (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["X-A: a", " b", `Content-Length: ${L}`])] }));
+deviation("r2a: lower-case http/1.1 (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("http/1.1 200 OK", [`Content-Length: ${L}`])] }));
+deviation("r2a: a control character in the reason phrase (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 a\x01b", [`Content-Length: ${L}`])] }));
+deviation("r2a: DEL in a header value (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["X-A: a\x7fb", `Content-Length: ${L}`])] }));
+deviation("r2a: 199 with a body before the answer (bun: Malformed_HTTP_Response)", ["click", "e1"], withStub({ "*": [raw(`HTTP/1.1 199 X\r\nContent-Length: 3\r\n\r\nabcHTTP/1.1 200 OK\r\nContent-Length: ${L}\r\nConnection: close\r\n\r\n${BODY}`)] }));
+deviation("r2a: a malformed head on the goto after open (committed)", ["open", "x.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [head("HTTP/1.1 200 OK", ["X A: b", `Content-Length: ${L}`])] }));
 // ---- 2. Heads bun reads that httparse refuses.
-native("r2a: two spaces after HTTP/1.1 (bun reads it)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1  200 OK", [`Content-Length: ${L}`])] }));
+deviation("r2a: two spaces after HTTP/1.1 (bun reads it)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1  200 OK", [`Content-Length: ${L}`])] }));
 // ---- 3. Bodies bun does not read: 204, 205 and 304 have none, whatever the framing.
-native("r2a: 204 with a Content-Length and a JSON body", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 204 No Content", [`Content-Length: ${L}`])] }));
-native("r2a: 304 with a Content-Length and a JSON body", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 304 Not Modified", [`Content-Length: ${L}`])] }));
-native("r2a: 205 with a JSON body", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 205 Reset Content", [`Content-Length: ${L}`])] }));
-native("r2a: 205 without framing", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 205 Reset Content", [])] }));
+deviation("r2a: 204 with a Content-Length and a JSON body", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 204 No Content", [`Content-Length: ${L}`])] }));
+deviation("r2a: 304 with a Content-Length and a JSON body", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 304 Not Modified", [`Content-Length: ${L}`])] }));
+deviation("r2a: 205 with a JSON body", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 205 Reset Content", [`Content-Length: ${L}`])] }));
+deviation("r2a: 205 without framing", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 205 Reset Content", [])] }));
 // ---- 4. Chunk sizes bun refuses (res.text() rejects: rechrome.ts dies) and the binary reads.
 const chunked = (sizeLine) => head("HTTP/1.1 200 OK", ["Transfer-Encoding: chunked"], `${sizeLine}\r\n${BODY}\r\n0\r\n\r\n`);
-native("r2a: a chunk size with a trailing space", ["click", "e1"], withStub({ "*": [chunked(`${hex} `)] }));
-native("r2a: a chunk size with a leading space", ["click", "e1"], withStub({ "*": [chunked(` ${hex}`)] }));
-native("r2a: a chunk size with a + sign", ["click", "e1"], withStub({ "*": [chunked(`+${hex}`)] }));
-native("r2a: a chunk size, a tab, then an extension", ["click", "e1"], withStub({ "*": [chunked(`${hex}\t;x=1`)] }));
+deviation("r2a: a chunk size with a trailing space", ["click", "e1"], withStub({ "*": [chunked(`${hex} `)] }));
+deviation("r2a: a chunk size with a leading space", ["click", "e1"], withStub({ "*": [chunked(` ${hex}`)] }));
+deviation("r2a: a chunk size with a + sign", ["click", "e1"], withStub({ "*": [chunked(`+${hex}`)] }));
+deviation("r2a: a chunk size, a tab, then an extension", ["click", "e1"], withStub({ "*": [chunked(`${hex}\t;x=1`)] }));
 // ---- 5. The extension retry's close: rechrome.ts ignores a body it cannot read
 // (`.catch(() => {})`), including one its Content-Encoding does not decode.
 const timeout = "Error: Extension connection timeout after 5000ms\n";
-native("r2a: the retry's close answers with a broken gzip body", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), ok("opened\n")], close: [{ status: 200, raw: "not gzip at all", headers: { "Content-Encoding": "gzip" } }] }));
-native("r2a: the retry's close answers with a truncated gzip body", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), ok("opened\n")], close: [{ status: 200, rawBase64: "H4sIAAAAAAAAA6tWKi5JLCktVrIy0AEyU/JLS5SslNKrMgsKUlNi8pTAgqlFRUBBpVoA", headers: { "Content-Encoding": "gzip" } }] }));
+deviation("r2a: the retry's close answers with a broken gzip body", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), ok("opened\n")], close: [{ status: 200, raw: "not gzip at all", headers: { "Content-Encoding": "gzip" } }] }));
+deviation("r2a: the retry's close answers with a truncated gzip body", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), ok("opened\n")], close: [{ status: 200, rawBase64: "H4sIAAAAAAAAA6tWKi5JLCktVrIy0AEyU/JLS5SslNKrMgsKUlNi8pTAgqlFRUBBpVoA", headers: { "Content-Encoding": "gzip" } }] }));
 
 // ---- 6. A stdout that fails with an error other than EPIPE: run()'s write
-// rejects and rechrome.ts dies (exit 1, before any download); the binary ignores it.
+// rejects and rechrome.ts dies (exit 1, before any download). A stdout that is a
+// device other than /dev/null goes back before anything is sent (gate::stdout_device);
+// --handback cannot see it (the stand-in's marker goes to /dev/full), so the two are
+// marked as Windows-only hand-backs, and "stdout a device" below shows it.
 native("r2a: stdout is /dev/full", ["snapshot"], { env: { PARITY_STDOUT: "/dev/full" }, skip: NO_DEV_FULL, handback: UNSEEN });
 native("r2a: stdout is /dev/full, with a download", ["screenshot"], { skip: NO_DEV_FULL, handback: UNSEEN, env: { PARITY_STDOUT: "/dev/full", PARITY_STUB: stub({ "*": [ok("saved\n", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "PNG" } }) }, after: ["ls -A .rechrome/output 2>&1 || true"] });
 // ---- 7. Redirects after the answer: fetch follows them, the binary says NO_NATIVE.
-native("r2a: the goto after open is redirected (307)", ["open", "x.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [{ status: 307, raw: "", headers: { Location: "/v2/run" } }] }));
-native("r2a: the retry's close is redirected (302)", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), ok("opened\n")], close: [{ status: 302, raw: "", headers: { Location: "/elsewhere" } }] }));
-native("r2a: a download redirected to a non-ASCII Location", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 302, raw: "", headers: { Location: "/files/\u00e9.png" } }, "\u00e9.png": { status: 200, raw: "E" } }), after: ["ls -A .rechrome/output 2>&1 || true", "cat .rechrome/output/a.png 2>&1 || true"] });
+deviation("r2a: the goto after open is redirected (307)", ["open", "x.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [{ status: 307, raw: "", headers: { Location: "/v2/run" } }] }));
+deviation("r2a: the retry's close is redirected (302)", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), ok("opened\n")], close: [{ status: 302, raw: "", headers: { Location: "/elsewhere" } }] }));
+deviation("r2a: a download redirected to a non-ASCII Location", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 302, raw: "", headers: { Location: "/files/\u00e9.png" } }, "\u00e9.png": { status: 200, raw: "E" } }), after: ["ls -A .rechrome/output 2>&1 || true", "cat .rechrome/output/a.png 2>&1 || true"] });
 
 // ---- 8. stdout/stderr that are not strings, on the paths where rechrome.ts does not
 // die: redact() throws on any non-string (text.toLowerCase is not a function) and
 // scrub keeps the value, so text that "may redact" changes nothing in the TypeScript.
 const typo = "Unknown command: clik\n  click <ref>  x\n";
-native("r2a: stderr an array, a typo, and a keyword (the hint)", ["clik"], withStub({ "*": [{ status: 200, json: { status: 1, stdout: "", stderr: [typo, "api key token"] } }] }));
-native("r2a: stdout an array with a keyword, existing session on open (goto)", ["open", "x.com"], withStub({ open: [{ status: 200, json: { status: 0, stdout: ["secret token=abcdefghijkl"], stderr: "", existingSession: true } }], goto: [ok("went\n")] }));
-native("r2a: stderr an array with the extension timeout and a keyword (the retry)", ["open", "x.com"], withStub({ open: [{ status: 200, json: { status: 1, stdout: "", stderr: ["Error: Extension connection timeout", "password"] } }, ok("opened\n")], close: [ok("")] }));
+deviation("r2a: stderr an array, a typo, and a keyword (the hint)", ["clik"], withStub({ "*": [{ status: 200, json: { status: 1, stdout: "", stderr: [typo, "api key token"] } }] }));
+deviation("r2a: stdout an array with a keyword, existing session on open (goto)", ["open", "x.com"], withStub({ open: [{ status: 200, json: { status: 0, stdout: ["secret token=abcdefghijkl"], stderr: "", existingSession: true } }], goto: [ok("went\n")] }));
+deviation("r2a: stderr an array with the extension timeout and a keyword (the retry)", ["open", "x.com"], withStub({ open: [{ status: 200, json: { status: 1, stdout: "", stderr: ["Error: Extension connection timeout", "password"] } }, ok("opened\n")], close: [ok("")] }));
 // ---- 9. Values nested deeper than the stack: the binary's Value::clone recurses.
 // The stub's answers are written by a script in the case's directory (too big for the environment).
 const deepGen = (open) => [
@@ -435,35 +443,35 @@ const deepGen = (open) => [
   "process.stdout.write(JSON.stringify({ run }));",
 ].join("\n") + "\n";
 const deep = (open) => ({ env: { PARITY_STUB: "@<ROOT>/deep-stub.json" }, files: { "gen-deep.mjs": deepGen(open) }, setup: ["node gen-deep.mjs > <ROOT>/deep-stub.json"] });
-native("r2a: stdout an array nested 1,000,000 deep", ["click", "e1"], deep(false));
-native("r2a: stdout nested 1,000,000 deep, existing session on open (goto)", ["open", "x.com"], deep(true));
+deviation("r2a: stdout an array nested 1,000,000 deep", ["click", "e1"], deep(false));
+deviation("r2a: stdout nested 1,000,000 deep, existing session on open (goto)", ["open", "x.com"], deep(true));
 
 // ---- 10. Downloads read with the same framing: a 2xx without a body (204/205)
 // writes an empty file in the TypeScript; a chunk size bun refuses kills it.
 const shot = (files, after = ["ls -A .rechrome/output 2>&1 || true", "for f in .rechrome/output/*; do printf '%s: ' \"$f\"; cat \"$f\"; echo; done 2>&1 || true"]) => ({ ...withStub({ "*": [ok("saved\n", "", 0, { files: Object.keys(files) })] }, files), after });
-native("r2a: a download answered 204 with a Content-Length", ["screenshot"], shot({ "a.png": head("HTTP/1.1 204 No Content", ["Content-Length: 3"], "PNG") }));
-native("r2a: a download answered 205 with a body", ["screenshot"], shot({ "a.png": head("HTTP/1.1 205 Reset Content", [], "PNG") }));
-native("r2a: a download with a chunk size bun refuses", ["screenshot"], shot({ "a.png": head("HTTP/1.1 200 OK", ["Transfer-Encoding: chunked"], "3 \r\nPNG\r\n0\r\n\r\n") }));
+deviation("r2a: a download answered 204 with a Content-Length", ["screenshot"], shot({ "a.png": head("HTTP/1.1 204 No Content", ["Content-Length: 3"], "PNG") }));
+deviation("r2a: a download answered 205 with a body", ["screenshot"], shot({ "a.png": head("HTTP/1.1 205 Reset Content", [], "PNG") }));
+deviation("r2a: a download with a chunk size bun refuses", ["screenshot"], shot({ "a.png": head("HTTP/1.1 200 OK", ["Transfer-Encoding: chunked"], "3 \r\nPNG\r\n0\r\n\r\n") }));
 
 // (Pipes even in the --tty pass: the wrapper replaces stdout with its own pipe,
 // and a terminal capture of 300 KB is lossy on macOS runners.)
 // ---- 11. A stdout pipe in non-blocking mode (shared with a parent that set O_NONBLOCK,
 // read slowly): bun waits for the pipe and writes everything; the binary's write_all
 // stops at EAGAIN and the rest of the output is lost (here 64 KiB of 300 KB arrive).
-native("r2a: a non-blocking stdout pipe and 300 KB of output", ["snapshot"], { tty: false, skip: { win32: "no O_NONBLOCK pipe from python on Windows" }, env: { PARITY_NONBLOCK_STDOUT: "1", PARITY_STUB: "@<ROOT>/big-stub.json" }, files: { "gen-big.mjs": 'process.stdout.write(JSON.stringify({ run: { "*": [{ status: 200, json: { status: 0, stdout: "row\\n".repeat(75000), stderr: "" } }] } }));\n' }, setup: ["node gen-big.mjs > <ROOT>/big-stub.json"], normalize: [["(?:row\\n){1000}", "<1000 rows>\n"], ["(?:row\\n)+", "<fewer rows>\n"]] });
+native("r2a: a non-blocking stdout pipe and 300 KB of output", ["snapshot"], { tty: false, handback: "a stdout or stderr in non-blocking mode goes back to the JavaScript (gate.rs)", skip: { win32: "no O_NONBLOCK pipe from python on Windows" }, env: { PARITY_NONBLOCK_STDOUT: "1", PARITY_STUB: "@<ROOT>/big-stub.json" }, files: { "gen-big.mjs": 'process.stdout.write(JSON.stringify({ run: { "*": [{ status: 200, json: { status: 0, stdout: "row\\n".repeat(75000), stderr: "" } }] } }));\n' }, setup: ["node gen-big.mjs > <ROOT>/big-stub.json"], normalize: [["(?:row\\n){1000}", "<1000 rows>\n"], ["(?:row\\n)+", "<fewer rows>\n"]] });
 
 // ---- 12. Transfer-Encoding and Content-Encoding as bun reads them.
-native("r2a: 204 with Transfer-Encoding: gzip (bun: no body)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 204 No Content", ["Transfer-Encoding: gzip"], "")] }));
-native("r2a: Transfer-Encoding: gzip with a Content-Length (bun reads the body as it is)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: gzip", `Content-Length: ${L}`])] }));
-native("r2a: Transfer-Encoding: gzip without a length (bun reads to the end)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: gzip"])] }));
+deviation("r2a: 204 with Transfer-Encoding: gzip (bun: no body)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 204 No Content", ["Transfer-Encoding: gzip"], "")] }));
+deviation("r2a: Transfer-Encoding: gzip with a Content-Length (bun reads the body as it is)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: gzip", `Content-Length: ${L}`])] }));
+deviation("r2a: Transfer-Encoding: gzip without a length (bun reads to the end)", ["click", "e1"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: gzip"])] }));
 const enc = (coding, base64) => ({ status: 200, rawBase64: base64, headers: { "Content-Encoding": coding, "Content-Type": "application/json" } });
-native("r2a: zstd with a skippable frame first", ["snapshot"], withStub({ "*": [enc("zstd", "UCpNGAQAAAABAgMEKLUv/SApSQEAeyJzdGF0dXMiOjAsInN0ZG91dCI6ImVuY1xuIiwic3RkZXJyIjoiIn0=")] }));
-native("r2a: stdout nested 2,000 deep (String() would throw, nothing calls it), existing session on open (goto)", ["open", "x.com"], withStub({ open: [{ status: 200, raw: `{"status":0,"existingSession":true,"stdout":${"[".repeat(2000)}${"]".repeat(2000)}}` }], goto: [ok("went\n")] }));
+deviation("r2a: zstd with a skippable frame first", ["snapshot"], withStub({ "*": [enc("zstd", "UCpNGAQAAAABAgMEKLUv/SApSQEAeyJzdGF0dXMiOjAsInN0ZG91dCI6ImVuY1xuIiwic3RkZXJyIjoiIn0=")] }));
+deviation("r2a: stdout nested 2,000 deep (String() would throw, nothing calls it), existing session on open (goto)", ["open", "x.com"], withStub({ open: [{ status: 200, raw: `{"status":0,"existingSession":true,"stdout":${"[".repeat(2000)}${"]".repeat(2000)}}` }], goto: [ok("went\n")] }));
 // Round 2 (b): Transfer-Encoding lists bun refuses, and a 401.
-native("r2b: Transfer-Encoding: x, chunked", ["snapshot"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: x, chunked"], `${hex}\r\n${BODY}\r\n0\r\n\r\n`)] }));
-native("r2b: Transfer-Encoding: chunked, chunked", ["snapshot"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: chunked, chunked"], `${hex}\r\n${BODY}\r\n0\r\n\r\n`)] }));
-native("r2b: Transfer-Encoding: chunked given twice", ["snapshot"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: chunked", "Transfer-Encoding: chunked"], `${hex}\r\n${BODY}\r\n0\r\n\r\n`)] }));
-native("r2b: Transfer-Encoding: deflate with a Content-Length", ["snapshot"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: deflate", `Content-Length: ${L}`])] }));
+deviation("r2b: Transfer-Encoding: x, chunked", ["snapshot"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: x, chunked"], `${hex}\r\n${BODY}\r\n0\r\n\r\n`)] }));
+deviation("r2b: Transfer-Encoding: chunked, chunked", ["snapshot"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: chunked, chunked"], `${hex}\r\n${BODY}\r\n0\r\n\r\n`)] }));
+deviation("r2b: Transfer-Encoding: chunked given twice", ["snapshot"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: chunked", "Transfer-Encoding: chunked"], `${hex}\r\n${BODY}\r\n0\r\n\r\n`)] }));
+deviation("r2b: Transfer-Encoding: deflate with a Content-Length", ["snapshot"], withStub({ "*": [head("HTTP/1.1 200 OK", ["Transfer-Encoding: deflate", `Content-Length: ${L}`])] }));
 native("r2b: a 401 reaches the daemon once", ["snapshot"], withStub({ "*": [{ status: 401, raw: "unauthorized" }] }));
 // What stays native, with a stdout that refuses every write.
 local("r2b: --version with stdout /dev/full", ["--version"], { env: { PARITY_STDOUT: "/dev/full" }, skip: NO_DEV_FULL });
@@ -481,6 +489,77 @@ local("r3a: not connected into a full non-blocking stderr pipe", ["snapshot"], {
 local("r3a: not connected into a nearly full non-blocking stderr pipe", ["click", "e1"], { ...NB, env: { PARITY_URL: null, PARITY_NONBLOCK_FULL: "stderr:65450" } });
 local("r3a: not connected with an empty non-blocking stdout pipe", ["snapshot"], { ...NB, env: { PARITY_URL: null, PARITY_NONBLOCK_FULL: "stdout:0" } });
 local("r3a: --version, a 100 KB version on a non-blocking stdout pipe", ["--version"], { ...NB, env: { PARITY_NONBLOCK_STDOUT: "1", PARITY_PACKAGE_JSON: JSON.stringify({ name: "rechrome", version: `1.0.0-${"x".repeat(100000)}` }) }, normalize: [["x{1000}", "<1000 x>"]] });
+}
+
+// ---- Round 4: files that are not regular files (the verifier's cases). Wherever the
+// binary reads a file bun or rechrome.ts may also read, it stats it first and hands
+// back, before opening it, anything but a regular file: a FIFO's writer is left for
+// the JavaScript, and nothing waits on a FIFO without one or reads /dev/zero forever.
+{
+const POSIX = { skip: { win32: "no FIFO or /dev/zero on Windows" } };
+const UNSEEN_DEVICE = WIN;
+const NOT_REGULAR = "not a regular file: handed back before it is opened";
+back("r4: .rechrome/.env.local a FIFO with a one-shot writer", NOT_REGULAR, ["snapshot"], {
+  ...POSIX,
+  setup: ["mkdir -p .rechrome && mkfifo .rechrome/.env.local", "(printf 'RECH_IDENTITY=cwd\\n' > .rechrome/.env.local) </dev/null >/dev/null 2>&1 &"],
+  // Lets a writer that nobody read go (opening a FIFO for reading and writing does not wait).
+  after: ["exec 3<>.rechrome/.env.local; echo released"],
+});
+// (A .env.local in the current directory goes back by its name alone, unopened: bun
+// loads it itself. Under bun, a FIFO there made rechrome.ts wait without end.)
+back("r4: ~/.rechrome/.env.local a FIFO with a one-shot writer", NOT_REGULAR, ["snapshot"], {
+  ...POSIX,
+  setup: ["mkdir -p <HOME>/.rechrome && mkfifo <HOME>/.rechrome/.env.local", "(printf 'RECH_IDENTITY=cwd\\n' > <HOME>/.rechrome/.env.local) </dev/null >/dev/null 2>&1 &"],
+  after: ["exec 3<><HOME>/.rechrome/.env.local; echo released"],
+});
+back("r4: package.json a FIFO with no writer", NOT_REGULAR, ["snapshot"], { ...POSIX, setup: ["mkfifo package.json"] });
+back("r4: tsconfig.json a link to /dev/zero", NOT_REGULAR, ["snapshot"], { ...POSIX, setup: ["ln -s /dev/zero tsconfig.json"] });
+back("r4: jsconfig.json above a directory", NOT_REGULAR, ["snapshot"], { ...POSIX, setup: ["mkdir -p ../jsconfig.json"] });
+// Goes back (gate::stdout_device), but --handback cannot see it: the stand-in's
+// marker goes to /dev/zero. Marked as /dev/full's cases are.
+native("r4: stdout a device (/dev/zero)", ["snapshot"], { ...POSIX, handback: UNSEEN_DEVICE, env: { PARITY_STDOUT: "/dev/zero" } });
+native("r4: stdout /dev/null stays native", ["snapshot"], { ...POSIX, env: { PARITY_STDOUT: "/dev/null" } });
+}
+
+// ---- Round 4: the daemon's own answers, as serve.ts's /run and /files handlers send
+// them (Bun.serve: Response.json is application/json;charset=utf-8, text is
+// text/plain;charset=utf-8, a file has its length, a download picked up once is
+// streamed, i.e. chunked).
+{
+const J = { "Content-Type": "application/json;charset=utf-8" };
+const T = { "Content-Type": "text/plain;charset=utf-8" };
+const daemon = (json, status = 200) => ({ status, json, headers: J });
+const text = (raw, status) => ({ status, raw, headers: T });
+const adminMessage = "This is a management key for the settings page (rechrome.pages.dev/admin); it never opens a browser session. Make a share for that: rech share <profile>.";
+native("daemon: a command's answer", ["click", "e3"], withStub({ "*": [daemon({ status: 0, stdout: "### Ran Playwright code\n```js\nawait page.click('e3');\n```\n", stderr: "", files: [] })] }));
+native("daemon: the command failed", ["click", "e99"], withStub({ "*": [daemon({ status: 1, stdout: "", stderr: "Error: Ref e99 not found in the current page snapshot.\n", files: [] })] }));
+native("daemon: the command timed out", ["snapshot"], withStub({ "*": [daemon({ status: 1, stdout: "", stderr: "Command timed out after 60s\n", files: [] })] }));
+native("daemon: bare open on a session with tabs", ["open"], withStub({ open: [daemon({ status: 0, stdout: "- 0: (current) [Example](https://example.com/)\n", stderr: '[rech] session "w-1a2b" already has open tabs:\n', files: [], existingSession: true })] }));
+native("daemon: an admin key (403)", ["snapshot"], withStub({ "*": [daemon({ status: 1, stdout: "", stderr: `[rech] ${adminMessage}\n`, error: adminMessage }, 403)] }));
+native("daemon: a device waiting for approval (403)", ["snapshot"], withStub({ "*": [daemon({ status: 1, stdout: "", stderr: "[rech] Waiting for the host to approve this device (laptop, d1). On the host: rech share approve team d1\n", error: "Waiting for the host to approve this device (laptop, d1). On the host: rech share approve team d1", pending: true }, 403)] }));
+native("daemon: an invite used as a key (403)", ["snapshot"], withStub({ "*": [daemon({ status: 1, stdout: "", stderr: "[rech] This link is an invite: run `rech connect '<link>'` once to register this device.\n", error: "This link is an invite: run `rech connect '<link>'` once to register this device." }, 403)] }));
+native("daemon: a profile the share does not cover (403)", ["--profile", "other", "snapshot"], withStub({ "*": [daemon({ status: 1, stdout: "", stderr: "\"other\" is not shared by this link. It shares: me@example.com.\n" }, 403)] }));
+native("daemon: an unreadable request (400)", ["snapshot"], withStub({ "*": [daemon({ status: 1, stdout: "", stderr: "Invalid JSON or request exceeds 3 MiB\n" }, 400)] }));
+native("daemon: a wrong path prefix (404 text)", ["snapshot"], withStub({ "*": [text("rech server: nothing at this path\n", 404)] }));
+native("daemon: a key it does not know (401)", ["click", "e1"], withStub({ "*": [text("Unauthorized", 401)] }));
+native("daemon: a snapshot file to download", ["snapshot", "--filename=page.yml"], {
+  ...withStub({ "*": [daemon({ status: 0, stdout: "### Snapshot\n- [Snapshot](page.yml)\n", stderr: "", files: ["page.yml"] })] }, { "page.yml": text("- button \"Save\" [ref=e5]\n", 200) }),
+  after: ["ls -A .rechrome/output", "cat .rechrome/output/page.yml"],
+});
+native("daemon: a browser download streamed once, one withheld, one gone", ["click", "e7"], {
+  ...withStub({ "*": [daemon({ status: 0, stdout: "clicked\n", stderr: "", files: ["downloads/report.pdf", "downloads/secret.yml", "downloads/old.png"] })] }, {
+    "downloads/report.pdf": { status: 200, raw: "%PDF-1.7 report", chunked: true, headers: {} },
+    "downloads/secret.yml": text("Forbidden", 403),
+    "downloads/old.png": text("Not found", 404),
+  }),
+  after: ["ls -A .rechrome/output", "cat .rechrome/output/report.pdf"],
+});
+native("daemon: a screenshot (a file with its length)", ["screenshot"], {
+  ...withStub({ "*": [daemon({ status: 0, stdout: "### Result\n- [Screenshot of viewport](.playwright-cli/page-2026-12-08T10-00-00-000Z.png)\n", stderr: "", files: [".playwright-cli/page-2026-12-08T10-00-00-000Z.png"] })] }, { ".playwright-cli/page-2026-12-08T10-00-00-000Z.png": { status: 200, rawBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", headers: { "Content-Type": "image/png" } } }),
+  after: ["ls -A .rechrome/output", "od -An -tx1 .rechrome/output/page-2026-12-08T10-00-00-000Z.png | head -2"],
+});
+native("daemon: a password masked in the answer, a code redacted here", ["snapshot"], withStub({ "*": [daemon({ status: 0, stdout: "- textbox \"Password\" [ref=e2]: ********\n- text: Your code is 482913\n", stderr: "", files: [] })] }));
+native("daemon: an answer that takes 2 s", ["snapshot"], withStub({ "*": [{ ...daemon({ status: 0, stdout: "slow\n", stderr: "", files: [] }), delay: 2000 }] }));
 }
 
 const file = {

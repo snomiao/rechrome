@@ -3,11 +3,13 @@
 //! HTTP at an IPv4 address that this machine does not run (no
 //! listeners.json, no profile registry for 127.0.0.1).
 //!
-//! Until the daemon's answer is in hand, everything stderr would show (the
-//! profile warning, the "connecting to" line) is kept back, and every
-//! situation the binary does not take is handed back: the JavaScript then
-//! does it all again, and no daemon has acted. From the answer on, the
-//! binary prints, writes the downloaded files and exits with the command's
+//! Every situation the binary does not take is handed back before anything
+//! has an effect: before git runs for the identity (the first connection is
+//! opened before that, and a refused one goes back), before the request, and
+//! before anything is printed (the profile warning and the "connecting to"
+//! line are kept back until the request has gone out). The JavaScript then
+//! does it all again, and no daemon has acted. From the request on, the
+//! binary answers whatever comes back: it prints, writes the downloaded files and exits with the command's
 //! status, as run() does, reading the answer with JavaScript's rules
 //! (truthiness, typeof, process.exit's). Where the TypeScript would crash
 //! after that point (process.exit of 1.5, a stdout that is a number), or
@@ -15,12 +17,12 @@
 //! RECHROME_NO_NATIVE=1 (`NO_NATIVE`); reaching it otherwise is a bug to
 //! report.
 //!
-//! Not reached in this release (see `DAEMON_NATIVE`): with a RECHROME_URL,
-//! the command goes back to the JavaScript before anything is sent. Only the
-//! "not connected" message is answered here.
+//! On Linux and macOS (see `DAEMON_NATIVE`); on Windows a command with a
+//! RECHROME_URL goes back to the JavaScript before anything is sent.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use crate::args;
@@ -41,17 +43,17 @@ pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot s
 /// stdout, secrets, recordings, audio): handed back wherever they appear.
 const SPECIAL: [&str; 8] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "record"];
 
-/// Whether a browser command with a RECHROME_URL is answered here. It is not,
-/// in this release: from the POST /run on, everything bun's fetch makes of
-/// the daemon's answer (how it reads a head, a framing, a coding, a
-/// redirect), and how bun fails when stdout refuses a write, would have to
-/// be reproduced natively, in the words of whichever bun the user runs,
-/// because handing back after the request sends it a second time. The
-/// rustify porting rules do not let a command that acts on a service be
-/// ported until every failure after the request can be reported that way.
-/// So the command goes back to rechrome.ts before anything is printed or
-/// sent. The client below stays, tested, for when it can be.
-const DAEMON_NATIVE: bool = false;
+/// Whether a browser command with a RECHROME_URL is answered here: on Linux
+/// and macOS. Every situation the binary does not take is handed back before
+/// anything is sent (or a git command is run, or anything is printed); from
+/// the POST /run on, the binary answers whatever comes back. Where the
+/// daemon's HTTP answer is malformed or unusual (a framing, a coding or a
+/// redirect bun's fetch reads its own way, bun's own error wording), the
+/// binary may say so in its own words (`NO_NATIVE`) where rechrome.ts would
+/// show bun's: a deviation the owner accepted on 2026-12-07. Everything a
+/// well-formed answer of rechrome's daemon produces is the TypeScript's,
+/// byte for byte (rs/parity.json).
+const DAEMON_NATIVE: bool = cfg!(unix);
 
 pub const NOT_CONNECTED: &str = "rech: not connected to a rechrome daemon (RECHROME_URL is not set).\n  On the machine with Chrome:   rech setup\n  On another machine:           rech connect '<URL printed by `rech share` on that machine>'";
 
@@ -185,7 +187,7 @@ impl Client {
     }
 
     /// callServe's request: the answer, or how it failed.
-    fn post_run(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>) -> Step<Fetch> {
+    fn post_run(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>, opened: Option<TcpStream>) -> Step<Fetch> {
         let mut body = String::from("{\"args\":[");
         body.push_str(&run_args.iter().map(|a| quote_str(a)).collect::<Vec<_>>().join(","));
         body.push_str("],\"identity\":{\"key\":");
@@ -199,24 +201,45 @@ impl Client {
         body.push_str("},\"env\":{");
         body.push_str(&self.request_env(profile).iter().map(|(k, v)| format!("{}:{}", quote_str(k), quote_str(v))).collect::<Vec<_>>().join(","));
         body.push_str("}}");
-        let (service, target) = self.url.service_url("run").ok_or(Stop::HandBack)?;
+        // Checked in browser_command before anything ran.
+        let Some((service, target)) = self.url.service_url("run") else { return Err(self.decline()) };
         let host_port = self.url.host_port();
         let request = self.request("POST", &service, &target, &host_port, Some(body.as_bytes()), Some(Instant::now() + Duration::from_millis(70_000)));
-        Ok(http::fetch(&request))
+        Ok(match opened {
+            Some(stream) => http::send(stream, &request),
+            None => http::fetch(&request),
+        })
+    }
+
+    /// The connection for the first POST /run, opened before git runs for
+    /// the identity: where it is refused or cannot be made, nothing has run
+    /// or been sent, and the command goes back to the JavaScript.
+    fn open_first(&self) -> Step<TcpStream> {
+        let Some((service, target)) = self.url.service_url("run") else { return Err(Stop::HandBack) };
+        let host_port = self.url.host_port();
+        let request = self.request("POST", &service, &target, &host_port, None, Some(Instant::now() + Duration::from_millis(70_000)));
+        http::connect(&request).map_err(|_| Stop::HandBack)
     }
 
     /// callServe, from the request to the parsed answer, with every way it
     /// ends the process.
     /// `quiet_broken`: an answer whose body breaks off is ignored, as the
     /// bridge retry's `.catch(() => {})` ignores the rejection of res.text().
-    fn call_serve(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>, quiet_broken: bool) -> Step<Value> {
-        let fetched = self.post_run(run_args, identity, profile)?;
+    fn call_serve(&mut self, run_args: &[String], identity: &Identity, profile: Option<&str>, quiet_broken: bool, opened: Option<TcpStream>) -> Step<Value> {
+        let fetched = self.post_run(run_args, identity, profile, opened)?;
         let (status, headers, body) = match fetched {
-            Fetch::NotSent => return Err(self.decline()),
-            // Nothing was sent: before the answer the JavaScript does it all
-            // again; after it, what fetch's catch prints.
-            Fetch::Refused if !self.committed => return Err(Stop::HandBack),
-            Fetch::Refused => return Err(self.fetch_failed(http::ECONNREFUSED)),
+            // No connection was made (only a later request of a committed
+            // run gets here: the first one's connection is already open).
+            Fetch::NotSent => {
+                self.commit();
+                return Err(self.decline());
+            }
+            Fetch::Refused => {
+                self.commit();
+                return Err(self.fetch_failed(http::ECONNREFUSED));
+            }
+            // From here on the request may have reached the daemon: the
+            // binary answers, whatever comes back.
             Fetch::Timeout => {
                 self.commit();
                 return Err(self.fetch_failed("The operation timed out."));
@@ -231,20 +254,18 @@ impl Client {
             }
             Fetch::Response { status, headers, body } => (status, headers, body),
         };
-        // A redirect fetch follows. Other 3xx answers are answers.
+        self.commit();
+        // A redirect fetch follows (an accepted deviation: the binary says
+        // NO_NATIVE). Other 3xx answers are answers.
         if is_redirect(status, &headers) {
             return Err(self.decline());
         }
         if status == 401 {
-            if !self.committed {
-                return Err(Stop::HandBack);
-            }
             let key = self.url.key();
             let used: String = key.chars().take(4).collect();
             self.error_line(&format!("[rech] rech-client -> rech-server[ok]\n  -x: bearer key rejected (used: {used}...) -> playwright[unknown]"));
             return Err(Stop::Exit(1));
         }
-        self.commit();
         let body = match body {
             Ok(body) => body,
             Err(()) if quiet_broken => return Ok(Value::Null),
@@ -324,13 +345,17 @@ impl Client {
     pub fn run(&mut self, run_args: Vec<String>, verbatim: bool, bridge_retried: bool) -> Step<i32> {
         let run_args = args::normalize_command_args(&run_args);
         let profile = self.effective_profile();
-        let identity = match identity::client_identity(&self.env, &self.cwd) {
-            Ok(id) => id,
+        let pending = match identity::prepare(&self.env, &self.cwd) {
+            Ok(pending) => pending,
             Err(HandBack) => return Err(self.decline()),
         };
+        // Before the first git command: the connection, which may still
+        // hand back.
+        let opened = if self.committed { None } else { Some(self.open_first()?) };
+        let identity = pending.resolve();
         let suffix = profile.as_ref().map(|p| format!(" profile:{p}")).unwrap_or_default();
         self.error_line(&format!("[rech] connecting to {}:{} (identity: {}{suffix})", self.url.host, self.url.port_number(), identity.label));
-        let served = self.call_serve(&run_args, &identity, profile.as_deref(), false)?;
+        let served = self.call_serve(&run_args, &identity, profile.as_deref(), false, opened)?;
         // `const { files, existingSession } = served` throws for null.
         if served == Value::Null {
             return Err(self.decline());
@@ -353,7 +378,7 @@ impl Client {
             self.error_line("[rech] the Chrome extension bridge did not answer (common right after Chrome restarts); retrying once with a fresh connection…");
             let mut close: Vec<String> = run_args.iter().filter(|a| a.starts_with("-s=")).cloned().collect();
             close.push("close".into());
-            self.call_serve(&close, &identity, profile.as_deref(), true)?;
+            self.call_serve(&close, &identity, profile.as_deref(), true, None)?;
             return self.run(run_args, verbatim, true);
         }
         let existing_session = served.get("existingSession").is_some_and(Value::truthy);
@@ -426,9 +451,17 @@ impl Client {
         }
         match &stdout {
             Out::Text(stdout) if !stdout.is_empty() => {
+                // run() waits for the write: EPIPE (a reader that went
+                // away) is not an error, any other failure ends rechrome.ts
+                // with exit code 1 (bun's report of it is not copied) before
+                // any download.
                 let mut out = std::io::stdout();
-                let _ = out.write_all(lossy(stdout).as_bytes());
-                let _ = out.flush();
+                if let Err(e) = out.write_all(lossy(stdout).as_bytes()).and_then(|()| out.flush()) {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        self.error_line(&format!("rech: cannot write to stdout: {e}"));
+                        return Err(Stop::Exit(1));
+                    }
+                }
             }
             Out::Other(v) if v.truthy() => return Err(self.decline()),
             _ => {}
@@ -774,14 +807,14 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
         let _ = std::io::stderr().write_all(format!("{NOT_CONNECTED}\n").as_bytes());
         return Err(Stop::Exit(1));
     };
-    if !DAEMON_NATIVE {
+    if !DAEMON_NATIVE || gate::stdout_device() {
         return Err(Stop::HandBack);
     }
     if argv.iter().any(|a| SPECIAL.contains(&a.as_str())) {
         return Err(Stop::HandBack);
     }
     let url = crate::url::parse(&raw)?;
-    if url.webrtc() {
+    if url.webrtc() || url.service_url("run").is_none() {
         return Err(Stop::HandBack);
     }
     // isLocalDaemon and preferManagementListener read listeners.json; with

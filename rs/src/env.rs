@@ -67,9 +67,11 @@ pub fn unquote(value: &[u16]) -> Vec<u16> {
 }
 
 /// The text of an env file as `Bun.file(path).text().catch(() => "")` gives
-/// it, or `HandBack` where bun's decoding is not reproduced.
+/// it, or `HandBack` where bun's decoding is not reproduced, and for
+/// anything at `path` that is not a regular file (a FIFO, a device, a
+/// directory), before it is opened.
 fn read_env_file(path: &Path) -> Result<String, HandBack> {
-    let Ok(bytes) = std::fs::read(path) else { return Ok(String::new()) };
+    let Some(bytes) = crate::gate::read_regular(path)? else { return Ok(String::new()) };
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Err(HandBack);
     }
