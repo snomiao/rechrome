@@ -46,6 +46,13 @@
 //   PARITY_NO_STUB       do not start a stub (connection refused cases use a
 //                        port nothing listens on)
 //   PARITY_STDOUT        a file to give the command as its stdout (/dev/full)
+//   PARITY_STDOUT_MODE   how PARITY_STDOUT is opened: w (the default) or r (for
+//                        reading only: a write to it fails with EBADF)
+//   PARITY_STDERR        a file to give the command as its stderr
+//   PARITY_STDERR_MODE   how PARITY_STDERR is opened: w (the default) or r
+//   PARITY_FSIZE         <bytes>: run the command through fsize.py (beside this
+//                        file), with that file-size limit (RLIMIT_FSIZE, as
+//                        `ulimit -f` sets it) and SIGXFSZ at its default
 //   PARITY_NONBLOCK_STDOUT  run the command through nonblock-stdout.py (beside
 //                        this file): its stdout a non-blocking pipe, read late
 //   PARITY_NONBLOCK_FULL <stdout|stderr>:<bytes>  run the command through
@@ -175,7 +182,11 @@ const env = { ...process.env };
 const stdoutPath = process.env.PARITY_STDOUT;
 const nonblock = process.env.PARITY_NONBLOCK_STDOUT;
 const nonblockFull = process.env.PARITY_NONBLOCK_FULL;
-for (const name of ["PARITY_STDOUT_GONE", "PARITY_IDLE_MS", "PARITY_SLOW_GIT", "PARITY_NO_BUN", "PARITY_NONBLOCK_FULL", "PARITY_NONBLOCK_STDOUT", "PARITY_STDOUT", "PARITY_ROOT", "PARITY_URL", "PARITY_STUB", "PARITY_CD", "PARITY_PACKAGE_JSON", "PARITY_NO_STUB", "PARITY_UMASK", "PARITY_FILL"]) delete env[name];
+const stdoutMode = process.env.PARITY_STDOUT_MODE || "w";
+const stderrPath = process.env.PARITY_STDERR;
+const stderrMode = process.env.PARITY_STDERR_MODE || "w";
+const fsize = process.env.PARITY_FSIZE;
+for (const name of ["PARITY_STDOUT_MODE", "PARITY_STDERR", "PARITY_STDERR_MODE", "PARITY_FSIZE", "PARITY_STDOUT_GONE", "PARITY_IDLE_MS", "PARITY_SLOW_GIT", "PARITY_NO_BUN", "PARITY_NONBLOCK_FULL", "PARITY_NONBLOCK_STDOUT", "PARITY_STDOUT", "PARITY_ROOT", "PARITY_URL", "PARITY_STUB", "PARITY_CD", "PARITY_PACKAGE_JSON", "PARITY_NO_STUB", "PARITY_UMASK", "PARITY_FILL"]) delete env[name];
 if (process.env.PARITY_UMASK) process.umask(parseInt(process.env.PARITY_UMASK, 8));
 if (!process.env.PARITY_NO_STUB) server = await startStub();
 const port = server ? server.address().port : 9;
@@ -194,6 +205,7 @@ if (process.env.PARITY_PACKAGE_JSON !== undefined) {
 const cwd = process.env.PARITY_CD ? path.resolve(process.env.PARITY_CD) : process.cwd();
 
 if (nonblock) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-stdout.py"), ...argv];
+if (fsize) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "fsize.py"), fsize, ...argv];
 if (nonblockFull) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-full.py"), ...nonblockFull.split(":"), ...argv];
 /** The file `name` in the directories of PATH, as a shell finds it. */
 function which(name, searchPath = env.PATH ?? "") {
@@ -230,7 +242,8 @@ if (process.env.PARITY_SLOW_GIT) {
   env.PATH = `${dir}${path.delimiter}${env.PATH ?? ""}`;
 }
 const gone = process.env.PARITY_STDOUT_GONE;
-const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: stdoutPath ? ["inherit", fs.openSync(stdoutPath, "w"), "inherit"] : gone !== undefined ? ["inherit", "pipe", "inherit"] : "inherit" });
+const stdio = ["inherit", stdoutPath ? fs.openSync(stdoutPath, stdoutMode) : gone !== undefined ? "pipe" : "inherit", stderrPath ? fs.openSync(stderrPath, stderrMode) : "inherit"];
+const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio });
 if (gone !== undefined) {
   // Read that many bytes, then close the pipe's only reader.
   let left = Number(gone);

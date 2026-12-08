@@ -637,6 +637,47 @@ back("r5: node only: not connected", "the entry says under node that the command
 back("r5: node only: help", "the entry serves the help under node", ["--help"], NODE);
 }
 
+// ---- Round 6: what this machine does to the output, settled or handed back.
+{
+const POSIX6 = { win32: "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits" };
+const OUT6 = ["ls -A .rechrome 2>&1 || true", "ls -A .rechrome/output 2>&1 || true"];
+// 1. A stdout or stderr open for reading only (`1</dev/null`): a write fails with
+// EBADF, which Rust's std::io::stdout() takes as success; rechrome.ts names it and
+// exits 1, before any download. gate::startup hands it back before anything runs.
+// --handback cannot see the stdout ones go back (the stand-in's marker cannot be
+// written either): marked as /dev/full's cases are. The stderr one shows it.
+const READ_ONLY = "a stdout or stderr open for reading only goes back to the JavaScript (gate.rs)";
+const dl = (files = ["page-2026.png"]) => stub({ "*": [ok("ok\n", "", 0, { files })] }, Object.fromEntries(files.map((f) => [f, { status: 200, raw: "PNG" }])));
+native("r6: stdout /dev/null open for reading only", ["snapshot"], { skip: POSIX6, handback: WIN, env: { PARITY_STDOUT: "/dev/null", PARITY_STDOUT_MODE: "r" } });
+native("r6: stdout /dev/null open for reading only, with a download", ["snapshot"], { skip: POSIX6, handback: WIN, env: { PARITY_STDOUT: "/dev/null", PARITY_STDOUT_MODE: "r", PARITY_STUB: dl() }, after: OUT6 });
+native("r6: stdout a regular file open for reading only, with a download", ["snapshot"], { skip: POSIX6, handback: WIN, files: { "ro.txt": "before\n" }, env: { PARITY_STDOUT: "ro.txt", PARITY_STDOUT_MODE: "r", PARITY_STUB: dl() }, after: [...OUT6, "cat ro.txt"] });
+native("r6: stderr open for reading only, with a download", ["screenshot"], { skip: POSIX6, handback: READ_ONLY, env: { PARITY_STDERR: "/dev/null", PARITY_STDERR_MODE: "r", PARITY_STUB: dl() }, after: OUT6 });
+// 2. The file-size limit (`ulimit -f`): bun ignores SIGXFSZ, so a write past it fails
+// with EFBIG, which rechrome.ts names (stdout, a download) or ignores (stderr). The
+// binary ignores the signal too while it answers (main.rs), and puts it back before
+// it hands back.
+const fsize = (bytes) => ({ PARITY_FSIZE: String(bytes) });
+native("r6: stdout a file, over the file-size limit", ["snapshot"], { skip: POSIX6, env: { ...fsize(1024), PARITY_STDOUT: "out.txt", PARITY_STUB: stub({ "*": [ok(`${"y".repeat(4096)}\n`)] }) }, after: ["wc -c < out.txt | tr -d ' '"] });
+native("r6: stdout a file, over the file-size limit, with a download", ["screenshot"], { skip: POSIX6, env: { ...fsize(1024), PARITY_STDOUT: "out.txt", PARITY_STUB: stub({ "*": [ok(`${"y".repeat(4096)}\n`, "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "PNG" } }) }, after: ["wc -c < out.txt | tr -d ' '", ...OUT6] });
+native("r6: a download over the file-size limit", ["screenshot"], { skip: POSIX6, env: { ...fsize(4096), PARITY_STUB: stub({ "*": [ok("saved\n", "", 0, { files: ["a.png", "b.png"] })] }, { "a.png": { status: 200, raw: "A".repeat(10000) }, "b.png": { status: 200, raw: "B" } }) }, after: [...OUT6, "wc -c < .rechrome/output/a.png | tr -d ' '"] });
+native("r6: the daemon's stderr into a file, over the file-size limit, with a download", ["screenshot"], { skip: POSIX6, env: { ...fsize(4096), PARITY_STDERR: "err.txt", PARITY_STUB: stub({ "*": [ok("saved\n", `${"e".repeat(10000)}\n`, 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "PNG" } }) }, after: ["wc -c < err.txt | tr -d ' '", "tail -c 120 err.txt; echo", ...OUT6] });
+// 3. A download whose target is a FIFO or a socket: Bun.write opens it without
+// waiting, so a FIFO nothing reads (or a socket) fails at once with ENXIO; into a FIFO
+// with a reader it writes. client.rs write_new opens it the same way.
+const fifoStub = (raw = "AAA") => stub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw } });
+native("r6: the download's target a FIFO nothing reads", ["screenshot"], { skip: POSIX6, setup: ["mkdir -p .rechrome/output && mkfifo .rechrome/output/a.png"], env: { PARITY_STUB: fifoStub() }, after: OUT6 });
+native("r6: the second download's target a FIFO nothing reads", ["screenshot"], { skip: POSIX6, setup: ["mkdir -p .rechrome/output && mkfifo .rechrome/output/b.png"], env: { PARITY_STUB: stub({ "*": [ok("", "", 3, { files: ["a.png", "b.png"] })] }, { "a.png": { status: 200, raw: "A" }, "b.png": { status: 200, raw: "B" } }) }, after: [...OUT6, "cat .rechrome/output/a.png; echo"] });
+native("r6: the download's target a socket", ["screenshot"], { skip: POSIX6, setup: ["mkdir -p .rechrome/output && python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).bind(\".rechrome/output/a.png\")'"], env: { PARITY_STUB: fifoStub() }, after: OUT6 });
+// A FIFO something holds open (for reading and writing, reading nothing): the
+// download goes into it, and the after line reads what came.
+native("r6: the download's target a FIFO with a reader", ["screenshot"], {
+  skip: POSIX6,
+  setup: ["mkdir -p .rechrome/output && mkfifo .rechrome/output/a.png", "(sh -c 'echo $$ > holder.pid; exec sleep 60' 3<>.rechrome/output/a.png </dev/null >/dev/null 2>&1 &)", "while [ ! -s holder.pid ]; do sleep 0.1; done"],
+  env: { PARITY_STUB: fifoStub() },
+  after: ["python3 -I <REPO>/rs/parity/fifo-read.py .rechrome/output/a.png", "kill $(cat holder.pid)", ...OUT6],
+});
+}
+
 const file = {
   env: {
     PARITY_ROOT: "<ROOT>",

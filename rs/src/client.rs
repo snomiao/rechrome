@@ -20,7 +20,11 @@
 //! reaching it otherwise is a bug to report. What this machine does to the
 //! output is not the daemon's answer: a stdout whose reader went away is
 //! quiet on both sides, and a stdout or a download that cannot be written is
-//! named by its code on both sides (rechrome.ts no longer crashes there).
+//! named by its code on both sides (rechrome.ts no longer crashes there):
+//! past the file-size limit that is EFBIG, as SIGXFSZ is ignored as bun
+//! ignores it (main.rs), and a download into a FIFO nothing reads is ENXIO
+//! (`write_new`). A stdout or stderr open for reading only goes back before
+//! anything runs (gate.rs).
 //!
 //! On Linux and macOS (see `DAEMON_NATIVE`); on Windows a command with a
 //! RECHROME_URL goes back to the JavaScript before anything is sent.
@@ -799,18 +803,57 @@ fn decode_text(body: &[u8]) -> String {
     String::from_utf8_lossy(body).into_owned()
 }
 
-/// Creates or truncates `path` with `mode` (before the umask), as Bun.write.
+/// Creates or truncates `path` with `mode` (before the umask), as Bun.write:
+/// opened without waiting (O_NONBLOCK), so that a FIFO nothing reads fails
+/// at once with ENXIO (as a socket does) instead of waiting for a reader.
+/// Into a FIFO that has a reader, bun writes what the pipe takes without
+/// waiting; where it would wait (EAGAIN) bun closes it, opens it again the
+/// same way, and writes all of the data from the start, waiting for the
+/// reader: so does this.
 fn write_new(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(mode);
+    let open = || {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(mode).custom_flags(libc::O_NONBLOCK);
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        options.open(path)
+    };
+    let mut file = open()?;
+    if file.metadata()?.is_file() {
+        return file.write_all(data);
     }
-    #[cfg(not(unix))]
-    let _ = mode;
-    options.open(path)?.write_all(data)
+    match file.write_all(data) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            drop(file);
+            let mut file = open()?;
+            set_blocking(&file)?;
+            file.write_all(data)
+        }
+        other => other,
+    }
+}
+
+/// Clears O_NONBLOCK on an open file.
+#[cfg(unix)]
+fn set_blocking(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let fd = file.as_raw_fd();
+    // SAFETY: F_GETFL and F_SETFL only read and set the descriptor's flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_blocking(_file: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// `path.resolve(dirname(path), target)` for an absolute `path`.
@@ -972,5 +1015,32 @@ mod tests {
         assert_eq!(basename_js("a/"), "a");
         assert_eq!(basename_js("/"), "");
         assert_eq!(decode_text(b"\xEF\xBB\xBF{}"), "{}");
+    }
+
+    /// A download into a FIFO nothing reads fails at once with ENXIO, as
+    /// Bun.write's does; into one that is held open it goes in.
+    #[cfg(unix)]
+    #[test]
+    fn downloads_into_a_fifo_do_not_wait() {
+        let dir = std::env::temp_dir().join(format!("rechrome-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("a.png");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let e = write_new(&fifo, b"AAA", 0o664).unwrap_err();
+        assert_eq!(errno_code(&e), Some("ENXIO"));
+        let held = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
+        write_new(&fifo, b"AAA", 0o664).unwrap();
+        let mut got = [0u8; 3];
+        std::io::Read::read_exact(&mut &held, &mut got).unwrap();
+        assert_eq!(&got, b"AAA");
+        drop(held);
+        let file = dir.join("b.png");
+        write_new(&file, b"long text", 0o664).unwrap();
+        write_new(&file, b"BB", 0o664).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"BB");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

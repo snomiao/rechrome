@@ -36,6 +36,12 @@ pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
     if non_blocking(1) || non_blocking(2) {
         return Err(HandBack);
     }
+    // Stdout or stderr open for reading only (`1</dev/null`, `1<file`): a
+    // write fails with EBADF, which Rust's std::io::stdout() takes as
+    // success, where rechrome.ts names it and exits 1. Handed back.
+    if read_only(1) || read_only(2) {
+        return Err(HandBack);
+    }
     for (name, value) in std::env::vars_os() {
         let (Some(name), Some(_)) = (name.to_str(), value.to_str()) else { return Err(HandBack) };
         if bun_variable(name) {
@@ -117,6 +123,19 @@ fn non_blocking(fd: i32) -> bool {
 
 #[cfg(not(unix))]
 fn non_blocking(_fd: i32) -> bool {
+    false
+}
+
+/// Whether `fd` is open for reading only.
+#[cfg(unix)]
+fn read_only(fd: i32) -> bool {
+    // SAFETY: F_GETFL only reads the descriptor's status flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY
+}
+
+#[cfg(not(unix))]
+fn read_only(_fd: i32) -> bool {
     false
 }
 

@@ -113,11 +113,46 @@ fn node_only(argv: &[String], root: &Path) -> Result<i32, Stop> {
     Ok(0)
 }
 
+/// SIGXFSZ, which a write past the file-size limit (`ulimit -f`) raises:
+/// bun ignores it, so that the write fails with EFBIG, which rechrome.ts
+/// names (`cannot write to stdout: EFBIG`, `cannot save <file>: EFBIG`) or
+/// ignores (stderr). The binary ignores it too while it answers, and puts
+/// back what it found before it hands back, so that the JavaScript's runtime
+/// (bun, or node without bun) starts with the disposition it was given.
+struct FileSizeSignal {
+    #[cfg(unix)]
+    before: Option<libc::sighandler_t>,
+}
+
+impl FileSizeSignal {
+    fn ignore() -> FileSizeSignal {
+        #[cfg(unix)]
+        {
+            // SAFETY: SIG_IGN installs no handler; the previous one is kept.
+            let before = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+            FileSizeSignal { before: (before != libc::SIG_ERR).then_some(before) }
+        }
+        #[cfg(not(unix))]
+        FileSizeSignal {}
+    }
+}
+
+impl Drop for FileSizeSignal {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(before) = self.before {
+            // SAFETY: puts back the disposition signal() returned.
+            unsafe { libc::signal(libc::SIGXFSZ, before) };
+        }
+    }
+}
+
 fn main() {
     // Arguments that are not valid UTF-8 are for the JavaScript to deal with.
     let args: Option<Vec<String>> = std::env::args_os().skip(1).map(|arg| arg.into_string().ok()).collect();
     // Windows: every invocation goes back in this release.
     if let Some(args) = args.filter(|_| native() && cfg!(unix)) {
+        let file_size = FileSizeSignal::ignore();
         let outcome = js_fallback::attempt(|| match answer(&args) {
             Ok(code) => Ok(code),
             Err(Stop::Exit(code)) => Ok(code),
@@ -128,6 +163,7 @@ fn main() {
             let _ = std::io::stderr().flush();
             std::process::exit(code);
         }
+        drop(file_size);
     }
     js_fallback::run(JS_ENTRY)
 }
