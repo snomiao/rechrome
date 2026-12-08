@@ -121,6 +121,12 @@ jobs:
       smoke: rech --version
       smoke-extra: |
         rechrome --help => rechrome (rech)
+      # On a machine with node and no bun (the launcher starts with
+      # `#!/usr/bin/env node`): the binary hands every command back to
+      # rechrome.ts, which is TypeScript and runs on bun only, and says so.
+      smoke-node-only: |
+        [127] rech --version => rech needs bun for --version: https://bun.sh
+        [127] [handback] rechrome --help => rechrome needs bun for --help: https://bun.sh
 
   candidate:
     if: github.event_name == 'workflow_dispatch'
@@ -172,3 +178,9 @@ jobs:
       smoke: rech --version
       smoke-extra: |
         rechrome --help => rechrome (rech)
+      # On a machine with node and no bun (the launcher starts with
+      # `#!/usr/bin/env node`): the binary hands every command back to
+      # rechrome.ts, which is TypeScript and runs on bun only, and says so.
+      smoke-node-only: |
+        [127] rech --version => rech needs bun for --version: https://bun.sh
+        [127] [handback] rechrome --help => rechrome needs bun for --help: https://bun.sh
