@@ -11,6 +11,8 @@ import yargs from "yargs";
 import { readExtensionTokenFromProfile } from "./extension-token.ts";
 import { redact } from "./redact.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
+import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
+import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
@@ -802,10 +804,13 @@ async function getClientIdentity(): Promise<{ key: string; label: string; dataDi
       superCwd = sup;
     }
     root = realpathSafe(superCwd);
-    branch = await gitOutput(["rev-parse", "--abbrev-ref", "HEAD"], root);
-    if (!branch || branch === "HEAD")
-      branch = await gitOutput(["rev-parse", "--short", "HEAD"], root); // detached HEAD
-    const remoteUrl = await gitOutput(["remote", "get-url", "origin"], root);
+    const [headBranch, remoteUrl] = await Promise.all([
+      gitOutput(["rev-parse", "--abbrev-ref", "HEAD"], root),
+      gitOutput(["remote", "get-url", "origin"], root),
+    ]);
+    branch = (!headBranch || headBranch === "HEAD")
+      ? await gitOutput(["rev-parse", "--short", "HEAD"], root) // detached HEAD
+      : headBranch;
     if (remoteUrl) remote = normalizeRemote(remoteUrl);
   }
 
@@ -1994,7 +1999,7 @@ async function callServe(
   throwOnFailure = false,
   upload?: UploadPayload,
   secret?: string,
-): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown }> {
+): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
   // and run() has already done so for its log line. Recomputing here would double those git
@@ -2008,15 +2013,38 @@ async function callServe(
   const env = await isLocalDaemon(url)
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
-  const res = await fetch(serviceUrl(url, "run"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    // dataDir is a client-local path; the daemon (possibly remote) only needs the session identity.
-    // `secret` (fill-secret only) rides in its own field so it is never part of the logged args.
-    body: JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}) }),
-    // A timed `record --seconds N` holds the request for N seconds before it answers.
-    signal: AbortSignal.timeout(70_000 + recordHoldMs(args)),
-  }).catch(async (e) => {
+  const runTimeoutMs = 70_000 + recordHoldMs(args);
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}) });
+  const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
+  const webrtcTarget = webrtcTargets.get(url);
+  const doFetch = async (): Promise<Response> => {
+    if (process.env.RECH_NO_CLIENT_DAEMON !== "1") {
+      try {
+        const daemon = await spawnClientDaemon(selfCommand());
+        return await forwardViaClientDaemon(daemon, {
+          url: serviceUrl(url, "run"),
+          method: "POST",
+          headers: runHeaders,
+          body: runBody,
+          args,
+          ...(webrtcTarget ? { webrtc: { ...webrtcTarget, path: "/run" } } : {}),
+          timeoutMs: runTimeoutMs,
+        });
+      } catch {
+        // Fall through to direct fetch when the local client daemon cannot start.
+      }
+    }
+    return fetch(serviceUrl(url, "run"), {
+      method: "POST",
+      headers: runHeaders,
+      // dataDir is a client-local path; the daemon (possibly remote) only needs the session identity.
+      // `secret` (fill-secret only) rides in its own field so it is never part of the logged args.
+      body: runBody,
+      // A timed `record --seconds N` holds the request for N seconds before it answers.
+      signal: AbortSignal.timeout(runTimeoutMs),
+    });
+  };
+  const res = await doFetch().catch(async (e) => {
     if (throwOnFailure) throw new Error("Cannot reach the rechrome daemon. Check that it is running.");
     console.error(`[rech] ${e.message}`);
     const sandboxWarning = sandboxConnectionWarning();
@@ -2355,6 +2383,16 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
   }
+  if (args[cmdIdx] === "network") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(NETWORK_USAGE); process.exit(0); }
+    try {
+      const nwire = networkWireArgs(parseNetworkArgs(args.slice(cmdIdx)));
+      args = [...args.filter(a => a.startsWith("-s=")), ...nwire];
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${NETWORK_USAGE}`);
+      process.exit(2);
+    }
+  }
   if (args[cmdIdx] === "fill-secret") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(FILL_SECRET_USAGE); process.exit(0); }
     try {
@@ -2385,7 +2423,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   const { files, existingSession } = served;
   const status = served.status;
   let stdout = scrub(served.stdout ?? ""), stderr = scrub(served.stderr ?? "");
-  if (!opts.bridgeRetried && isBridgeTimeout(args, { status, stderr })) {
+  if (!served.notReplayed && !opts.bridgeRetried && isBridgeTimeout(args, { status, stderr })) {
     // Close the failed session so the retry gets a fresh cliDaemon and relay. callServe re-reads
     // the extension's live token from the profile, so a re-minted token heals here too.
     console.error(`[rech] the Chrome extension bridge did not answer (common right after Chrome restarts); retrying once with a fresh connection…`);
@@ -4834,6 +4872,7 @@ const selfCommand = () => [process.execPath, Bun.main];
  * URL comes back unchanged. Everything downstream then speaks plain HTTP.
  */
 const bridgedUrls = new Map<string, string>(); // bridged URL → the share's signal host
+const webrtcTargets = new Map<string, { token: string; signal: string }>(); // bridged/direct URL → raw WebRTC target
 
 /**
  * RECHROME_URL may address one of this machine's own scoped listeners directly (e.g. its tailnet
@@ -4877,6 +4916,7 @@ export async function transportUrl(url: string, options: { preserveListener?: bo
   new URL(url).searchParams.forEach((v, k) => bridged.searchParams.set(k, v));
   bridged.hash = `key=${info.key}`;
   bridgedUrls.set(bridged.toString(), new URL(parts.origin).host);
+  webrtcTargets.set(bridged.toString(), { token: parts.token, signal: parts.origin });
   return bridged.toString();
 }
 
@@ -4885,6 +4925,10 @@ async function bridgeCommand(): Promise<void> {
   if (!token || !signal) throw new Error("rech bridge is started by rech itself for WebRTC links.");
   delete process.env.RECH_BRIDGE_TOKEN;
   await runBridge(token, signal, { log: m => console.error(m), onStop: () => process.exit(0) });
+}
+
+async function clientDaemonCommand(): Promise<void> {
+  await runClientDaemon({ log: m => console.error(m), onStop: () => process.exit(0) });
 }
 
 // ---- sessions (client view) -----------------------------------------------------------------
@@ -5189,12 +5233,13 @@ export type RechHandlers = {
   session(action: string, name?: string): Promise<void>;
   signalServe(opts: { host?: string; port?: number }): Promise<void>;
   bridge(): Promise<void>;
+  clientDaemon(): Promise<void>;
 };
 
 const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
-export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "setup", "tray", "provision-profile", "uninstall", "ui", "admin"]);
+export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin"]);
 
 const portOption = { type: "number", requiresArg: true, describe: "Listener port (1-65535)" } as const;
 
@@ -5221,6 +5266,9 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
   rech read-headers --allow-domain <host> [--seconds N] [--goto <url>]
                      capture response status + headers (no bodies) to a JSON evidence file;
                      credential header values and URL query values are redacted
+  rech network <start|stop|dump> [--json]
+                     capture CDP Network.requestWillBeSent events (with OOPIF auto-attach) and
+                     full >=64KB request bodies via Network.getRequestPostData
   rech record start [--fps <n>] [--quality <1-100>] [--format mp4|webm|mjpeg] [--max-seconds <n>]
   rech record stop [--filename <name>]
                      record the active tab, streamed into ffmpeg on the host, until stop (or
@@ -5418,6 +5466,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("port", { ...portOption, describe: "Port (default 8787)" }),
       a => handlers.signalServe({ host: a.host, port: a.port }))
     .command("bridge", false, {}, () => handlers.bridge())
+    .command("client-daemon", false, {}, () => handlers.clientDaemon())
     // Daemon and extras
     .command("tray [action]", "Menu-bar icon for the daemon (starts after setup)", y => y
       .positional("action", { type: "string", choices: ["show", "start", "hide", "stop", "quit"] }),
@@ -5501,6 +5550,7 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
     session: sessionCommand,
     signalServe: async opts => { await signalServe(opts); await new Promise(() => {}); },
     bridge: async () => { await bridgeCommand(); await new Promise(() => {}); },
+    clientDaemon: async () => { await clientDaemonCommand(); await new Promise(() => {}); },
   };
 
   if (cmd && RECH_COMMANDS.has(cmd)) {

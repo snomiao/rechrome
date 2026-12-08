@@ -39,4 +39,6 @@ signal-relay.js
 audio-stream.js
 audio-stream-client.js
 audio-stream-server.js
+network.js
+client-daemon.js
 /ui/dist
