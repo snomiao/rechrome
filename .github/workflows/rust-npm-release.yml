@@ -49,8 +49,16 @@ jobs:
       # What `npm publish` runs today: vendors the playwright CLI, builds the
       # .js twins and checks that every shipped import is in the tarball.
       js-build: bun install && bun run prepublishOnly
-      # Both commands are the same binary, and it hands everything to
-      # rechrome.ts, so these go through the JavaScript on every machine.
+      # Exercise the installed binary and its JavaScript entry under each runtime.
       smoke: rech --version
       smoke-extra: |
         rechrome --help => rechrome (rech)
+      smoke-no-binary: |
+        rech --version
+        rechrome --help => rechrome (rech)
+      smoke-node-only: |
+        rech --version
+        [handback] rechrome --help => rechrome (rech)
+      smoke-bun-only: |
+        rech --version
+        [handback] rechrome --help => rechrome (rech)

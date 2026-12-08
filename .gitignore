@@ -5,6 +5,7 @@ node_modules/
 .playwright-cli-multi-tab/
 bun.lock
 rechrome.js
+/cli-help.txt
 daemon-manager.js
 extension-token.js
 listeners.js
