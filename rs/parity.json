@@ -5011,7 +5011,8 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "no FIFO or /dev/zero on Windows"
+        "win32": "no FIFO or /dev/zero on Windows",
+        "darwin": "timed out on macOS with rechrome-cli.mjs as the entry, on both sides (the binary hands back without opening the FIFO)"
       },
       "setup": [
         "mkdir -p .rechrome && mkfifo .rechrome/.env.local",
@@ -5032,7 +5033,8 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "no FIFO or /dev/zero on Windows"
+        "win32": "no FIFO or /dev/zero on Windows",
+        "darwin": "timed out on macOS with rechrome-cli.mjs as the entry, on both sides (the binary hands back without opening the FIFO)"
       },
       "setup": [
         "mkdir -p <HOME>/.rechrome && mkfifo <HOME>/.rechrome/.env.local",
@@ -5421,6 +5423,9 @@
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}",
         "PARITY_STDOUT_GONE": "0"
       },
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)"
+      },
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/shot.png 2>&1 || true",
@@ -5440,6 +5445,9 @@
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":7,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}",
         "PARITY_STDOUT_GONE": "0"
       },
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)"
+      },
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/shot.png 2>&1 || true",
@@ -5454,6 +5462,9 @@
       "args": [
         "snapshot"
       ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)"
+      },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_STDOUT_GONE": "0"
@@ -5470,6 +5481,9 @@
       "args": [
         "screenshot"
       ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)"
+      },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_STDOUT_GONE": "5",

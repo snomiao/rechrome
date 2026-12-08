@@ -72,6 +72,9 @@ jobs:
       # machine with node and no bun and one with bun and no node. Without
       # bun the binary answers `rech --version` only and hands the rest to
       # rechrome-cli.mjs, which says under node that the command needs bun.
+      # The bun-only line carries no [native] marker: the step's own
+      # NODE_ONLY variable reaches the commands, and the binary hands back
+      # wherever a NODE_* variable is set (bun reads some of them).
       smoke-no-binary: |
         rech --version
         rechrome --help => rechrome (rech)
@@ -82,7 +85,7 @@ jobs:
       smoke-bun-only: |
         rech --version
         [handback] rechrome --help => rechrome (rech)
-        [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
+        [1] rech snapshot => not connected to a rechrome daemon
       # rs/parity.json against the package's entry (rechrome-cli.mjs, which
       # runs rechrome.ts under bun) behind a stand-in daemon on a free
       # 127.0.0.1 port (rs/parity/with-stub.mjs; on Linux and macOS the cases
