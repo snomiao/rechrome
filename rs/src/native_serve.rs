@@ -18,8 +18,8 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, process::Command as ChildCommand, sync::Semaphore, time::timeout};
@@ -52,6 +52,8 @@ struct Host {
     driver: Option<PathBuf>,
     work_dir: PathBuf,
     slots: Semaphore,
+    recent: Mutex<Option<String>>,
+    audit_lock: Mutex<()>,
 }
 
 fn home() -> Result<PathBuf, String> {
@@ -104,11 +106,19 @@ async fn ping(State(host): State<Arc<Host>>, uri: axum::http::Uri) -> Response {
     if uri.query().is_some_and(|q| {
         url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "deep" && !v.is_empty())
     }) {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            "Deep relay probes are not available in the native preview.",
+        let recent = host.recent.lock().expect("session lock").clone();
+        let (relay, healthy) = match recent {
+            None => ("idle", true),
+            Some(id) => match tab_list(&host, &id, Duration::from_secs(5)).await {
+                Ok(_) => ("healthy", true),
+                Err(_) => ("degraded", false),
+            },
+        };
+        return Json(
+            json!({"ok":healthy,"bind":host.ip.to_string(),"relay":relay,"degraded":!healthy,
+            "runtime":"rust"}),
         )
-            .into_response();
+        .into_response();
     }
     Json(
         json!({"ok":true,"bind":host.ip.to_string(),"listener":host.name,"profiles":"*",
@@ -165,17 +175,90 @@ async fn list_tabs(State(host): State<Arc<Host>>, Json(body): Json<Run>) -> Resp
             "This native server preview supports tab-list in the default session.",
         );
     }
-    let Some(driver) = &host.driver else {
-        return fail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Install the Rechrome package to use its browser driver.",
-        );
-    };
-    let Ok(_slot) = host.slots.try_acquire() else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "Browser driver busy.");
-    };
-    let session = format!("-s={}", session_id(&body.identity));
-    let mut output = None;
+    let id = session_id(&body.identity);
+    let started = std::time::Instant::now();
+    let outcome = tab_list(&host, &id, Duration::from_secs(10)).await;
+    let ok = outcome.is_ok();
+    if ok {
+        *host.recent.lock().expect("session lock") = Some(id.clone());
+    }
+    let audit_host = Arc::clone(&host);
+    if !matches!(
+        tokio::task::spawn_blocking(move || audit_host.audit(&id, ok, started.elapsed())).await,
+        Ok(Ok(()))
+    ) {
+        eprintln!("[rech] Could not write native command audit entry");
+    }
+    match outcome {
+        Ok(stdout) => command_result(StatusCode::OK, 0, stdout, ""),
+        Err((code, message)) => fail(code, message),
+    }
+}
+
+impl Host {
+    // Record only the fixed operation name and derived session id. Browser output, raw
+    // identities, URLs and authorization headers are never serialized into audit entries.
+    fn audit(&self, session: &str, ok: bool, elapsed: Duration) -> std::io::Result<()> {
+        use std::{fs, io::Write};
+        let _lock = self.audit_lock.lock().expect("audit lock");
+        let root = self.work_dir.parent().expect("host output directory");
+        let path = root.join("audit.jsonl");
+        let limit = std::env::var("RECH_AUDIT_MAX_BYTES")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(8 * 1024 * 1024);
+        if fs::metadata(&path).is_ok_and(|stat| stat.len() >= limit) {
+            for n in (1..=3).rev() {
+                let from = if n == 1 {
+                    path.clone()
+                } else {
+                    root.join(format!("audit.{}.jsonl", n - 1))
+                };
+                match fs::rename(from, root.join(format!("audit.{n}.jsonl"))) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        let mut bytes = [0u8; 6];
+        getrandom::getrandom(&mut bytes).map_err(|_| std::io::Error::other("audit id"))?;
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let entry = json!({"id":bytes.iter().map(|v|format!("{v:02x}")).collect::<String>(),"t":time,
+            "kind":"command","cmd":"tab-list","args":[],"auth":"listener","transport":"loopback",
+            "listener":self.name,"session":session,"result":if ok{"ok"}else{"error"},"ms":elapsed.as_millis() as u64});
+        let mut options = fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(format!("{entry}\n").as_bytes())
+    }
+}
+
+type DriverError = (StatusCode, &'static str);
+async fn tab_list(host: &Host, id: &str, deadline: Duration) -> Result<String, DriverError> {
+    let driver = host.driver.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Install the Rechrome package to use its browser driver.",
+    ))?;
+    let _slot = host
+        .slots
+        .try_acquire()
+        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "Browser driver busy."))?;
+    let session = format!("-s={id}");
     for runtime in ["node", "bun"] {
         let mut child = ChildCommand::new(runtime);
         child
@@ -209,34 +292,24 @@ async fn list_tabs(State(host): State<Arc<Host>>, Json(body): Json<Run>) -> Resp
         }
         #[cfg(windows)]
         child.creation_flags(0x08000000);
-        match timeout(Duration::from_secs(10), child.output()).await {
+        match timeout(deadline, child.output()).await {
             Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Ok(Ok(value)) => {
-                output = Some(value);
-                break;
+            Ok(Ok(out)) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if text.lines().any(|l| l == "### Error") {
+                    return Err((StatusCode::OK, "Browser driver reported an error."));
+                }
+                return Ok(text.into_owned());
             }
-            Ok(Err(_)) => return fail(StatusCode::BAD_GATEWAY, "Browser driver failed to start."),
-            Err(_) => return fail(StatusCode::GATEWAY_TIMEOUT, "Browser driver timed out."),
+            Ok(Ok(_)) => return Err((StatusCode::OK, "Browser session unavailable.")),
+            Ok(Err(_)) => return Err((StatusCode::BAD_GATEWAY, "Browser driver failed to start.")),
+            Err(_) => return Err((StatusCode::GATEWAY_TIMEOUT, "Browser driver timed out.")),
         }
     }
-    match output {
-        Some(value) if value.status.success() => command_result(
-            StatusCode::OK,
-            0,
-            String::from_utf8_lossy(&value.stdout).into_owned(),
-            "",
-        ),
-        Some(_) => command_result(
-            StatusCode::OK,
-            1,
-            String::new(),
-            "Browser session unavailable.",
-        ),
-        None => fail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Install Node or Bun to run the packaged Playwright driver.",
-        ),
-    }
+    Err((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Install Node or Bun to run the packaged Playwright driver.",
+    ))
 }
 
 async fn serve(listener: Listener, work_dir: PathBuf, root: Option<PathBuf>) -> Result<(), String> {
@@ -253,6 +326,8 @@ async fn serve(listener: Listener, work_dir: PathBuf, root: Option<PathBuf>) -> 
             .filter(|p| p.is_file()),
         work_dir,
         slots: Semaphore::new(8),
+        recent: Mutex::new(None),
+        audit_lock: Mutex::new(()),
     });
     let router = Router::new()
         .route("/ping", get(ping))

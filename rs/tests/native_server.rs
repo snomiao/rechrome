@@ -89,7 +89,31 @@ fn native_listener_starts_without_js_and_enforces_authentication() {
     assert!(ping.starts_with("HTTP/1.1 200"));
     assert!(ping.contains("\"runtime\":\"rust\""));
     assert!(!ping.contains(&key));
+    let deep = request(addr, &route(&auth).replace("/ping ", "/ping?deep=1 "));
+    assert!(deep.contains("\"relay\":\"idle\""));
     let body = r#"{"identity":{"key":"fixture"},"args":["unsupported"]}"#;
     let command = format!("POST /run HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
     assert!(request(addr, &command).starts_with("HTTP/1.1 501"));
+    let body = r#"{"identity":{"key":"private-worktree-label"},"args":["tab-list"]}"#;
+    let run = format!("POST /run HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+    assert!(request(addr, &run).starts_with("HTTP/1.1 503"));
+    let trail = fs::read_to_string(state.join("audit.jsonl")).unwrap();
+    assert!(!trail.contains(&key));
+    assert!(!trail.contains("private-worktree-label"));
+    let receipt: serde_json::Value = serde_json::from_str(&trail).unwrap();
+    assert_eq!(receipt["cmd"], "tab-list");
+    assert_eq!(receipt["result"], "error");
+    assert_eq!(receipt["id"].as_str().unwrap().len(), 12);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(state.join("audit.jsonl"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
 }
