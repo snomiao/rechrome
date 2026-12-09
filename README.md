@@ -77,7 +77,7 @@ A 5-minute quick start on the machine running Chrome.
 bun i -g rechrome          # or run once with: bunx rechrome <command>
 ```
 
-This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
+This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. The install script switches the commands to Node.js when Bun is missing. pnpm 10 and later run it only after you approve it (`pnpm approve-builds -g`), and `--ignore-scripts` skips it, so those installs still need Bun. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
 
 ### 1. Set up Chrome on this machine
 
