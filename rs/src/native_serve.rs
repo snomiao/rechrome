@@ -1,0 +1,350 @@
+//! The native host migration starts with the loopback management listener. The listener
+//! authenticates requests before reading command bodies. The browser driver remains a child
+//! of the host, with structured arguments and the same worktree-derived session key.
+use axum::{
+    extract::{DefaultBodyLimit, Request, State},
+    http::{header, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use clap::{Arg, Command};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsString,
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+use subtle::ConstantTimeEq;
+use tokio::{net::TcpListener, process::Command as ChildCommand, sync::Semaphore, time::timeout};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Config {
+    version: u8,
+    listeners: Vec<Listener>,
+    #[serde(default)]
+    rtc_listeners: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listener {
+    name: String,
+    host: IpAddr,
+    port: u16,
+    key: String,
+    profiles: String,
+    #[serde(default)]
+    prefix: String,
+}
+
+struct Host {
+    name: String,
+    ip: IpAddr,
+    key_hash: [u8; 32],
+    driver: Option<PathBuf>,
+    work_dir: PathBuf,
+    slots: Semaphore,
+}
+
+fn home() -> Result<PathBuf, String> {
+    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| "Cannot locate the current user's home directory.".into())
+}
+
+fn config(bytes: &[u8]) -> Result<Listener, String> {
+    let mut parsed: Config = serde_json::from_slice(bytes).map_err(|_| {
+        "Native serve needs a single loopback management listener in listeners.json."
+    })?;
+    if parsed.version != 1 || parsed.listeners.len() != 1 || !parsed.rtc_listeners.is_empty() {
+        return Err("This native preview supports one loopback listener. Shares and WebRTC require the existing server.".into());
+    }
+    let listener = parsed.listeners.remove(0);
+    if !listener.host.is_loopback()
+        || listener.port == 0
+        || listener.profiles != "*"
+        || listener.key.len() < 16
+        || !matches!(listener.prefix.as_str(), "" | "/")
+        || listener.name.is_empty()
+        || !listener
+            .name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err("Invalid native listener. Use a named loopback management listener with a private bearer key.".into());
+    }
+    Ok(listener)
+}
+
+async fn authenticate(State(host): State<Arc<Host>>, req: Request, next: Next) -> Response {
+    let mut headers = req.headers().get_all(header::AUTHORIZATION).iter();
+    let key = headers
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    if headers.next().is_some()
+        || !key.is_some_and(|k| bool::from(Sha256::digest(k).as_slice().ct_eq(&host.key_hash)))
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    next.run(req).await
+}
+
+async fn ping(State(host): State<Arc<Host>>, uri: axum::http::Uri) -> Response {
+    if uri.query().is_some_and(|q| {
+        url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "deep" && !v.is_empty())
+    }) {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            "Deep relay probes are not available in the native preview.",
+        )
+            .into_response();
+    }
+    Json(
+        json!({"ok":true,"bind":host.ip.to_string(),"listener":host.name,"profiles":"*",
+        "multiListener":false,"consecutiveTimeouts":0,"degraded":false,"runtime":"rust"}),
+    )
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    key: String,
+    profile: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Run {
+    args: Vec<String>,
+    identity: Identity,
+    #[serde(default)]
+    env: Value,
+}
+
+fn session_id(identity: &Identity) -> String {
+    let mut hash = Sha256::new();
+    hash.update(identity.key.as_bytes());
+    if let Some(profile) = identity.profile.as_deref().filter(|p| !p.is_empty()) {
+        hash.update([0]);
+        hash.update(profile.as_bytes());
+    }
+    format!("{:x}", hash.finalize())[..8].to_owned()
+}
+
+fn command_result(code: StatusCode, status: i32, stdout: String, stderr: &str) -> Response {
+    (
+        code,
+        Json(json!({"status":status,"stdout":stdout,"stderr":stderr,"files":[]})),
+    )
+        .into_response()
+}
+
+fn fail(code: StatusCode, reason: &str) -> Response {
+    command_result(code, 1, String::new(), reason)
+}
+
+async fn list_tabs(State(host): State<Arc<Host>>, Json(body): Json<Run>) -> Response {
+    if body.identity.key.is_empty() {
+        return fail(StatusCode::BAD_REQUEST, "Missing session identity.");
+    }
+    if body.args.as_slice() != ["tab-list"]
+        || !(body.env.is_null() || body.env.as_object().is_some_and(|obj| obj.is_empty()))
+    {
+        return fail(
+            StatusCode::NOT_IMPLEMENTED,
+            "This native server preview supports tab-list in the default session.",
+        );
+    }
+    let Some(driver) = &host.driver else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Install the Rechrome package to use its browser driver.",
+        );
+    };
+    let Ok(_slot) = host.slots.try_acquire() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "Browser driver busy.");
+    };
+    let session = format!("-s={}", session_id(&body.identity));
+    let mut output = None;
+    for runtime in ["node", "bun"] {
+        let mut child = ChildCommand::new(runtime);
+        child
+            .arg(driver)
+            .arg(&session)
+            .arg("tab-list")
+            .current_dir(&host.work_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .env_clear()
+            .kill_on_drop(true);
+        for key in [
+            "PATH",
+            "HOME",
+            "USER",
+            "USERNAME",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "SYSTEMROOT",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "XDG_CACHE_HOME",
+            "PLAYWRIGHT_SOCKETS_DIR",
+            "PLAYWRIGHT_DAEMON_SESSION_DIR",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                child.env(key, value);
+            }
+        }
+        #[cfg(windows)]
+        child.creation_flags(0x08000000);
+        match timeout(Duration::from_secs(10), child.output()).await {
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(Ok(value)) => {
+                output = Some(value);
+                break;
+            }
+            Ok(Err(_)) => return fail(StatusCode::BAD_GATEWAY, "Browser driver failed to start."),
+            Err(_) => return fail(StatusCode::GATEWAY_TIMEOUT, "Browser driver timed out."),
+        }
+    }
+    match output {
+        Some(value) if value.status.success() => command_result(
+            StatusCode::OK,
+            0,
+            String::from_utf8_lossy(&value.stdout).into_owned(),
+            "",
+        ),
+        Some(_) => command_result(
+            StatusCode::OK,
+            1,
+            String::new(),
+            "Browser session unavailable.",
+        ),
+        None => fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Install Node or Bun to run the packaged Playwright driver.",
+        ),
+    }
+}
+
+async fn serve(listener: Listener, work_dir: PathBuf, root: Option<PathBuf>) -> Result<(), String> {
+    let socket = TcpListener::bind(SocketAddr::new(listener.host, listener.port))
+        .await
+        .map_err(|err| format!("Could not bind native listener: {err}"))?;
+    let address = socket.local_addr().map_err(|err| err.to_string())?;
+    let host = Arc::new(Host {
+        name: listener.name,
+        ip: listener.host,
+        key_hash: Sha256::digest(listener.key).into(),
+        driver: root
+            .map(|r| r.join("vendor/playwright-cli/playwright-cli.js"))
+            .filter(|p| p.is_file()),
+        work_dir,
+        slots: Semaphore::new(8),
+    });
+    let router = Router::new()
+        .route("/ping", get(ping))
+        .route("/run", post(list_tabs))
+        .layer(DefaultBodyLimit::max(14 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(host.clone(), authenticate))
+        .with_state(host);
+    eprintln!("[rech] native server listening on http://{address}");
+    axum::serve(socket, router)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .map_err(|err| format!("Native server error: {err}"))
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    if matches!(args, [a] if a == "--help" || a == "-h") {
+        println!("Usage: rech serve --native [--config <listeners.json>]
+Run the native loopback host with one management listener. It supports authenticated ping and tab-list.");
+        return Ok(());
+    }
+    let parser = Command::new("rech serve --native")
+        .no_binary_name(true)
+        .arg(
+            Arg::new("config")
+                .long("config")
+                .value_parser(clap::value_parser!(OsString)),
+        );
+    let options = parser
+        .try_get_matches_from(args)
+        .map_err(|_| "Usage: rech serve --native [--config <listeners.json>]")?;
+    if std::env::var_os("RECH_TLS_CERT").is_some() || std::env::var_os("RECH_TLS_KEY").is_some() {
+        return Err(
+            "Native TLS is pending. The native listener will not bind with a TLS configuration."
+                .into(),
+        );
+    }
+    let root = home()?.join(".rechrome");
+    let path = options
+        .get_one::<OsString>("config")
+        .map(Path::new)
+        .map(Path::to_owned)
+        .unwrap_or_else(|| root.join("listeners.json"));
+    let bytes = std::fs::read(path).map_err(|e| {
+        format!(
+            "Cannot read native listener configuration ({:?}).",
+            e.kind()
+        )
+    })?;
+    let listener = config(&bytes)?;
+    let work_dir = root.join("output");
+    std::fs::create_dir_all(&work_dir)
+        .map_err(|err| format!("Cannot prepare the host output directory: {err}"))?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(serve(
+            listener,
+            work_dir,
+            crate::js_fallback::package_root(),
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_policies_never_start_a_less_restricted_listener() {
+        let valid = json!({"name":"local","host":"127.0.0.1","port":13775,"key":"fixture-key-for-loopback","profiles":"*"});
+        let check = |value: Value| config(value.to_string().as_bytes()).is_ok();
+        assert!(check(json!({"version":1,"listeners":[valid.clone()]})));
+        for (field, value) in [
+            ("host", json!("0.0.0.0")),
+            ("host", json!("192.0.2.8")),
+            ("profiles", json!(["work"])),
+            ("key", json!("short")),
+            ("port", json!(0)),
+            ("prefix", json!("/scoped")),
+            ("eval", json!(true)),
+        ] {
+            let mut listener = valid.clone();
+            listener[field] = value;
+            assert!(!check(json!({"version":1,"listeners":[listener]})));
+        }
+        assert!(!check(
+            json!({"version":1,"listeners":[valid.clone(),valid.clone()]})
+        ));
+        assert!(!check(
+            json!({"version":1,"listeners":[valid],"rtcListeners":[{"name":"rtc"}]})
+        ));
+    }
+}
