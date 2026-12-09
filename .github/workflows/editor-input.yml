@@ -1,0 +1,34 @@
+name: Editor input
+on:
+  pull_request:
+    paths:
+      - 'editor-input.ts'
+      - 'scoped-upload.ts'
+      - 'scoped-upload.browser.test.ts'
+      - '.github/workflows/editor-input.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bun install --frozen-lockfile
+      - name: Prepare the pinned Playwright client
+        shell: bash
+        run: bash scripts/vendor-cli.sh
+      - name: Install the pinned Chromium
+        run: node vendor/playwright-cli/node_modules/playwright-core/cli.js install --with-deps chromium
+      - name: Exercise browser file delivery and rich paste
+        env:
+          RECH_UPLOAD_TEST_CLI: ${{ github.workspace }}/vendor/playwright-cli/node_modules/playwright-core/lib/tools/cli-client/cli.js
+        run: bun test scoped-upload.browser.test.ts

@@ -1,9 +1,13 @@
 // What both ends of a WebRTC connection share, with no Node imports: the invite page
 // (public/invite.js) runs this too. See webrtc.ts for the overall design.
-import { CONFIRM_TIMEOUT_MS, FLAG_CONFIRM, deriveDirKeys, newRecvState, newSendState, open, pack, randomHex, seal, unpack, type RecvState, type SendState } from "./e2e.ts";
+import { CONFIRM_TIMEOUT_MS, FLAG_CONFIRM, MAX_CHUNK, deriveDirKeys, newRecvState, newSendState, open, pack, randomHex, seal, unpack, type RecvState, type SendState } from "./e2e.ts";
 
 export const SIGNAL_PROTO = "rech-signal-1";
 const PING = '{"type":"ping"}';
+// Fragment complete application messages inside the authenticated, ordered channel. Only one
+// decomposed message may be in flight per direction. Uploads use many bounded messages per file.
+const FRAGMENT = 2, LAST_FRAGMENT = 4;
+const MAX_MESSAGE = 16 * 1024 * 1024;
 const KEEPALIVE_MS = 25_000;
 
 export function signalSocketUrl(signal: string, room: string): string {
@@ -33,6 +37,9 @@ export class SealedChannel {
   onFrame: (frame: any) => void = () => {};
   onClose: () => void = () => {};
   private closed = false;
+  private fragments: Uint8Array[] = [];
+  private fragmentSize = 0;
+  private peerFragments = false;
 
   constructor(private dc: any, private role: Role) {
     dc.binaryType = "arraybuffer";
@@ -55,17 +62,23 @@ export class SealedChannel {
       this.confirmWaiters.push(resolve);
       setTimeout(() => resolve(false), CONFIRM_TIMEOUT_MS);
     });
-    void this.sendFrame({ t: "confirm", nonce: randomHex(16), proto: "rech-e2e-1" }, FLAG_CONFIRM);
+    void this.sendFrame({ t: "confirm", nonce: randomHex(16), proto: "rech-e2e-1", fragments: true }, FLAG_CONFIRM);
     return done;
   }
 
   sendFrame(obj: unknown, flags = 0): Promise<void> {
     this.sendChain = this.sendChain.then(async () => {
       if (this.closed || !this.keys || this.dc.readyState !== "open") return;
-      const frame = await seal(this.keys.mine, this.send, flags, this.keys.th, pack(obj));
-      // A DataChannel queues without bound; wait out a large backlog (screenshots) instead.
-      while (this.dc.bufferedAmount > 4 * 1024 * 1024 && this.dc.readyState === "open") await new Promise(r => setTimeout(r, 10));
-      try { this.dc.send(new Uint8Array(frame)); } catch { this.close(); }
+      const data = pack(obj);
+      const split = !flags && this.peerFragments && data.length > MAX_CHUNK && data.length <= MAX_MESSAGE;
+      const step = split ? MAX_CHUNK : data.length;
+      for (let offset = 0; offset < data.length; offset += step) {
+        const partFlags = split ? FRAGMENT | (offset + step >= data.length ? LAST_FRAGMENT : 0) : flags;
+        const frame = await seal(this.keys.mine, this.send, partFlags, this.keys.th, data.subarray(offset, offset + step));
+        while (this.dc.bufferedAmount > 4 * 1024 * 1024 && this.dc.readyState === "open") await new Promise(r => setTimeout(r, 10));
+        if (this.dc.readyState !== "open") return;
+        this.dc.send(new Uint8Array(frame));
+      }
     }).catch(() => this.close());
     return this.sendChain;
   }
@@ -73,14 +86,26 @@ export class SealedChannel {
   private async receive(data: ArrayBuffer | Uint8Array | string): Promise<void> {
     if (this.closed) return;
     if (typeof data === "string") return this.close(); // plaintext is never accepted
-    await Promise.race([this.keysReady, new Promise(r => setTimeout(r, CONFIRM_TIMEOUT_MS))]);
+    if (!this.keys) await Promise.race([this.keysReady, new Promise(r => setTimeout(r, CONFIRM_TIMEOUT_MS))]);
     if (!this.keys) return this.close();
-    const { plaintext } = await open(this.keys.theirs, data, this.keys.th, this.recv);
+    let { plaintext, flags } = await open(this.keys.theirs, data, this.keys.th, this.recv);
+    if (flags & FRAGMENT) {
+      if (!this.confirmed || !this.peerFragments || !plaintext.length || plaintext.length > MAX_CHUNK ||
+        (!(flags & LAST_FRAGMENT) && plaintext.length !== MAX_CHUNK) ||
+        (this.fragmentSize += plaintext.length) > MAX_MESSAGE) return this.close();
+      this.fragments.push(plaintext);
+      if (!(flags & LAST_FRAGMENT)) return;
+      plaintext = new Uint8Array(this.fragmentSize);
+      let pos = 0;
+      for (const part of this.fragments) { plaintext.set(part, pos); pos += part.length; }
+      this.fragments = []; this.fragmentSize = 0;
+    } else if (this.fragmentSize) return this.close();
     const frame = unpack(plaintext);
     if (!this.confirmed) {
       // The first frame must be the peer's confirm: decrypting it proves the same secret and the
       // same DTLS transcript (no relay in the middle); the transcript makes it unreplayable.
       if (frame?.t !== "confirm") return this.close();
+      this.peerFragments = frame.fragments === true;
       this.confirmed = true;
       for (const w of this.confirmWaiters.splice(0)) w(true);
       return;
@@ -94,6 +119,7 @@ export class SealedChannel {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.fragments = []; this.fragmentSize = 0;
     for (const w of this.confirmWaiters.splice(0)) w(false);
     try { this.dc.close(); } catch {}
     this.onClose();
