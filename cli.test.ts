@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { formatToken, newToken } from "./secret.ts";
@@ -243,6 +243,28 @@ test("a reader that stops early (| head) is not an error", async () => {
   } finally { server.stop(true); }
 });
 
+test("a reader gone before a download says nothing; a download this machine cannot save is named", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    if (new URL(req.url).pathname === "/run") return Response.json({ status: 0, stdout: "saved\n", stderr: "", files: ["a.png"] });
+    return new Response("PNG");
+  } });
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rech-download-")));
+  try {
+    const env = { ...process.env, RECH_NO_CLIENT_DAEMON: "1", RECH_IDENTITY: "cwd", RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` };
+    // bun emits the failed write as an 'error' event too; nothing reports it while the download runs.
+    const gone = Bun.spawn(["sh", "-c", `"$0" "$1" screenshot | true`, process.execPath, `${import.meta.dir}/rechrome.ts`], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+    const [, goneErr] = await Promise.all([gone.exited, new Response(gone.stderr).text()]);
+    expect(goneErr).not.toContain("EPIPE");
+    expect(goneErr).toContain(`[rech] downloaded: ${join(dir, ".rechrome", "output", "a.png")}`);
+    rmSync(join(dir, ".rechrome", "output", "a.png"));
+    mkdirSync(join(dir, ".rechrome", "output", "a.png"));
+    const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, "screenshot"], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code).toBe(1);
+    expect(stderr).toContain(`[rech] cannot save ${join(dir, ".rechrome", "output", "a.png")}: EISDIR`);
+  } finally { server.stop(true); rmSync(dir, { recursive: true, force: true }); }
+});
+
 // playwright-cli's reply to an unknown command: the error on stderr, its usage listing on stdout.
 const playwrightUsage = `Unknown command: listner
 
@@ -416,6 +438,28 @@ test("a typo'd command through a daemon shows the rech hint, not playwright's us
   } finally { server.stop(true); }
 });
 
+test.each([
+  { stream: "stdout", args: ["--profile", "Profile 2", "-s=notes", "tab-list"], suggestion: 'rech --profile "Profile 2" -s=notes open <url>' },
+  { stream: "stderr", args: ["tab-list"], suggestion: "rech open <url>" },
+] as const)("a missing session on $stream suggests reopening the same session with rech", async ({ stream, args, suggestion }) => {
+  const home = mkdtempSync(join(tmpdir(), "rech-missing-session-"));
+  const diagnostic = stream === "stdout" ? "The browser" : "Browser";
+  const message = `${diagnostic} 'internal-id' is not open, please run open first\n\n  playwright-cli -s=internal-id open [params]\n`;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    Response.json({ status: 1, [stream]: message }) });
+  try {
+    const env = { HOME: home, USERPROFILE: home, RECHROME_URL: server.url.href };
+    const { code, stdout, stderr } = await runRech([...args], env);
+    expect(code).toBe(1);
+    expect(stderr).toContain(suggestion);
+    expect(stderr).toContain("chrome://extensions");
+    expect(stdout + stderr).not.toContain("playwright-cli");
+    expect(stdout + stderr).not.toContain("rech -s=internal-id");
+    const raw = await runRech(["pw", "tab-list"], env);
+    expect(raw[stream]).toContain(message);
+  } finally { server.stop(true); rmSync(home, { recursive: true, force: true }); }
+});
+
 test("a non-daemon reply (e.g. a proxy 404 under the URL's path prefix) is reported, not JSON-parsed", async () => {
   const seen: string[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
@@ -430,6 +474,31 @@ test("a non-daemon reply (e.g. a proxy 404 under the URL's path prefix) is repor
     expect(stderr).toContain("404 page not found");
     expect(stderr).not.toContain("JSON Parse error");
   } finally { server.stop(true); }
+});
+
+test.each(["headers", "body"] as const)("status reports a reachable link when the auth probe times out waiting for %s", async (delay) => {
+  const home = mkdtempSync(join(tmpdir(), "rech-status-probe-"));
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    if (new URL(req.url).pathname !== "/ping") return new Response(null, { status: 401 });
+    if (delay === "headers") return new Promise<Response>(() => {});
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"ok":')); },
+    }));
+  } });
+  try {
+    mkdirSync(join(home, ".rechrome"));
+    const local = { name: "local", host: "127.0.0.1", port: 1, key: "local-listener-for-test", profiles: "*" };
+    writeFileSync(join(home, ".rechrome", "listeners.json"), JSON.stringify({ version: 1, listeners: [local] }));
+    const { code, stdout } = await runRech(["status"], {
+      HOME: home, USERPROFILE: home, PATH: home, RECHROME_URL: server.url.href,
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain(`reachable  ${server.url.href}`);
+    expect(stdout).toContain("HTTP 401");
+    expect(stdout).toContain("auth probe timed out");
+    expect(stdout).toContain("rech status");
+    expect(stdout).not.toMatch(/fresh link|key rejected|stale:/);
+  } finally { server.stop(true); rmSync(home, { recursive: true, force: true }); }
 });
 
 test("status on a daemon host without oxmgr or pm2 reports it instead of throwing", async () => {
