@@ -163,19 +163,55 @@ fn fail(code: StatusCode, reason: &str) -> Response {
     command_result(code, 1, String::new(), reason)
 }
 
-async fn list_tabs(State(host): State<Arc<Host>>, Json(body): Json<Run>) -> Response {
+fn tab_session(body: &Run) -> Result<String, (StatusCode, &'static str)> {
     if body.identity.key.is_empty() {
-        return fail(StatusCode::BAD_REQUEST, "Missing session identity.");
+        return Err((StatusCode::BAD_REQUEST, "Missing session identity."));
     }
-    if body.args.as_slice() != ["tab-list"]
-        || !(body.env.is_null() || body.env.as_object().is_some_and(|obj| obj.is_empty()))
-    {
-        return fail(
+    if !(body.env.is_null() || body.env.as_object().is_some_and(|obj| obj.is_empty())) {
+        return Err((
             StatusCode::NOT_IMPLEMENTED,
-            "This native server preview supports tab-list in the default session.",
-        );
+            "Native tab-list does not accept browser environment overrides.",
+        ));
     }
-    let id = session_id(&body.identity);
+    let mut command = false;
+    let mut selection = None;
+    for arg in &body.args {
+        if arg == "tab-list" && !command {
+            command = true;
+        } else if let Some(name) = arg.strip_prefix("-s=") {
+            if selection.is_some()
+                || name.is_empty()
+                || name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return Err((StatusCode::BAD_REQUEST, "Invalid session selector."));
+            }
+            selection = Some(name);
+        } else {
+            return Err((
+                StatusCode::NOT_IMPLEMENTED,
+                "The native host currently supports tab-list.",
+            ));
+        }
+    }
+    if !command {
+        return Err((StatusCode::BAD_REQUEST, "Missing browser command."));
+    }
+    let mut id = session_id(&body.identity);
+    if let Some(name) = selection {
+        id.push('-');
+        id.push_str(name);
+    }
+    Ok(id)
+}
+
+async fn list_tabs(State(host): State<Arc<Host>>, Json(body): Json<Run>) -> Response {
+    let id = match tab_session(&body) {
+        Ok(id) => id,
+        Err((code, message)) => return fail(code, message),
+    };
     let started = std::time::Instant::now();
     let outcome = tab_list(&host, &id, Duration::from_secs(10)).await;
     let ok = outcome.is_ok();
@@ -299,6 +335,14 @@ async fn tab_list(host: &Host, id: &str, deadline: Duration) -> Result<String, D
                 if text.lines().any(|l| l == "### Error") {
                     return Err((StatusCode::OK, "Browser driver reported an error."));
                 }
+                // Until the full masking rules are native, keep potentially sensitive
+                // driver output on the host. The existing gate covers every masking rule.
+                if crate::redact::may_redact(&crate::jsstr::units(&text)) {
+                    return Err((
+                        StatusCode::OK,
+                        "Tab-list output withheld because it may contain private data.",
+                    ));
+                }
                 return Ok(text.into_owned());
             }
             Ok(Ok(_)) => return Err((StatusCode::OK, "Browser session unavailable.")),
@@ -396,6 +440,34 @@ Run the native loopback host with one management listener. It supports authentic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_selection_keeps_worktree_and_profile_separate() {
+        let request = |argv: &[&str], profile: Option<&str>| Run {
+            identity: Identity {
+                key: "fixture".into(),
+                profile: profile.map(str::to_owned),
+            },
+            args: argv.iter().map(|s| s.to_string()).collect(),
+            env: Value::Null,
+        };
+        let base = tab_session(&request(&["tab-list"], None)).unwrap();
+        assert_eq!(
+            tab_session(&request(&["-s=work", "tab-list"], None)).unwrap(),
+            format!("{base}-work")
+        );
+        assert_ne!(
+            tab_session(&request(&["tab-list"], Some("work"))).unwrap(),
+            base
+        );
+        for argv in [
+            &["-s=work", "-s=other", "tab-list"][..],
+            &["tab-list", "-s=../other"],
+            &["tab-list", "--profile=other"],
+        ] {
+            assert!(tab_session(&request(argv, None)).is_err());
+        }
+    }
 
     #[test]
     fn unsupported_policies_never_start_a_less_restricted_listener() {
