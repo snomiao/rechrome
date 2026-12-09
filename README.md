@@ -79,6 +79,8 @@ bun i -g rechrome          # or run once with: bunx rechrome <command>
 
 This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
 
+The Rust host preview runs with `rech serve --native`. On first start in a fresh home it creates a private loopback listener on port 13775. For an existing host it reads one loopback management listener from `~/.rechrome/listeners.json` or a file supplied with `--config`. Authenticated health checks run in Rust with no JavaScript runtime installed. Listing a live session's tabs uses the bundled Playwright driver and supports Node without Bun. The preview currently covers local HTTP, tab lists and command audit entries. The existing host provides WebRTC, sharing and tray management while those interfaces move to Rust.
+
 ### 1. Set up Chrome on this machine
 
 ```bash

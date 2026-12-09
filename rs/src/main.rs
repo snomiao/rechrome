@@ -26,6 +26,7 @@ mod identity;
 mod js_fallback;
 mod json;
 mod jsstr;
+mod native_serve;
 mod redact;
 mod redact_gen;
 mod token;
@@ -150,6 +151,15 @@ impl Drop for FileSizeSignal {
 fn main() {
     // Arguments that are not valid UTF-8 are for the JavaScript to deal with.
     let args: Option<Vec<String>> = std::env::args_os().skip(1).map(|arg| arg.into_string().ok()).collect();
+    if let Some(argv) = &args {
+        if argv.first().map(String::as_str) == Some("serve") && argv.get(1).map(String::as_str) == Some("--native") {
+            if let Err(message) = native_serve::run(&argv[2..]) {
+                eprintln!("[rech] {message}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     // Windows: every invocation goes back in this release.
     if let Some(args) = args.filter(|_| native() && cfg!(unix)) {
         let file_size = FileSizeSignal::ignore();
