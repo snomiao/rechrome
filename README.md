@@ -412,7 +412,7 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 
 **Platform & daemon commands:**
 
-- `rech serve` runs the daemon in the foreground; `rech serve daemon` registers/starts it under `oxmgr` (or `pm2` fallback) while keeping any client `RECHROME_URL`.
+- `rech serve` runs the daemon in the foreground; `rech serve daemon` registers/starts it under `oxmgr` (`pm2` is a deprecated fallback, used only when oxmgr is missing or, on Windows, a stock 0.4.0 that wedges after a crash) while keeping any client `RECHROME_URL`.
 - `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
 - **macOS Full Disk Access**: launchd/oxmgr daemons need Full Disk Access for their `bun` binary to read `~/Library/Application Support/Google/Chrome` (or keep `rech serve` under a Terminal session). See [Keeping `rech serve` running on macOS](docs/macos-daemon.md) and [oxmgr env leak troubleshooting](docs/oxmgr-env-leak.md).
 - **Windows interactive desktop**: Chrome's extension bridge must share Chrome's interactive Windows session, not session 0. See [Windows desktop sessions](docs/windows-sessions.md).
@@ -479,7 +479,7 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN` | Host Cloudflare TURN credentials for short-lived ICE servers | — |
 | `RECH_BRIDGE_IDLE_MS` | Detached WebRTC bridge idle exit timeout (ms) | `900000` (15 min) |
 | `RECH_ISOLATE_TTL_MS` | Idle TTL (ms) for bare `--isolate` sessions | `900000` (15 min) |
-| `RECH_DAEMON_MANAGER`, `RECH_OXMGR` | Force `oxmgr` or `pm2`, or specify `oxmgr` binary path | `oxmgr` (POSIX) / auto |
+| `RECH_DAEMON_MANAGER`, `RECH_OXMGR` | Force `oxmgr` or `pm2`, or specify `oxmgr` binary path | `oxmgr` |
 | `RECH_SERVE_MANAGED`, `RECH_SERVE_IDLE_TIMEOUT_MS` | `RECH_SERVE_MANAGED=1` disables orphan idle exit; timeout ms (`0` disables) | `300000` (5 min) |
 | `RECH_SESSION_CLOSE_TIMEOUTS`, `RECH_WATCHDOG_TIMEOUTS` | Consecutive relay timeouts before closing session / exiting daemon | `2` / `3` |
 | `RECH_TRAY`, `RECH_TRAY_BIN`, `RECH_UI_BIN` | `RECH_TRAY=0` disables tray; binary overrides for tray and `rech ui` | Auto-detected |

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compareVersion, isDeprecatedPm2Fallback, listsProcess, oxmgrHasWinfix, oxmgrInstallCommand, pickDaemonManager } from "./daemon-manager.ts";
+import { compareVersion, isDeprecatedPm2Fallback, listsProcess, oxmgrHasWinfix, oxmgrInstallCommand, pickDaemonManager, pm2FallbackReason } from "./daemon-manager.ts";
 
 describe("listsProcess", () => {
   const jlist = JSON.stringify([{ name: "rech-local-shim", pm2_env: { pm_cwd: "/home/u/ws/rechrome/tree/main", args: ["rechrome"] } }]);
@@ -18,15 +18,16 @@ describe("listsProcess", () => {
 
 describe("isDeprecatedPm2Fallback", () => {
   const pm2 = { id: "pm2", bin: "/bin/pm2" } as const;
-  test("nudges only a POSIX pm2 fallback", () => {
-    expect(isDeprecatedPm2Fallback(pm2, { isWindows: false })).toBe(true);
-    expect(isDeprecatedPm2Fallback({ id: "oxmgr", bin: "/bin/oxmgr" }, { isWindows: false })).toBe(false);
-  });
-  test("never on Windows, where pm2 is the deliberate pick over stock oxmgr", () => {
-    expect(isDeprecatedPm2Fallback(pm2, { isWindows: true })).toBe(false);
+  test("nudges every pm2 fallback, Windows included", () => {
+    expect(isDeprecatedPm2Fallback(pm2, {})).toBe(true);
+    expect(isDeprecatedPm2Fallback({ id: "oxmgr", bin: "/bin/oxmgr" }, {})).toBe(false);
   });
   test("never for an explicit RECH_DAEMON_MANAGER=pm2", () => {
-    expect(isDeprecatedPm2Fallback(pm2, { isWindows: false, override: "pm2" })).toBe(false);
+    expect(isDeprecatedPm2Fallback(pm2, { override: "pm2" })).toBe(false);
+  });
+  test("says whether oxmgr is missing or too old", () => {
+    expect(pm2FallbackReason(null, false)).toBe("oxmgr is not on PATH");
+    expect(pm2FallbackReason("0.4.0", true)).toBe("oxmgr 0.4.0 predates the Windows daemon fix");
   });
 });
 
@@ -87,9 +88,12 @@ describe("pickDaemonManager", () => {
         .toThrow("bun i -g oxmgr");
     });
   }
-  test("on Windows, the missing-manager hint keeps pm2 as the non-winfix alternative", () => {
-    expect(() => pickDaemonManager({ oxmgrBin: null, pm2Bin: null, oxmgrVersion: null, isWindows: true })).toThrow("bun add -g pm2");
-    expect(() => pickDaemonManager({ oxmgrBin: null, pm2Bin: null, oxmgrVersion: null, isWindows: false })).not.toThrow("pm2 via");
+  test("the missing-manager hint no longer offers the deprecated pm2", () => {
+    for (const isWindows of [false, true])
+      expect(() => pickDaemonManager({ oxmgrBin: null, pm2Bin: null, oxmgrVersion: null, isWindows })).not.toThrow("pm2");
+  });
+  test("Windows picks a current oxmgr over pm2", () => {
+    expect(pickDaemonManager({ oxmgrBin: OX, pm2Bin: PM, oxmgrVersion: "0.7.0", isWindows: true }).id).toBe("oxmgr");
   });
   test("an unavailable explicit manager does not silently fall back", () => {
     expect(() => pickDaemonManager({ oxmgrBin: null, pm2Bin: PM, oxmgrVersion: null, isWindows: false, override: "OXMGR" }))

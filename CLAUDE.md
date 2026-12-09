@@ -171,7 +171,15 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   See `docs/macos-daemon.md`.
 - **A daemon (`serve`) change needs the daemon restarted** (`oxmgr restart rechrome`) to take
   effect; the daemon runs the `serve` source directly (no build step). Restarting it does not touch
-  Chrome or live browser sessions.
+  Chrome or (except under Windows oxmgr, below) live browser sessions.
+- **Windows oxmgr >= 0.6 kills a restarted app's whole process tree** (a Job Object with
+  KILL_ON_JOB_CLOSE), and a browser the relay cold-launches would be in it. serve reads its job's
+  flags at startup (`windowsJobLimitFlags`) and sets `PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB=1`; the
+  relay (`windowsLaunch.ts` in the fork) then starts the browser through WMI `Win32_Process.Create`,
+  outside the job, in the user's session. Playwright-cli session daemons are still in the job, so
+  a restart ends live sessions (tabs stay open). Test with a dummy child under an isolated
+  `OXMGR_HOME` + `OXMGR_DAEMON_ADDR`, never the user's daemon; `Start-Process -Wait` hangs on oxmgr
+  (it waits for the daemon oxmgr spawns), so wait on the process object instead.
 
 ## Driving rech as a client (screenshotting a page)
 

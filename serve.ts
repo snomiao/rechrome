@@ -239,6 +239,32 @@ export function inferSilentExtensionFailure(options: {
   return `Extension connection timeout after ${handshakeTimeoutMs}ms. Automatic recovery retry failed; reload the Playwright MCP Bridge extension at chrome://extensions and retry.\n`;
 }
 
+// oxmgr >= 0.6 on Windows runs each app in a Job Object with KILL_ON_JOB_CLOSE, so a browser the
+// relay cold-launches would join it and close on `oxmgr restart rechrome`. Only such a job matters:
+// a job that lets children break away silently, or never kills them, leaves the browser alone.
+const JOB_KILL_ON_JOB_CLOSE = 0x2000;
+const JOB_SILENT_BREAKAWAY_OK = 0x1000;
+export const jobKillsBrowser = (limitFlags: number): boolean =>
+  (limitFlags & JOB_KILL_ON_JOB_CLOSE) !== 0 && (limitFlags & JOB_SILENT_BREAKAWAY_OK) === 0;
+
+/** The LimitFlags of the Job Object this process is in, or undefined outside one / off Windows. */
+export function windowsJobLimitFlags(): number | undefined {
+  if (process.platform !== "win32") return undefined;
+  try {
+    const { dlopen, FFIType, ptr } = require("bun:ffi") as typeof import("bun:ffi");
+    const kernel32 = dlopen("kernel32.dll", {
+      QueryInformationJobObject: { args: [FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+    });
+    try {
+      // JobObjectExtendedLimitInformation (9): 144 bytes on x64, LimitFlags is the DWORD at offset 16.
+      // A null job handle queries the job of the calling process; it fails outside any job.
+      const info = new Uint8Array(144);
+      if (!kernel32.symbols.QueryInformationJobObject(null, 9, ptr(info), info.byteLength, null)) return undefined;
+      return new DataView(info.buffer).getUint32(16, true);
+    } finally { kernel32.close(); }
+  } catch { return undefined; }
+}
+
 // Every CLI child must agree on its socket namespace, including probes and reapers.
 export function playwrightCliEnv(
   overrides: Record<string, string | undefined> = {},
@@ -256,6 +282,8 @@ export function playwrightCliEnv(
     PWDEBUG: source.PWDEBUG,
     ...overrides,
     PLAYWRIGHT_SOCKETS_DIR: source.PLAYWRIGHT_SOCKETS_DIR,
+    // This machine's fact, set at serve startup (see windowsJobLimitFlags); never a client's.
+    PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB: source.PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB,
   };
   if (runtime.platform === "darwin") {
     if (runtime.uid === undefined) throw new Error("Cannot determine socket directory owner");
@@ -714,6 +742,11 @@ export async function serve() {
   const markActivity = () => { idleSince = Date.now(); };
   const managed = isManagedServe(process.ppid);
   if (managed) log("serve is supervised (launchd, a process manager, or RECH_SERVE_MANAGED=1) — idle self-exit disabled");
+  const jobFlags = windowsJobLimitFlags();
+  if (process.env.PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB === undefined && jobFlags !== undefined && jobKillsBrowser(jobFlags)) {
+    process.env.PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB = "1";
+    log("serve runs in a Windows job that closes its processes on exit (oxmgr) — browsers launch outside it, so a restart never closes them");
+  }
   setInterval(() => {
     if (process.ppid === 1) orphaned = true;
     if (shouldExitOrphanedServe({ orphaned, managed, idleMs: Date.now() - idleSince, idleTimeoutMs: ORPHAN_IDLE_EXIT_MS })) {

@@ -22,7 +22,7 @@ import { pathToFileURL } from "url";
 import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
-import { isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
+import { isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, pickDaemonManager, pm2FallbackReason, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
@@ -2837,6 +2837,7 @@ function findWorkingOxmgr(): string | null {
   return shim && works(shim) ? shim : null;
 }
 
+let _pm2Reason = "oxmgr is not on PATH";
 function daemonManager(): DaemonManager {
   if (_daemonMgr) return _daemonMgr;
   const oxmgrBin = findWorkingOxmgr();
@@ -2848,8 +2849,9 @@ function daemonManager(): DaemonManager {
     isWindows: IS_WINDOWS,
     override: process.env.RECH_DAEMON_MANAGER,
   });
-  if (isDeprecatedPm2Fallback(_daemonMgr, { isWindows: IS_WINDOWS, override: process.env.RECH_DAEMON_MANAGER }))
-    console.error(`[rech] warning: using pm2 because oxmgr is not on PATH. ${PM2_DEPRECATION}`);
+  _pm2Reason = pm2FallbackReason(_oxmgrVersion, !!oxmgrBin);
+  if (isDeprecatedPm2Fallback(_daemonMgr, { override: process.env.RECH_DAEMON_MANAGER }))
+    console.error(`[rech] warning: using pm2 because ${_pm2Reason}. ${PM2_DEPRECATION}`);
   return _daemonMgr;
 }
 
@@ -3003,12 +3005,12 @@ async function ensureDaemonManager(ask: (q: string, def?: string) => Promise<str
   let fallback: DaemonManager | undefined;
   try {
     fallback = daemonManager();
-    if (!isDeprecatedPm2Fallback(fallback, { isWindows: IS_WINDOWS, override: process.env.RECH_DAEMON_MANAGER })) return;
+    if (!isDeprecatedPm2Fallback(fallback, { override: process.env.RECH_DAEMON_MANAGER })) return;
   } catch (error) {
     if (process.env.RECH_DAEMON_MANAGER?.toLowerCase() === "pm2") throw error;
   }
   const command = oxmgrInstallCommand(process.env);
-  const reason = fallback ? "Only the deprecated pm2 is available" : "oxmgr is missing";
+  const reason = fallback ? `Only the deprecated pm2 is usable (${_pm2Reason})` : "oxmgr is missing";
   const answer = yes ? "yes" : (await ask(`      ${reason}. Install oxmgr globally with \`${command.join(" ")}\`? [y/N]: `)).trim();
   if (!/^(y|yes)$/i.test(answer)) {
     if (fallback) return; // keep the working pm2 setup

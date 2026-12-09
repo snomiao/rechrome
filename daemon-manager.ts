@@ -4,9 +4,13 @@
 // a daemon crash: it leaves the daemon's control socket bound to a dead PID, so
 // every subsequent oxmgr command fails with "daemon did not become ready in
 // time". The snomiao/OxMgr fork fixes it and stamps the build `0.4.0+winfix`.
-// We therefore only PREFER oxmgr on Windows when the winfix build is present;
-// stock 0.4.0 falls back to pm2's named-pipe daemon, which has no such failure
-// mode. POSIX oxmgr is unaffected and stays the default there.
+// We therefore only PREFER oxmgr on Windows when the winfix build is present (or a
+// newer release: 0.7 restarts its daemon cleanly after a crash); stock 0.4.0 falls
+// back to pm2, which is deprecated everywhere and only kept for that case.
+// oxmgr >= 0.6 on Windows holds each app in a KILL_ON_JOB_CLOSE Job Object; serve
+// detects that and has the relay launch the browser outside it, so `oxmgr restart
+// rechrome` never closes the user's browser (see windowsJobLimitFlags in serve.ts).
+// POSIX oxmgr is unaffected and stays the default there.
 //
 // This module is deliberately pure (no Bun/process/fs) so the selection policy is
 // unit-testable; the impure probing (Bun.which, `oxmgr --version`) lives in
@@ -64,12 +68,8 @@ export function pickDaemonManager(opts: {
     throw new Error("RECH_DAEMON_MANAGER=pm2, but pm2 is not on PATH. Install it with `bun add -g pm2` and ensure the global bin directory is on PATH.");
   }
   if (!opts.oxmgrBin && !opts.pm2Bin) {
-    // oxmgr is the recommended manager. On Windows stock oxmgr is only used when pm2 is
-    // absent (see below), so pm2 stays a documented alternative there.
-    const install = opts.isWindows
-      ? "Install oxmgr with `bun i -g oxmgr` (on Windows, pm2 via `bun add -g pm2` is preferred unless oxmgr is the +winfix build)"
-      : "Install oxmgr with `bun i -g oxmgr`";
-    throw new Error(`No daemon process manager found on PATH (oxmgr or pm2). ${install}, ensure the global bin directory is on PATH, then rerun \`bunx rechrome setup\`.`);
+    // A fresh install gets the latest oxmgr, which carries the Windows fix.
+    throw new Error("No daemon process manager found on PATH. Install oxmgr with `bun i -g oxmgr`, ensure the global bin directory is on PATH, then rerun `bunx rechrome setup`.");
   }
   const oxmgr: DaemonManager = { id: "oxmgr", bin: opts.oxmgrBin ?? "oxmgr" };
   const pm2: DaemonManager = { id: "pm2", bin: opts.pm2Bin ?? "pm2" };
@@ -104,14 +104,20 @@ export function oxmgrInstallCommand(env: { npm_config_user_agent?: string; npm_e
 }
 
 export const PM2_DEPRECATION =
-  "pm2 is deprecated as the rech daemon manager; install oxmgr (`bun i -g oxmgr`) and rerun `rech setup` to migrate.";
+  "pm2 is deprecated as the rech daemon manager; install the latest oxmgr (`bun i -g oxmgr`) and rerun `rech setup` to migrate.";
 
-// Whether `mgr` is pm2 only as a stopgap because oxmgr is missing: the case where the user
-// should be nudged to oxmgr. Never on Windows, where pm2 is the deliberate choice over stock
-// (non-winfix) oxmgr and installing oxmgr would not change the pick, and never for an explicit
-// RECH_DAEMON_MANAGER=pm2.
-export function isDeprecatedPm2Fallback(mgr: DaemonManager, opts: { isWindows: boolean; override?: string | null }): boolean {
-  return mgr.id === "pm2" && !opts.isWindows && !opts.override;
+// Whether `mgr` is pm2 only as a stopgap: oxmgr is missing, or (Windows) it is a stock 0.4.x
+// that wedges. Either way installing the latest oxmgr changes the pick, so the user is nudged.
+// Never for an explicit RECH_DAEMON_MANAGER=pm2.
+export function isDeprecatedPm2Fallback(mgr: DaemonManager, opts: { override?: string | null }): boolean {
+  return mgr.id === "pm2" && !opts.override;
+}
+
+// Why pm2 was picked, for the deprecation warning.
+export function pm2FallbackReason(oxmgrVersion: string | null | undefined, oxmgrFound: boolean): string {
+  return oxmgrFound
+    ? `oxmgr ${oxmgrVersion ?? "(unknown version)"} predates the Windows daemon fix`
+    : "oxmgr is not on PATH";
 }
 
 // Whether a manager's process list (pm2 `jlist` JSON / oxmgr `list` table) registers exactly
