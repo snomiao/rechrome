@@ -480,8 +480,11 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
     // The CLI's wording for "no file chooser is open" (older builds: "No file chooser visible").
     const noChooser = (r: UploadResult) => /No file chooser visible|only be used when there is related modal state/.test(r.stdout + r.stderr);
     if (mode === 'auto' && failed(result) && noChooser(result)) result = await script('auto');
-    // The script's return value, not its echoed source (which contains the marker too).
-    if (mode === 'into' && !failed(result) && result.stdout.match(/^### Result\n(.*)$/m)?.[1]?.includes(CLICKED)) {
+    // Playwright may report a chooser modal before the click script's result gets printed.
+    // Inspect its result and modal sections only; the echoed script also contains CLICKED.
+    const clicked = result.stdout.match(/^### Result\r?\n(.*)$/m)?.[1]?.includes(CLICKED);
+    const openChooser = /^### Modal state\r?\n- \[File chooser\]: can be handled by upload\s*$/m.test(result.stdout);
+    if (mode === 'into' && !failed(result) && (clicked || openChooser)) {
       const filled = await options.run(['upload', browserPath]);
       result = noChooser(filled)
         ? { status: 1, stdout: '', stderr: `Clicking ${p.target} opened no file chooser. Point --into at the file input or the button that opens it (see rech snapshot).\n` }

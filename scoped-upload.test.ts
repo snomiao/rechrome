@@ -111,6 +111,21 @@ test('auto mode falls back to the page\'s file input when no chooser is open; mo
     expect((await receiveUpload({ policy: {}, payload: bad, args: ['upload'], audit: () => {}, run: async () => { throw Error('must not run'); } })).status).toBe(1);
 });
 
+test('a native chooser can interrupt the click before Playwright returns its result', async () => {
+  const calls: string[] = [];
+  const result = await receiveUpload({
+    policy: {}, args: ['upload'], payload: {...payload, mode:'into', target:'e7'}, audit: () => {},
+    run: async args => {
+      calls.push(args[0]!);
+      if (args[0] === 'tab-list') return tabs;
+      if (args[0] === 'run-code') return {status:0,stdout:'### Modal state\r\n- [File chooser]: can be handled by upload\r\n',stderr:''};
+      return {status:0,stdout:'uploaded',stderr:''};
+    },
+  });
+  expect(result.status).toBe(0);
+  expect(calls).toEqual(['tab-list','run-code','upload']);
+});
+
 test('untrusted payloads cannot become host paths, types, or unbounded allocations', async () => {
   for (const p of [
     { ...payload, name: '../secret.svg' }, { ...payload, name: 'C:\\secret.svg' },
