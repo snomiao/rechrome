@@ -49,7 +49,7 @@ pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot s
 
 /// Arguments that send rech down a path of its own (stdin, a pipe-only
 /// stdout, secrets, recordings, audio): handed back wherever they appear.
-const SPECIAL: [&str; 9] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "network", "fill-secret", "upload", "record"];
+const SPECIAL: [&str; 10] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "network", "fill-secret", "upload", "record", "paste"];
 
 /// Whether a browser command with a RECHROME_URL is answered here: on Linux
 /// and macOS. Every situation the binary does not take is handed back before
@@ -361,7 +361,7 @@ impl Client {
 
     /// run(url, args, overrideEnv, opts).
     pub fn run(&mut self, run_args: Vec<String>, verbatim: bool, bridge_retried: bool) -> Step<i32> {
-        let run_args = args::normalize_command_args(&run_args);
+        let run_args = args::editor_wire(&args::normalize_command_args(&run_args)).map_err(|_| self.decline())?;
         let profile = self.effective_profile();
         let pending = match identity::prepare(&self.env, &self.cwd) {
             Ok(pending) => pending,

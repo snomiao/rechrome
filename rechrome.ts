@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { prepareUpload, UPLOAD_USAGE, MAX_UPLOAD_BYTES, type UploadPayload } from "./scoped-upload.ts";
+import { editorWire, parseEditor, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { uploadParts, UPLOAD_USAGE, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
@@ -2173,6 +2174,8 @@ export const NAMED_ISO_PREFIX = "iso_";
  * `-s=iso_<name>`, reused by later commands with the same name until `rech session close <name>`.
  */
 export function applyIsolateArg(args: string[]): string[] {
+  const end = args.indexOf("--");
+  if (end >= 0 && ["type","fill","paste"].includes(args.slice(0,end).find(a => !a.startsWith("-")) ?? "")) return [...applyIsolateArg(args.slice(0,end)), ...args.slice(end)];
   const idx = args.findIndex(a => a === "--isolate" || a === "--isolated" || /^--isolated?=/.test(a));
   if (idx === -1) return args;
   const flag = args[idx];
@@ -2271,6 +2274,12 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   // Match the underlying CLI's command names while accepting the short forms humans
   // naturally try. Keep this client-side so old and new serve daemons behave alike.
   args = normalizeCommandArgs(args);
+  const edit = splitSessionArgs(args);
+  if (edit.args[0] === "paste" && !process.stdin.isTTY && (edit.args.length === 1 || (edit.args.length === 2 && edit.args[1] === "--markdown"))) {
+    edit.args.push("--", await Bun.stdin.text());
+  }
+  const editor = parseEditor(edit.args);
+  if (editor) args = [...edit.options, ...editorWire(editor)];
   const { host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   const effectiveProfile = overrideEnv?.["PLAYWRIGHT_MCP_PROFILE_DIRECTORY"] || resolveEffectiveProfile(profileDirectory);
   const local = await isLocalDaemon(url);
@@ -2287,7 +2296,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     : remoteClientEnv(url, effectiveProfile);
   const effectiveEnv = { ...resolvedEnv, ...overrideEnv };
   let secret: string | undefined;
-  let upload: UploadPayload | undefined;
+  let uploadResult: Awaited<ReturnType<typeof callServe>> | undefined;
   const cmdIdx = args.findIndex(a => !a.startsWith("-s="));
   if (args[cmdIdx] === "audio") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(AUDIO_USAGE); return; }
@@ -2405,13 +2414,16 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     if (args.some(a => a === "--help" || a === "-h")) { console.log(UPLOAD_USAGE); process.exit(0); }
     try {
       // A path argument is read here; without one the bytes come from stdin (never a terminal).
-      ({ args, upload } = await prepareUpload(args, process.stdin.isTTY ? null : process.stdin));
+      for await (const packet of uploadParts(args, process.stdin.isTTY ? null : process.stdin)) {
+        uploadResult = await callServe(url, packet.args, overrideEnv, identity, false, packet.upload);
+        if (uploadResult.status !== 0) break;
+      }
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${UPLOAD_USAGE}`);
       process.exit(2);
     }
   }
-  const served = await callServe(url, args, overrideEnv, identity, false, upload, secret);
+  const served = uploadResult ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret);
   // The daemon already masks the value; this is a second line of defence for an older daemon.
   // Then any secret-shaped string (API keys, tokens) in page text, unless RECH_REDACT=0.
   const scrub = (s: string) => {
@@ -3808,7 +3820,7 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
     const dirs = (listener.uploads || {}).hostDirs;
     console.log(dirs?.length ? `${name}: host-path uploads allowed from ${dirs.join(", ")} (rech upload --host <path>; each is logged)` : `${name}: host-path uploads off`);
   }
-  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; images up to ${((listener.uploads || {}).maxBytes ?? MAX_UPLOAD_BYTES) / 1024 / 1024} MiB)` : `${name}: uploads off`);
+  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; images${(listener.uploads && listener.uploads.maxBytes) ? " up to " + listener.uploads.maxBytes + " bytes" : ", no configured size limit"})` : `${name}: uploads off`);
 }
 
 const hideKey = (url: string) => url.replace(/([#&?]key=)[^&]*/, "$1…");
@@ -3964,6 +3976,13 @@ async function writeListeners(config: ListenerConfig): Promise<void> {
  * What would shadow the machine-wide RECHROME_URL from `cwd`: the shell's own RECHROME_URL, or the
  * nearest project env file that sets one (searched the way loadNearestEnv walks). Null when none does.
  */
+export function warnShadowedConnection(source: string) {
+  console.warn(`[rech] The new link was saved, but commands in this directory still use the link from ${source}.
+` +
+    (source === "your shell's RECHROME_URL" ? "Unset RECHROME_URL in this shell to use your saved connection." :
+      "To switch this project, run rech connect --project here. To use the global link, remove only the RECHROME_URL override from the file shown above."));
+}
+
 export function nearerUrlSource(cwd: string, inherited: boolean, globalFile = GLOBAL_ENV_FILE): string | null {
   if (inherited) return "your shell's RECHROME_URL";
   const globalReal = (() => { try { return realpathSync(globalFile); } catch { return globalFile; } })();
@@ -4101,7 +4120,7 @@ async function connect(url: string, opts: { global?: boolean; project?: boolean 
   console.log(`Connected to ${serviceUrl(url)}${body.listener ? ` (listener ${body.listener})` : ""}. Saved RECHROME_URL ${global ? "for every project on this machine" : "for this project"}: ${saved}`);
   await warnSecretFile(saved);
   const shadow = global ? nearerUrlSource(process.cwd(), inheritedEnvKeys.has(ENV_KEY)) : null;
-  if (shadow) console.log(`Note: here, ${shadow} takes precedence over it. Remove that, or run rech connect --project to update it.`);
+  if (shadow) warnShadowedConnection(shadow);
   if (Array.isArray(body.profiles) && body.profiles.length > 1) {
     console.log(`This link shares ${body.profiles.length} profiles:`);
     for (const p of body.profiles) console.log(`  ${p}${p === parsed.profileDirectory ? "  (default)" : ""}`);
@@ -4128,7 +4147,7 @@ async function saveConnection(url: string, opts: { global?: boolean; project?: b
   console.log(`Saved this device's own link ${global ? "for every project on this machine" : "for this project"}: ${saved}`);
   const shadow = inheritedEnvKeys.has(ENV_KEY) ? "your shell's RECHROME_URL"
     : global ? nearerUrlSource(process.cwd(), false) : null;
-  if (shadow) console.log(`Note: here, ${shadow} takes precedence over it. Remove that override, or run rech connect --project to update the project link.`);
+  if (shadow) warnShadowedConnection(shadow);
   if (shared.webrtc) console.log("Commands reach this host through a local loopback bridge; a 127.0.0.1 address in the connection log is expected.");
   console.log(`The invite you used no longer works for anyone else.`);
   if (shared.device && !shared.device.approved) console.log(`\nThe host must approve this device before it can drive the browser: rech share approve ${shared.share} ${shared.device.id}`);
