@@ -13,7 +13,11 @@
 //! There is no push channel, so it polls.
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod requests;
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod imp {
+    use super::requests::Requests;
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
     use std::process::Command;
@@ -139,6 +143,17 @@ mod imp {
             assert_eq!(p.prefix, "/rechrome/");
             assert_eq!(p.origin(), "http://localhost:13776/rechrome/");
             assert_eq!(parse_url("http://localhost:13775?profile=qa").unwrap().prefix, "/");
+        }
+
+        #[test]
+        fn flashes_while_any_request_is_pending_and_returns_to_health_on_the_last_decision() {
+            let mut phase = IconPhase::Health;
+            for (count, expected) in [(0, IconPhase::Health), (2, IconPhase::Request),
+                (1, IconPhase::Health), (1, IconPhase::Request), (0, IconPhase::Health),
+                (0, IconPhase::Health)] {
+                phase = phase.next(count);
+                assert_eq!(phase, expected);
+            }
         }
 
         #[test]
@@ -281,13 +296,30 @@ mod imp {
         }
     }
 
-    fn make_icon(health: Health) -> Icon {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum IconPhase {
+        Health,
+        Request,
+    }
+
+    impl IconPhase {
+        fn next(self, pending: usize) -> Self {
+            if pending > 0 && self == Self::Health {
+                Self::Request
+            } else {
+                Self::Health
+            }
+        }
+    }
+
+    fn make_icon(health: Health, phase: IconPhase) -> Icon {
         const SIZE: i32 = 32;
-        let (r, g, b) = match health {
-            Health::Healthy => (52, 199, 89),    // green
-            Health::Reachable => (255, 204, 0),  // amber
-            Health::Down => (255, 69, 58),       // red
-            Health::Unconfigured => (142, 142, 147), // grey
+        let (r, g, b) = match (phase, health) {
+            (IconPhase::Request, _) => (56, 152, 255), // blue for a pending connection
+            (IconPhase::Health, Health::Healthy) => (52, 199, 89),    // green
+            (IconPhase::Health, Health::Reachable) => (255, 204, 0),  // amber
+            (IconPhase::Health, Health::Down) => (255, 69, 58),       // red
+            (IconPhase::Health, Health::Unconfigured) => (142, 142, 147), // grey
         };
         let c = (SIZE as f32 - 1.0) / 2.0;
         let radius = SIZE as f32 / 2.0 - 1.0;
@@ -359,9 +391,11 @@ mod imp {
             hide_item.id().clone(),
         );
 
+        let mut requests = Requests::new();
         let menu = Menu::new();
         let _ = menu.append_items(&[
             &status_item,
+            &requests.menu,
             &PredefinedMenuItem::separator(),
             &open_item,
             &restart_item,
@@ -373,64 +407,53 @@ mod imp {
 
         let mut tray: Option<TrayIcon> = None;
         let mut current: Option<Parsed> = None;
-        let mut last_health: Option<Health> = None;
         let menu_channel = MenuEvent::receiver();
-
-        let refresh = |tray: &Option<TrayIcon>,
-                       status_item: &MenuItem,
-                       current: &mut Option<Parsed>,
-                       last_health: &mut Option<Health>| {
-            let parsed = read_rechrome_url().and_then(|u| parse_url(&u));
-            let health = match &parsed {
-                None => Health::Unconfigured,
-                Some(p) => probe(p),
-            };
-            status_item.set_text(status_text(&parsed, health));
-            if Some(health) != *last_health {
-                if let Some(t) = tray.as_ref() {
-                    let _ = t.set_icon(Some(make_icon(health)));
-                    let _ = t.set_title(Some(title(health)));
-                    let _ = t.set_tooltip(Some(status_text(&parsed, health)));
-                }
-                *last_health = Some(health);
-            }
-            *current = parsed;
-        };
+        let mut next_poll = Instant::now();
+        let mut phase = IconPhase::Health;
+        let mut last_frame = None;
 
         event_loop.run(move |event, _, control_flow| {
-            *control_flow = ControlFlow::WaitUntil(Instant::now() + POLL_INTERVAL);
-
-            match event {
-                Event::NewEvents(StartCause::Init) => {
-                    let parsed = read_rechrome_url().and_then(|u| parse_url(&u));
-                    let health = match &parsed {
-                        None => Health::Unconfigured,
-                        Some(p) => probe(p),
-                    };
-                    status_item.set_text(status_text(&parsed, health));
-                    match TrayIconBuilder::new()
-                        .with_menu(Box::new(menu.clone()))
-                        .with_tooltip(status_text(&parsed, health))
-                        .with_title(title(health))
-                        .with_icon(make_icon(health))
-                        .build()
-                    {
-                        Ok(t) => tray = Some(t),
-                        Err(e) => {
-                            // No window server (e.g. headless macOS/Windows) —
-                            // bypass cleanly rather than failing the caller.
-                            eprintln!("rechrome-tray: no GUI tray available ({e}) — skipping.");
-                            std::process::exit(0);
-                        }
+            if let Event::NewEvents(StartCause::Init) = event {
+                match TrayIconBuilder::new()
+                    .with_menu(Box::new(menu.clone()))
+                    .with_tooltip("rechrome")
+                    .with_icon(make_icon(Health::Unconfigured, phase))
+                    .build()
+                {
+                    Ok(t) => tray = Some(t),
+                    Err(e) => {
+                        // No window server (e.g. headless macOS/Windows) —
+                        // bypass cleanly rather than failing the caller.
+                        eprintln!("rechrome-tray: no GUI tray available ({e}) — skipping.");
+                        std::process::exit(0);
                     }
-                    current = parsed;
-                    last_health = Some(health);
                 }
-                Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                    refresh(&tray, &status_item, &mut current, &mut last_health);
-                }
-                _ => {}
             }
+
+            if Instant::now() >= next_poll {
+                current = read_rechrome_url().and_then(|u| parse_url(&u));
+                let health = current.as_ref().map(probe).unwrap_or(Health::Unconfigured);
+                let count = requests.refresh();
+                phase = phase.next(count);
+                let status = status_text(&current, health);
+                status_item.set_text(&status);
+                let frame = (health, phase, count, status.clone());
+                if last_frame.as_ref() != Some(&frame) {
+                    if let Some(t) = tray.as_ref() {
+                        let _ = t.set_icon(Some(make_icon(health, phase)));
+                        let (tooltip, label) = match count {
+                            0 => (status, title(health).to_string()),
+                            1 => (format!("1 pending connection request — {status}"), "rech (1)".into()),
+                            n => (format!("{n} pending connection requests — {status}"), format!("rech ({n})")),
+                        };
+                        let _ = t.set_title(Some(label));
+                        let _ = t.set_tooltip(Some(tooltip));
+                    }
+                    last_frame = Some(frame);
+                }
+                next_poll = Instant::now() + POLL_INTERVAL;
+            }
+            *control_flow = ControlFlow::WaitUntil(next_poll);
 
             while let Ok(ev) = menu_channel.try_recv() {
                 if ev.id == hide_id {
@@ -447,6 +470,8 @@ mod imp {
                     if let Some(p) = current.as_ref() {
                         copy_to_clipboard(&p.raw);
                     }
+                } else {
+                    requests.handle(&ev.id);
                 }
             }
         })

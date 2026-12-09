@@ -34,6 +34,7 @@ export type Share = {
   approve: boolean;          // each new device waits for `rech share approve`
   reusable?: boolean;        // the invite is not used up by one device: many redeem it (up to maxDevices) until it expires or is rotated
   redeemed?: number;         // how many times the invite was redeemed (devices removed since still count)
+  deniedUses?: number;       // consumed slots from denied requests on a limited-use invite
   devices: Device[];
   revokedAt?: number;
 };
@@ -47,6 +48,7 @@ export function validateShares(value: unknown): ShareConfig {
   const labels = new Set<string>();
   for (const s of config.shares) {
     if (!s || typeof s.id !== "string" || !LABEL.test(s.label) || typeof s.invite !== "string" || !Array.isArray(s.profiles)
+      || (s.deniedUses !== undefined && (!Number.isSafeInteger(s.deniedUses) || s.deniedUses < 0))
       || !Array.isArray(s.via) || !s.via.length || !Array.isArray(s.devices) || !Number.isInteger(s.maxDevices) || s.maxDevices < 1)
       throw new Error(`shares.json: malformed share ${JSON.stringify(s?.label ?? s?.id ?? "?")}`);
     if (labels.has(s.label)) throw new Error(`shares.json: duplicate share name "${s.label}"`);
@@ -223,13 +225,33 @@ export function inviteProblem(share: Share, now = Date.now()): string | null {
     if (share.devices.length >= share.maxDevices) return `This reusable invite reached its limit of ${share.maxDevices} devices. Ask the host to remove unused devices (rech share devices ${share.label} --rm <id>) or to rotate it.`;
     return null;
   }
-  if (share.devices.length >= share.maxDevices) return `This invite was already used${share.maxDevices > 1 ? ` by ${share.maxDevices} devices` : ""}. Ask the host for a fresh one (rech share rotate ${share.label}); if you didn't use it, tell them, since someone else did.`;
+  if (inviteUses(share) >= share.maxDevices) return `This invite was already used${share.maxDevices > 1 ? ` by ${share.maxDevices} devices` : ""}. Ask the host for a fresh one (rech share rotate ${share.label}); if you didn't use it, tell them, since someone else did.`;
   return null;
+}
+
+function inviteUses(share: Share): number {
+  return share.devices.length + (share.reusable ? 0 : share.deniedUses ?? 0);
+}
+
+/** Decide only the named pending request. Called inside updateShares' write lock. */
+export function decideConnection(config: ShareConfig, shareId: string, deviceId: string, decision: "approve" | "deny", now = Date.now()): void {
+  const share = config.shares.find(s => s.id === shareId);
+  if (!share) throw new Error("This share no longer exists.");
+  const problem = shareProblem(share, now);
+  if (problem) throw new Error(problem);
+  const device = share.devices.find(d => d.id === deviceId);
+  if (!device || device.approved !== false) throw new Error("This connection request is no longer pending.");
+  if (decision === "approve") {
+    device.approved = true;
+  } else {
+    share.devices = share.devices.filter(d => d !== device);
+    if (!share.reusable) share.deniedUses = (share.deniedUses ?? 0) + 1;
+  }
 }
 
 /** What an invite's holder is told about it before redeeming (the /ping of an invite). */
 export function inviteState(share: Share, now = Date.now()): { state: "open" | "used" | "expired"; maxDevices: number; used: number; expiresAt?: number } {
-  const used = share.devices.length;
+  const used = inviteUses(share);
   const state = used >= share.maxDevices ? "used" : share.inviteExpiresAt && now >= share.inviteExpiresAt ? "expired" : "open";
   return { state, maxDevices: share.maxDevices, used, ...(share.inviteExpiresAt ? { expiresAt: share.inviteExpiresAt } : {}) };
 }
