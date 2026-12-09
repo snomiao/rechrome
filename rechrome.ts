@@ -3272,6 +3272,16 @@ function stopTray(): void {
 
 async function trayCommand(sub?: string, shareId?: string, deviceId?: string): Promise<void> {
   switch (sub) {
+    case "quick-service": {
+      const { runQuickTray } = await import("./quick-share.ts");
+      return runQuickTray(async () => canonicalProfileKeys(await readTokenRegistry()));
+    }
+    case "transport": {
+      const { quickTransport, setQuickTransport } = await import("./quick-share.ts");
+      if (shareId) await setQuickTransport(shareId === "webrtc" ? DEFAULT_RTC : shareId);
+      console.log(await quickTransport());
+      break;
+    }
     case "approve": case "deny":
       if (!shareId || !deviceId) throw new Error(`Usage: rech tray ${sub} <share-id> <device-id>`);
       await updateShares(config => decideConnection(config, shareId, deviceId, sub));
@@ -4788,7 +4798,7 @@ async function shareEdit(action: string, name: string, args: string[], opts: { e
       s.inviteExpiresAt = s.inviteTtlMs ? Date.now() + s.inviteTtlMs : undefined;
       delete s.deniedUses;
       if (!s.reusable && s.devices.length >= s.maxDevices) s.maxDevices = s.devices.length + 1;
-      if (s.reusable) s.redeemed = 0;
+      if (s.reusable || s.quickGrant) s.redeemed = 0;
       return s;
     });
     console.log("New invite; the previous invite link no longer works (devices already connected keep working).\n");
@@ -5497,16 +5507,17 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     .command("client-daemon", false, {}, () => handlers.clientDaemon())
     // Daemon and extras
     .command("tray [action] [shareId] [deviceId]", "Menu-bar icon for the daemon (starts after setup)", y => y
-      .positional("action", { type: "string", choices: ["show", "start", "hide", "stop", "quit", "approve", "deny"] })
+      .positional("action", { type: "string", choices: ["show", "start", "hide", "stop", "quit", "approve", "deny", "transport", "quick-service"] })
       .positional("shareId", { type: "string" })
       .positional("deviceId", { type: "string" })
       .check(a => {
         if (a.action === "approve" || a.action === "deny") {
           if (!a.shareId || !a.deviceId) throw new Error(`Usage: rech tray ${a.action} <share-id> <device-id>`);
-        } else if (a.shareId || a.deviceId) throw new Error("Only approve and deny take share and device IDs.");
+        } else if (a.action === "transport" && a.deviceId) throw new Error("Usage: rech tray transport [listener]");
+        else if (a.action !== "transport" && (a.shareId || a.deviceId)) throw new Error("Only approve and deny take share and device IDs.");
         return true;
       }, false),
-      a => a.shareId && a.deviceId ? handlers.tray(a.action, a.shareId, a.deviceId) : handlers.tray(a.action))
+      a => a.shareId && a.action === "transport" ? handlers.tray(a.action, a.shareId) : a.shareId && a.deviceId ? handlers.tray(a.action, a.shareId, a.deviceId) : handlers.tray(a.action))
     .command("provision-profile <name>", "(experimental) Clean Chrome-for-Testing profile, fully automated; not your real Chrome", y => y
       .positional("name", { type: "string", demandOption: true })
       .option("experimental", { type: "boolean", default: false })

@@ -14,10 +14,13 @@
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod requests;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod quick_share;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod imp {
     use super::requests::Requests;
+    use super::quick_share::QuickShare;
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
     use std::process::Command;
@@ -282,18 +285,26 @@ mod imp {
         let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
     }
 
-    fn copy_to_clipboard(text: &str) {
+    fn copy_to_clipboard(text: &str) -> bool {
         #[cfg(target_os = "macos")]
-        let mut cmd = Command::new("pbcopy");
+        let helpers = [("pbcopy", &[][..])];
         #[cfg(target_os = "windows")]
-        let mut cmd = Command::new("clip");
-        cmd.stdin(std::process::Stdio::piped());
-        if let Ok(mut child) = cmd.spawn() {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
+        let helpers = [("clip", &[][..])];
+        #[cfg(target_os = "linux")]
+        let helpers = [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..]), ("xsel", &["--clipboard", "--input"][..])];
+        for (bin, args) in helpers {
+            #[cfg(target_os = "linux")]
+            if bin == "wl-copy" && std::env::var_os("WAYLAND_DISPLAY").is_none() { continue; }
+            let mut cmd = Command::new(bin);
+            let args: &[&str] = args;
+            cmd.args(args).stdin(std::process::Stdio::piped());
+            if let Ok(mut child) = cmd.spawn() {
+                let wrote = child.stdin.take().is_some_and(|mut s| s.write_all(text.as_bytes()).is_ok());
+                let ok = child.wait().is_ok_and(|s| s.success());
+                if wrote && ok { return true; }
             }
-            let _ = child.wait();
         }
+        false
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,10 +403,13 @@ mod imp {
         );
 
         let mut requests = Requests::new();
+        let mut quick = QuickShare::new();
         let menu = Menu::new();
         let _ = menu.append_items(&[
             &status_item,
+            &quick.menu,
             &requests.menu,
+            &quick.settings,
             &PredefinedMenuItem::separator(),
             &open_item,
             &restart_item,
@@ -433,7 +447,8 @@ mod imp {
             if Instant::now() >= next_poll {
                 current = read_rechrome_url().and_then(|u| parse_url(&u));
                 let health = current.as_ref().map(probe).unwrap_or(Health::Unconfigured);
-                let count = requests.refresh();
+                quick.refresh(copy_to_clipboard);
+                let count = requests.refresh(quick.requests());
                 phase = phase.next(count);
                 let status = status_text(&current, health);
                 status_item.set_text(&status);
@@ -471,7 +486,8 @@ mod imp {
                         copy_to_clipboard(&p.raw);
                     }
                 } else {
-                    requests.handle(&ev.id);
+                    quick.handle(&ev.id);
+                    requests.handle(&ev.id, &mut quick);
                 }
             }
         })

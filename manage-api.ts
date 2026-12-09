@@ -319,7 +319,7 @@ async function editShare(ctx: ManageCtx, id: string, action: string, body: any) 
       s.inviteExpiresAt = s.inviteTtlMs ? Date.now() + s.inviteTtlMs : undefined;
       delete s.deniedUses;
       if (!s.reusable && s.devices.length >= s.maxDevices) s.maxDevices = s.devices.length + 1;
-      if (s.reusable) s.redeemed = 0;
+      if (s.reusable || s.quickGrant) s.redeemed = 0;
       return s;
     }, undefined, by);
   } else if (action === "revoke") {

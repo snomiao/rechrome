@@ -533,3 +533,11 @@ Additional guides:
 ## License
 
 MIT (the bundled Playwright Chrome extension is Apache-2.0; see [docs/extension-release.md](docs/extension-release.md)).
+
+### Quick Share from the tray
+
+Choose **Quick Share → a registered profile** to copy a request invitation. The invitation stays open for up to seven days. A visitor opens it, enters a name, and keeps the tab open. The tray flashes and lists the name, profile, and request ID under **Connection requests**. The visitor can read you their request ID to help you identify them.
+
+Choose **Approve** to give that visitor a private connection link in the same tab, or **Deny** to dismiss the request. The visitor has 15 minutes to redeem the link once. Access to the selected profile expires one hour after approval.
+
+WebRTC is the default. To change the transport for future invitations, select **Quick Share transport** in the tray or run `rech tray transport <listener>`. Run `rech tray transport` to see your selection. Direct listeners must include the selected profile and serve HTTPS or loopback HTTP. Keep the tray running to receive WebRTC requests.
