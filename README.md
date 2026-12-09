@@ -155,6 +155,24 @@ rech connect 'https://rechrome.pages.dev/share/#rech1_invite_…'
 rech open https://example.com
 ```
 
+The link (or a bare `rech1_…` token) is a secret, and an argument shows up in `ps` and shell
+history. To keep it off the command line:
+
+```bash
+printf %s "$LINK" | rech connect -      # from stdin (whitespace trimmed)
+rech connect --file ./link.txt          # from a 0600 file
+RECH_CONNECT_URL="$LINK" rech connect   # from the environment (RECHROME_URL also works)
+rech connect --from-env                 # same, but fail if neither variable is set
+rech connect                            # in a terminal: asks "Paste the share link" (hidden input)
+```
+
+With no link, file or variable, `rech connect` in a terminal asks for the link without echoing
+it, checks it, then asks whether to save it for this project or every project. Without a
+terminal it never prompts: pipe the link to `rech connect -`.
+
+Only variables set in the shell count: a `RECHROME_URL` saved in `.env.local` is never re-read as
+a new link.
+
 How WebRTC invites work:
 
 - **Peer-to-peer and end-to-end encrypted**: a signal server introduces the two machines, then traffic flows directly over a DTLS-bound AES-256-GCM DataChannel whose keys the signal server never sees. The first command after connecting spawns a detached loopback bridge (`~/.rechrome/bridges/`, idle exit after 15 minutes).
