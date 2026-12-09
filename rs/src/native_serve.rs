@@ -48,7 +48,8 @@ struct Listener {
 struct Host {
     name: String,
     ip: IpAddr,
-    key_hash: [u8; 32],
+    port: u16,
+    config_path: PathBuf,
     driver: Option<PathBuf>,
     work_dir: PathBuf,
     slots: Semaphore,
@@ -90,13 +91,28 @@ fn config(bytes: &[u8]) -> Result<Listener, String> {
 
 async fn authenticate(State(host): State<Arc<Host>>, req: Request, next: Next) -> Response {
     let mut headers = req.headers().get_all(header::AUTHORIZATION).iter();
-    let key = headers
+    let Some(key) = headers
         .next()
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    if headers.next().is_some()
-        || !key.is_some_and(|k| bool::from(Sha256::digest(k).as_slice().ct_eq(&host.key_hash)))
-    {
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if key.is_empty() || headers.next().is_some() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Each admitted request uses the current grant. A removed, moved or narrowed
+    // listener must never keep granting management access on the old socket.
+    let Ok(bytes) = tokio::fs::read(&host.config_path).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Ok(active) = config(&bytes) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if active.name != host.name || active.host != host.ip || active.port != host.port {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !bool::from(Sha256::digest(key).ct_eq(&Sha256::digest(&active.key))) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     next.run(req).await
@@ -435,7 +451,8 @@ async fn serve(
     listener: Listener,
     work_dir: PathBuf,
     root: Option<PathBuf>,
-    first_config: Option<&Path>,
+    config_path: PathBuf,
+    first: bool,
 ) -> Result<(), String> {
     let socket = TcpListener::bind(SocketAddr::new(listener.host, listener.port))
         .await
@@ -443,8 +460,8 @@ async fn serve(
     let address = socket.local_addr().map_err(|err| err.to_string())?;
     // Bind first: a running host on the normal port must not cause an install to persist
     // credentials for a native host that never started.
-    if let Some(path) = first_config {
-        persist_first_listener(path, &listener).map_err(|e| {
+    if first {
+        persist_first_listener(&config_path, &listener).map_err(|e| {
             format!(
                 "Could not initialize native listener configuration ({:?}).",
                 e.kind()
@@ -456,7 +473,8 @@ async fn serve(
     let host = Arc::new(Host {
         name: listener.name,
         ip: listener.host,
-        key_hash: Sha256::digest(listener.key).into(),
+        port: listener.port,
+        config_path,
         driver: root
             .map(|r| r.join("vendor/playwright-cli/playwright-cli.js"))
             .filter(|p| p.is_file()),
@@ -518,7 +536,8 @@ Run the native loopback host with one management listener. It supports authentic
             listener,
             work_dir,
             crate::js_fallback::package_root(),
-            first.then_some(path.as_path()),
+            path,
+            first,
         ))
 }
 

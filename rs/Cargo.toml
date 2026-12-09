@@ -25,7 +25,7 @@ serde_json = "1"
 sha2 = "0.10"
 subtle = "2"
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "process", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "net", "signal", "process", "time", "macros"] }
 url = "2"
 
 [target.'cfg(unix)'.dependencies]

@@ -104,6 +104,22 @@ fn native_listener_starts_without_js_and_enforces_authentication() {
     assert_eq!(receipt["cmd"], "tab-list");
     assert_eq!(receipt["result"], "error");
     assert_eq!(receipt["id"].as_str().unwrap().len(), 12);
+    let path = state.join("listeners.json");
+    let mut rotated = cfg.clone();
+    let next_key = format!("rotated-{key}");
+    rotated["listeners"][0]["key"] = serde_json::Value::String(next_key.clone());
+    fs::write(&path, rotated.to_string()).unwrap();
+    assert!(request(addr, &route(&auth)).starts_with("HTTP/1.1 401"));
+    let next_auth = format!("Authorization: Bearer {next_key}\r\n");
+    assert!(request(addr, &route(&next_auth)).starts_with("HTTP/1.1 200"));
+    let mut scoped = rotated.clone();
+    scoped["listeners"][0]["profiles"] = serde_json::json!(["work"]);
+    fs::write(&path, scoped.to_string()).unwrap();
+    assert!(request(addr, &route(&next_auth)).starts_with("HTTP/1.1 503"));
+    fs::remove_file(&path).unwrap();
+    assert!(request(addr, &route(&next_auth)).starts_with("HTTP/1.1 503"));
+    fs::write(&path, rotated.to_string()).unwrap();
+    assert!(request(addr, &route(&next_auth)).starts_with("HTTP/1.1 200"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
