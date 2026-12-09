@@ -356,11 +356,103 @@ async fn tab_list(host: &Host, id: &str, deadline: Duration) -> Result<String, D
     ))
 }
 
-async fn serve(listener: Listener, work_dir: PathBuf, root: Option<PathBuf>) -> Result<(), String> {
+// Only a newly initialized host gets a management key. Existing client links and legacy
+// daemon state need to keep their meaning during migration.
+fn load_listener(path: &Path, fresh_home: bool) -> Result<(Listener, bool), String> {
+    match std::fs::read(path) {
+        Ok(bytes) => return config(&bytes).map(|l| (l, false)),
+        Err(e) if fresh_home && e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "Cannot read native listener configuration ({:?}).",
+                e.kind()
+            ))
+        }
+    }
+    let directory = path.parent().ok_or("Missing listener directory")?;
+    match std::fs::read_dir(directory) {
+        Ok(files) => {
+            for entry in files {
+                let entry =
+                    entry.map_err(|e| format!("Cannot inspect host state ({:?}).", e.kind()))?;
+                match entry.file_name().to_str() {
+                    Some("output" | "webrtc" | "bridges") => continue,
+                    _ => return Err("This host already has Rechrome state. Supply its loopback management listener with --config.".into()),
+                }
+            }
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "Cannot inspect native host directory ({:?}).",
+                e.kind()
+            ))
+        }
+        _ => {}
+    }
+    let mut secret = [0u8; 24];
+    getrandom::getrandom(&mut secret)
+        .map_err(|_| "Cannot generate a private native listener key.")?;
+    let key = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok((
+        Listener {
+            name: "local".into(),
+            host: IpAddr::from([127, 0, 0, 1]),
+            port: 13775,
+            key,
+            profiles: "*".into(),
+            prefix: String::new(),
+        },
+        true,
+    ))
+}
+
+fn persist_first_listener(path: &Path, listener: &Listener) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing config parent"))?;
+    let mut directories = std::fs::DirBuilder::new();
+    directories.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directories.mode(0o700);
+    }
+    directories.create(parent)?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".native-listener-")
+        .tempfile_in(parent)?;
+    let config = json!({"version":1,"listeners":[{"name":listener.name,"host":listener.host.to_string(),"port":listener.port,
+        "key":listener.key,"profiles":"*"}]});
+    serde_json::to_writer_pretty(&mut temporary, &config)?;
+    temporary.write_all(b"\n")?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(path)?;
+    Ok(())
+}
+
+async fn serve(
+    listener: Listener,
+    work_dir: PathBuf,
+    root: Option<PathBuf>,
+    first_config: Option<&Path>,
+) -> Result<(), String> {
     let socket = TcpListener::bind(SocketAddr::new(listener.host, listener.port))
         .await
         .map_err(|err| format!("Could not bind native listener: {err}"))?;
     let address = socket.local_addr().map_err(|err| err.to_string())?;
+    // Bind first: a running host on the normal port must not cause an install to persist
+    // credentials for a native host that never started.
+    if let Some(path) = first_config {
+        persist_first_listener(path, &listener).map_err(|e| {
+            format!(
+                "Could not initialize native listener configuration ({:?}).",
+                e.kind()
+            )
+        })?;
+    }
+    std::fs::create_dir_all(&work_dir)
+        .map_err(|err| format!("Cannot prepare the host output directory: {err}"))?;
     let host = Arc::new(Host {
         name: listener.name,
         ip: listener.host,
@@ -416,16 +508,8 @@ Run the native loopback host with one management listener. It supports authentic
         .map(Path::new)
         .map(Path::to_owned)
         .unwrap_or_else(|| root.join("listeners.json"));
-    let bytes = std::fs::read(path).map_err(|e| {
-        format!(
-            "Cannot read native listener configuration ({:?}).",
-            e.kind()
-        )
-    })?;
-    let listener = config(&bytes)?;
+    let (listener, first) = load_listener(&path, options.get_one::<OsString>("config").is_none())?;
     let work_dir = root.join("output");
-    std::fs::create_dir_all(&work_dir)
-        .map_err(|err| format!("Cannot prepare the host output directory: {err}"))?;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -434,12 +518,41 @@ Run the native loopback host with one management listener. It supports authentic
             listener,
             work_dir,
             crate::js_fallback::package_root(),
+            first.then_some(path.as_path()),
         ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_start_persists_one_private_key_and_preserves_existing_host_state() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".rechrome/listeners.json");
+        let (first, create) = load_listener(&path, true).unwrap();
+        assert!(create && first.host.is_loopback());
+        assert!(!path.exists());
+        persist_first_listener(&path, &first).unwrap();
+        let (again, create) = load_listener(&path, true).unwrap();
+        assert!(!create && again.key == first.key);
+        assert!(persist_first_listener(&path, &first).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let old = home.path().join("legacy");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::create_dir(old.join("output")).unwrap();
+        assert!(load_listener(&old.join("listeners.json"), true).unwrap().1);
+        std::fs::write(old.join("shares.json"), "fixture").unwrap();
+        assert!(load_listener(&old.join("listeners.json"), true).is_err());
+        assert!(!old.join("listeners.json").exists());
+    }
 
     #[test]
     fn session_selection_keeps_worktree_and_profile_separate() {
