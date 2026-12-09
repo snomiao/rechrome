@@ -1,5 +1,5 @@
 import { editorWire, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs } from "./editor-input.ts";
-import { receiveUpload, readRequestJson } from "./scoped-upload.ts";
+import { receiveUpload, readRequestJson, reapInputFiles } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
 import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
@@ -8,6 +8,7 @@ import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
 import { appendAudit, auditArgs, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
+import { createConnection } from "node:net";
 import { windowsSessionWarning } from "./daemon-manager.ts";
 import { createHash, randomBytes, X509Certificate } from "crypto";
 import { mkdirSync, lstatSync, statSync, chmodSync, unlinkSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
@@ -38,7 +39,7 @@ import {
   rechromeVersion,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 
@@ -761,6 +762,31 @@ export async function serve() {
   // sockets and rooms. Reloaded with the shares below.
   let admin: AdminConfig = emptyAdmin();
   const sessionOwners = new Map<string, { owner: string; label: string; profile?: string; name: string; lastUsed: number }>();
+  const inputRoot = join(RECH_DIR, "browser-inputs");
+  const inputSessionLive = async (session: string) => {
+    const paths = new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)]);
+    for (const path of paths) {
+      // A missing socket or refused connection confirms this endpoint is gone. On a timeout
+      // or permission error keep the files; an editor may still be reading them.
+      const live = await new Promise<boolean>(resolve => {
+        const socket = createConnection({path});
+        const finish = (keep: boolean) => { socket.destroy(); resolve(keep); };
+        socket.once("connect", () => finish(true));
+        socket.once("error", err => finish(!["ENOENT","ECONNREFUSED"].includes((err as NodeJS.ErrnoException).code ?? "")));
+        socket.setTimeout(1000, () => finish(true));
+      });
+      if (live) return true;
+    }
+    return false;
+  };
+  let sweepingInputs = false;
+  setInterval(async () => {
+    if (sweepingInputs) return;
+    sweepingInputs = true;
+    try { await reapInputFiles(inputRoot, inputSessionLive); }
+    catch { log("Could not clean up disconnected sessions’ file selections"); }
+    finally { sweepingInputs = false; }
+  }, 10 * 60_000).unref();
   const deviceSeen = new Map<string, number>();
   // The audit trail (audit.ts, ~/.rechrome/audit.jsonl): what each client did, for the Audit tab.
   // Every string also goes through the masker of values filled or read this session.
@@ -1063,7 +1089,7 @@ export async function serve() {
       catch { return Response.json({ status: 1, stdout: "", stderr: "Invalid JSON or command envelope exceeds the size limit\n" }, { status: 400 }); }
       {
         const raw: unknown[] = Array.isArray(body) ? body : Array.isArray(body?.args) ? body.args : [];
-        const shown = auditArgs(raw.filter((a): a is string => typeof a === "string" && !a.startsWith("-s=")));
+        const shown = auditArgs(splitSessionArgs(raw.filter((a): a is string => typeof a === "string")).args);
         typedValues = shown.typedValues;
         rec.cmd = shown.args[0] ?? "";
         rec.args = shown.args.slice(1);
@@ -1460,22 +1486,23 @@ export async function serve() {
           : {}),
       };
       const runFileCommand = async (uploadArgs: string[]) => {
-            const child = Bun.spawn([bin, ...binArgs, ...uploadArgs, `-s=${namespacedSession}`], {
-              cwd: runWorkDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, env: playwrightCliEnv(childEnv),
-            });
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            try {
-              const result = Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-              const [status, stdout, stderr] = await Promise.race([result, new Promise<never>((_, reject) => {
-                timer = setTimeout(() => { child.kill(); reject(new Error("Upload command timed out")); }, 60_000);
-              })]);
-              return { status, stdout, stderr };
-            } finally { clearTimeout(timer); }
+        const child = Bun.spawn([bin, ...binArgs, ...uploadArgs, `-s=${namespacedSession}`], {
+          cwd: runWorkDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, env: playwrightCliEnv(childEnv),
+        });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const result = Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+          const [status, stdout, stderr] = await Promise.race([result, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => { child.kill(); reject(new Error("Upload command timed out")); }, 60_000);
+          })]);
+          return { status, stdout, stderr };
+        } finally { clearTimeout(timer); }
       };
       if (editor?.command === "paste") return Response.json({ ...await pasteIntoPage(editor, runFileCommand), files: [] });
       if (filteredArgs[0] === "upload") {
         const result = await receiveUpload({
           stagingKey: JSON.stringify([owner, listener.name, scopedProfile, namespacedSession]),
+          inputDirectory: join(inputRoot, namespacedSession),
           // The management key can already run any code, so uploads need no extra opt-in there.
           policy: listener.uploads === false ? undefined : listener.uploads ?? {}, payload: body.upload, args: filteredArgs,
           audit: event => {

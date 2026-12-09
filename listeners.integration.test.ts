@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, copyFile, writeFile, rm, symlink, unlink, stat } from "fs/promises";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, sep } from "path";
 import { profileOutputPrefix, serviceUrl } from "./listeners.ts";
 
 test("multiple sockets enforce profile/file policies and reload without browser restarts", async () => {
@@ -109,7 +109,10 @@ test("multiple sockets enforce profile/file policies and reload without browser 
     expect(uploaded.status).toBe(0);
     expect(uploaded.stdout).toContain('uploaded:' + Buffer.from(svg).toString('hex'));
     const staged = await Bun.file(join(root, 'last-upload-path')).text();
-    expect(await Bun.file(staged).exists()).toBe(false);
+    // Native chooser Files are lazy. They stay readable in a private session directory outside /files.
+    expect(staged.startsWith(join(root, ".rechrome", "browser-inputs") + sep)).toBe(true);
+    expect(await Bun.file(staged).text()).toBe(svg);
+    expect(uploaded.stdout).not.toContain(staged);
     expect(uploaded.files).toEqual([]);
     const invalid = await (await run(qa, "qa", ["upload"], {}, { ...upload, contentType: "image/png" })).json();
     expect(invalid.status).toBe(1);

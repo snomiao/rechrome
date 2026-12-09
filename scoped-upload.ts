@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtemp, writeFile, rm, realpath, stat, open } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, rm, realpath, stat, open, link, copyFile, readdir, rmdir } from 'node:fs/promises';
 import { createReadStream, constants as fsConstants } from 'node:fs';
 import { basename, join, isAbsolute, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -209,10 +209,12 @@ export function uploadScript(mode: Exclude<UploadMode, 'chooser'>, target: strin
     const input = await page.evaluateHandle(() => Object.assign(document.createElement('input'), {type: 'file'}));
     try {
       await input.setInputFiles(${fileJson});
-      const transfer = await input.evaluateHandle((el, info) => {
+      const transfer = await input.evaluateHandle(async (el, info) => {
         const dt = new DataTransfer();
         const original = el.files[0];
-        dt.items.add(new File([original], info.name, {type: info.contentType}));
+        // Finish streaming into the browser's blob store before removing the host staging file.
+        const blob = await new Response(original.stream()).blob();
+        dt.items.add(new File([blob], info.name, {type: info.contentType}));
         return dt;
       }, ${JSON.stringify({name:payload.name,contentType:payload.contentType})});
       try {
@@ -337,8 +339,58 @@ async function checkStagedFile(path: string, type: string) {
   return {size, sha256:hash.digest('hex'), valid:svg ? svg.valid() : valid};
 }
 
+// Native file inputs may reopen the selected path much later, for example on form submit.
+// Keep those files private to the browser session. Incomplete transfers and browser-owned
+// paste/drop Blobs use the normal short-lived staging directory.
+async function pinInputFile(directory: string, path: string) {
+  const create = async () => {
+    await mkdir(directory, {recursive:true, mode:0o700});
+    return mkdtemp(join(directory, 'input-'));
+  };
+  const lease = await create().catch((error: NodeJS.ErrnoException) => {
+    // A simultaneous sweep may have removed the last empty session directory.
+    if (error.code !== 'ENOENT') throw error;
+    return create();
+  });
+  const pinned = join(lease, basename(path));
+  try {
+    try { await link(path, pinned); }
+    catch (error) {
+      if (!['EXDEV','EPERM','ENOTSUP','EOPNOTSUPP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await copyFile(path, pinned, fsConstants.COPYFILE_EXCL);
+    }
+    return {lease, pinned};
+  } catch (error) {
+    await rm(lease, {recursive:true,force:true});
+    throw error;
+  }
+}
+
+/** A disconnected session may have pending work. Leave it an hour before removing its private
+ * selections. Each transfer gets a fresh directory, so a concurrent new selection survives. */
+export async function reapInputFiles(root: string, sessionLive: (session: string) => Promise<boolean>, now = Date.now()) {
+  const sessions = await readdir(root, {withFileTypes:true}).catch(() => []);
+  for (const session of sessions) {
+    if (!session.isDirectory() || !/^[0-9a-f]{8}(?:-[a-zA-Z0-9_-]{1,64})?$/.test(session.name)) continue;
+    const directory = join(root, session.name);
+    const items = await readdir(directory, {withFileTypes:true}).catch(() => []);
+    const expired: string[] = [];
+    for (const item of items) {
+      if (!item.isDirectory() || !/^input-[a-zA-Z0-9]+$/.test(item.name)) continue;
+      const path = join(directory, item.name);
+      const info = await stat(path).catch(() => undefined);
+      if (info && now - info.mtimeMs >= 3600000) expired.push(path);
+    }
+    if (expired.length && !(await sessionLive(session.name))) {
+      for (const path of expired) await rm(path, {recursive:true,force:true});
+      // Only an empty session directory can be removed here.
+      await rmdir(directory).catch(() => {});
+    }
+  }
+}
+
 type UploadOptions = {
-  policy: UploadPolicy | undefined; payload: unknown; args: string[]; stagingKey?: string;
+  policy: UploadPolicy | undefined; payload: unknown; args: string[]; stagingKey?: string; inputDirectory?: string;
   run: (args: string[]) => Promise<UploadResult>; audit: (event: UploadAudit) => void;
 };
 type Stage = { dir: string; descriptor: string; next: number; size: number; timer?: ReturnType<typeof setTimeout> };
@@ -349,6 +401,7 @@ const STAGE_TTL_MS = 5 * 60_000;
 export async function receiveUpload(options: UploadOptions): Promise<UploadResult> {
   const record: UploadAudit = { name: null, size: null, sha256: null, origin: null, result: 'rejected' };
   const p = options.payload as UploadPayload;
+  let inputLease: string | undefined;
   let dir: string | undefined, key: string | undefined, intermediate = false;
   try {
     if (!options.policy) throw new Error('Uploads are disabled on this listener');
@@ -410,31 +463,41 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
     record.origin = currentPageOrigin(tabs.stdout);
     record.result = 'failed';
     const failed = (r: UploadResult) => r.status !== 0 || /^### Error\b/m.test(r.stdout);
+    const mode = p.mode ?? 'auto';
+    let browserPath = path;
+    if (options.inputDirectory && mode !== 'paste' && mode !== 'drop') {
+      const selection = await pinInputFile(options.inputDirectory, path);
+      browserPath = selection.pinned;
+      inputLease = selection.lease;
+    }
     const script = async (mode: Exclude<UploadMode, 'chooser'>) => {
       const file = join(dir!, randomBytes(8).toString('hex') + '.js');
-      await writeFile(file, uploadScript(mode, p.target, path, p), { mode: 0o600, flag: 'wx' });
+      await writeFile(file, uploadScript(mode, p.target, browserPath, p), { mode: 0o600, flag: 'wx' });
       return options.run(['run-code', '--filename', file]);
     };
-    const mode = p.mode ?? 'auto';
-    let result = mode === 'auto' || mode === 'chooser' ? await options.run(['upload', path]) : await script(mode);
+    let result = mode === 'auto' || mode === 'chooser' ? await options.run(['upload', browserPath]) : await script(mode);
     // No chooser open: the page's only file input, the common case that needs no click at all.
     // The CLI's wording for "no file chooser is open" (older builds: "No file chooser visible").
     const noChooser = (r: UploadResult) => /No file chooser visible|only be used when there is related modal state/.test(r.stdout + r.stderr);
     if (mode === 'auto' && failed(result) && noChooser(result)) result = await script('auto');
     // The script's return value, not its echoed source (which contains the marker too).
     if (mode === 'into' && !failed(result) && result.stdout.match(/^### Result\n(.*)$/m)?.[1]?.includes(CLICKED)) {
-      const filled = await options.run(['upload', path]);
+      const filled = await options.run(['upload', browserPath]);
       result = noChooser(filled)
         ? { status: 1, stdout: '', stderr: `Clicking ${p.target} opened no file chooser. Point --into at the file input or the button that opens it (see rech snapshot).\n` }
         : filled;
     }
     record.result = failed(result) ? 'failed' : 'completed';
+    if (record.result === 'completed') inputLease = undefined;
     return { ...result, status: record.result === 'completed' ? 0 : 1,
-      stdout: cleanOutput(result.stdout, path, dir, p.name), stderr: cleanOutput(result.stderr, path, dir, p.name) };
+      stdout: cleanOutput(result.stdout, browserPath, dir, p.name), stderr: cleanOutput(result.stderr, browserPath, dir, p.name) };
   } catch (error) {
     return { status: 1, stdout: '', stderr: (error instanceof Error ? error.message : 'Upload failed') + '\n' };
   } finally {
-    try { if (dir) await rm(dir, { recursive: true, force: true }); }
+    try {
+      if (inputLease) await rm(inputLease, {recursive:true, force:true});
+      if (dir) await rm(dir, {recursive:true, force:true});
+    }
     finally { if (key) { active.delete(key); if (!intermediate) stages.delete(key); } if (!intermediate) options.audit(record); }
   }
 }

@@ -201,3 +201,27 @@ test('the client sends only the host path for --host, never bytes', async () => 
   expect(upload).toEqual({ name: 'a.png', contentType: 'image/png', hostPath: '/srv/shots/a.png' });
   await expect(prepareUpload(['upload', 'local.png', '--host', '/srv/a.png'], null)).rejects.toThrow();
 });
+
+test('streamed file parts stay ordered, scoped to the sender, and subject to the current policy', async () => {
+  const id = 'f'.repeat(32);
+  const first = svg.subarray(0, 5);
+  const rest = svg.subarray(5);
+  const delivered: Buffer[] = [];
+  const send = (stagingKey: string, index: number, bytes: Buffer, last: boolean, maxBytes = svg.length) => receiveUpload({
+    policy: { maxBytes }, stagingKey, args: ['upload'],
+    payload: { ...payload, data: bytes.toString('base64'), part: { id, index, last } },
+    audit: () => {}, run: async args => {
+      if (args[0] === 'tab-list') return tabs;
+      delivered.push(await readFile(args[1]!));
+      return { status: 0, stdout: 'uploaded', stderr: '' };
+    },
+  });
+  expect((await send('first device', 0, first, false)).status).toBe(0);
+  expect((await send('other device', 1, rest, true)).status).toBe(1);
+  expect((await send('first device', 2, rest, true)).status).toBe(1);
+  expect((await send('first device', 1, rest, true, svg.length - 1)).stderr).toContain('maxBytes');
+  expect(delivered).toHaveLength(0);
+  expect((await send('first device', 0, first, false)).status).toBe(0);
+  expect((await send('first device', 1, rest, true)).status).toBe(0);
+  expect(delivered).toEqual([svg]);
+});

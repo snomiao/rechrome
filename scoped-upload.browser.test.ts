@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, open, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { receiveUpload, type UploadAudit, type UploadPayload } from './scoped-upload.ts';
+import { reapInputFiles, receiveUpload, type UploadAudit, type UploadPayload } from './scoped-upload.ts';
 import { pasteIntoPage } from "./editor-input.ts";
 import { playwrightCliEnv } from './serve.ts';
 
@@ -81,6 +81,45 @@ test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated
     const pasted = await upload({ mode: 'paste', target: '#editor' });
     expect(pasted.stdout).toContain('the page handled it');
     await shows('Pasted icon.svg');
+    // Editors can read a File after the command returns and the host removes its staged copy.
+    // Cross Playwright's 50 MiB buffer threshold so this exercises its actual disk-file path.
+    const largeSize = 52 * 1024 * 1024;
+    const largePath = join(root, 'large.gif');
+    const large = await open(largePath, 'wx');
+    try {
+      await large.write(Buffer.from('GIF89a'), 0, 6, 0);
+      await large.write(Buffer.from('end'), 0, 3, largeSize - 3);
+    } finally { await large.close(); }
+    await run(['eval', `() => { document.querySelector('#editor').onpaste = e => {
+      e.preventDefault(); window.received = e.clipboardData.files[0];
+    }; }`]);
+    const largePaste = await receiveUpload({
+      policy: { hostDirs: [root] }, args: ['upload'], audit: () => {}, run,
+      payload: {name:'large.gif',contentType:'image/gif',hostPath:largePath,mode:'paste',target:'#editor'},
+    });
+    expect(largePaste.status).toBe(0);
+    const contents = await run(['eval', `async () => [window.received.size,
+      await window.received.slice(0,6).text(), await window.received.slice(-3).text()].join('/')`]);
+    expect(contents.stdout).toContain(largeSize + '/GIF89a/end');
+    await run(['goto', origin + '/chooser']);
+    const chooseLarge = await ref(/button "Choose icon" \[ref=(e\d+)\]/);
+    await run(['click', chooseLarge!]);
+    const chosen = await receiveUpload({
+      policy: { hostDirs: [root] }, args: ['upload'], audit: () => {}, run,
+      inputDirectory: join(root, 'browser-inputs', 'abcdef12'),
+      payload: {name:'large.gif',contentType:'image/gif',hostPath:largePath,mode:'chooser'},
+    });
+    expect(chosen.status).toBe(0);
+    const afterGrace = Date.now() + 2 * 3600000;
+    await reapInputFiles(join(root,'browser-inputs'), async () => true, afterGrace);
+    const chosenContents = await run(['eval', `async () => {
+      const file = document.querySelector('input').files[0];
+      return [file.size, await file.slice(0,6).text(), await file.slice(-3).text()].join('/');
+    }`]);
+    expect(chosenContents.stdout).toContain(largeSize + '/GIF89a/end');
+    await reapInputFiles(join(root,'browser-inputs'), async () => false, afterGrace);
+    expect(await readdir(join(root, 'browser-inputs'))).toEqual([]);
+    await run(['goto', origin + '/paste']);
     // A Markdown-aware editor handles the page event; a plain textarea exercises Chrome's
     // insertion fallback. Neither path needs permission to read or write the system clipboard.
     await run(['eval', `() => { const el=document.querySelector('#editor'); el.focus(); el.onpaste=e=>{e.preventDefault();el.textContent=e.clipboardData.getData('text/markdown');}; }`]);

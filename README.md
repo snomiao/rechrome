@@ -373,6 +373,7 @@ rech upload --host /Users/you/shots/a.png  # opt-in host file inside --host-uplo
 
 - **Allowed image types** include PNG, JPEG, GIF, WebP, and SVG stream over HTTP or WebRTC. The host validates magic bytes or UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`; the host never renders SVGs.
 - **Defaults & audit**: uploads are on for every listener (`--no-uploads` disables); each attempt writes an `upload:` JSON audit record (listener, profile, filename, size, SHA-256, mode, origin, result — never file bytes or URL paths/queries). Temporary files (`0700` dir, `0600` file) are deleted immediately after upload.
+- For a native chooser or file input, the host keeps a private copy while the browser session is live so the form can read it later. Disconnected sessions’ copies are eligible for cleanup after an hour. Paste and drop stream the file into browser-owned storage.
 - Listeners can narrow `uploads` in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"], "hostDirs": ["/path"] }` to set a per-file byte limit and allowed types.
 
 ### Downloading files
