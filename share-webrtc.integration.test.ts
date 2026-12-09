@@ -18,7 +18,7 @@ const signal2 = `http://127.0.0.1:${relay2.port}/`;
 const cleanups: Array<() => void | Promise<void>> = [() => relay.stop(true), () => relay2.stop(true)];
 afterAll(async () => { for (const c of cleanups.reverse()) await c(); });
 
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "record.ts", "scoped-upload.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "secret-rules/gitleaks.toml"];
 const reserve = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };
 
 test("share new → connect → drive → session ls → reuse refused → approve → revoke, over WebRTC and LAN", async () => {
@@ -40,6 +40,16 @@ test("share new → connect → drive → session ls → reuse refused → appro
     const session = process.argv.find(a => a.startsWith('-s='))?.slice(3);
     // A live session, as the daemon sees one: a socket file named after it.
     require('fs').writeFileSync(require('path').join(process.env.PLAYWRIGHT_SOCKETS_DIR, 'cli', session + '.sock'), '');
+    if (process.argv.includes('type')) {
+      const boundary = process.argv.indexOf('--');
+      if (boundary !== -1) console.log('typed-digest=' + require('crypto').createHash('sha256').update(process.argv.slice(boundary+1).join(' ')).digest('hex'));
+    }
+    if (process.argv.includes('tab-list')) console.log('- 0: (current) [Editor](https://fixture.example/editor)');
+    if (process.argv.includes('run-code')) {
+      const script = require('fs').readFileSync(process.argv[process.argv.indexOf('--filename')+1], 'utf8');
+      const file = script.match(/await input[.]setInputFiles[(](".*?")[)]/);
+      if (file) console.log('received-sha256=' + require('crypto').createHash('sha256').update(require('fs').readFileSync(JSON.parse(file[1]))).digest('hex'));
+    }
     if (process.argv.includes('screenshot')) {
       require('fs').mkdirSync('.playwright-cli', { recursive: true });
       const name = '.playwright-cli/shot-' + Date.now() + '.png';
@@ -118,6 +128,23 @@ test("share new → connect → drive → session ls → reuse refused → appro
   expect(saved).toContain("?profile=qa");
   expect(saved).not.toContain(link.split("#")[1]);              // the device has its own credential
 
+  async function verifyUpload(home: string, size: number) {
+    const bytes = Buffer.alloc(size, 42);
+    bytes.write("GIF89a");
+    const path = join(home, "editor.gif");
+    await writeFile(path, bytes);
+    const receipt = await rech(["upload", path, "--paste"], clientEnv(home), home);
+    expect(receipt.code).toBe(0);
+    expect(receipt.stdout).toContain("received-sha256=" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+  }
+  for (const text of ["- GitHub：https://example.com", "-s=literal", "--isolate=literal"]) {
+    const typed = await rech(["type", ...(text.startsWith("- ") ? [] : ["--"]), text], clientEnv(client), client);
+    expect(typed.code).toBe(0);
+    expect(typed.stdout).toContain("typed-digest=" + new Bun.CryptoHasher("sha256").update(text).digest("hex"));
+  }
+  await verifyUpload(client, 162 * 1024);
+  await verifyUpload(client, 348 * 1024);
+  await verifyUpload(client, 11 * 1024 * 1024);
   // Browser commands go through the local bridge, as this device, in its own session namespace.
   const tabs = await rech(["tab-list"], clientEnv(client), client);
   expect(tabs.stdout).toContain("Profile: QA");
@@ -246,6 +273,7 @@ test("share new → connect → drive → session ls → reuse refused → appro
   await Bun.sleep(1200);
   const approved = await rech(["tab-list"], clientEnv(client2), client2);
   expect(approved.stdout).toContain("Profile: Personal");
+  await verifyUpload(client2, 11 * 1024 * 1024);
   // Files a device produces are its own: they download for it, but another device of another
   // share on the same profile can't fetch them by path.
   const shot = await rech(["screenshot"], clientEnv(client2), client2);

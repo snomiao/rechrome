@@ -1,6 +1,7 @@
+import { editorWire, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs } from "./editor-input.ts";
 import { receiveUpload, readRequestJson } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
-import { readListeners, listenerAddress, listenerUrl, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
+import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
 import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
@@ -1059,7 +1060,7 @@ export async function serve() {
 
       let body: any;
       try { body = await readRequestJson(req); }
-      catch { return Response.json({ status: 1, stdout: "", stderr: "Invalid JSON or request exceeds 3 MiB\n" }, { status: 400 }); }
+      catch { return Response.json({ status: 1, stdout: "", stderr: "Invalid JSON or command envelope exceeds the size limit\n" }, { status: 400 }); }
       {
         const raw: unknown[] = Array.isArray(body) ? body : Array.isArray(body?.args) ? body.args : [];
         const shown = auditArgs(raw.filter((a): a is string => typeof a === "string" && !a.startsWith("-s=")));
@@ -1086,7 +1087,9 @@ export async function serve() {
             if (typeof body.env?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY === "string")
               body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY = resolveAllowedProfile(body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY, allowed, registry, chromeNames);
           }
-          scopedProfile = authorizeProfileRequest(listener, body);
+          const authorized = authorizeProfileCommand(listener, body);
+          scopedProfile = authorized.profile;
+          body.args = authorized.args;
           const entry = registry[scopedProfile];
           if (!entry?.token || !entry?.extensionId || !entry?.profileDir) throw new Error("Profile is not registered on this server");
           profileEnv = {
@@ -1152,15 +1155,12 @@ export async function serve() {
         }
       }
 
-      let clientSession = "";
-      const filteredArgs = args.filter((a) => {
-        const m = a.match(/^-s=(.+)$/);
-        if (m) {
-          clientSession = m[1];
-          return false;
-        }
-        return true;
-      });
+      const parsed = splitSessionArgs(args);
+      const clientSession = parsed.options.at(-1)?.slice(3) ?? "";
+      let editor;
+      try { editor = parseEditor(parsed.args); }
+      catch { return Response.json({status:1,stdout:"",stderr:"Invalid editor arguments. Use -- before literal text.\n"}, {status:400}); }
+      const filteredArgs = editor ? editorWire(editor) : parsed.args;
       const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
       rec.session = namespacedSession;
       rec.profile = scopedProfile ?? rec.profile ?? clientEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
@@ -1459,17 +1459,7 @@ export async function serve() {
           ? { PLAYWRIGHT_MCP_EXTENSION: "1" }
           : {}),
       };
-      if (filteredArgs[0] === "upload") {
-        const result = await receiveUpload({
-          // The management key can already run any code, so uploads need no extra opt-in there.
-          policy: listener.uploads === false ? undefined : listener.uploads ?? {}, payload: body.upload, args: filteredArgs,
-          audit: event => {
-            log(`upload: ${JSON.stringify({ listener: listener.name, profile: scopedProfile ?? body.identity?.profile ?? null, ...event })}`);
-            rec.upload = { name: event.name, size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
-            if (event.origin) rec.url = event.origin;
-            if (event.result === "rejected") rec.result = "refused";
-          },
-          run: async uploadArgs => {
+      const runFileCommand = async (uploadArgs: string[]) => {
             const child = Bun.spawn([bin, ...binArgs, ...uploadArgs, `-s=${namespacedSession}`], {
               cwd: runWorkDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, env: playwrightCliEnv(childEnv),
             });
@@ -1481,7 +1471,20 @@ export async function serve() {
               })]);
               return { status, stdout, stderr };
             } finally { clearTimeout(timer); }
+      };
+      if (editor?.command === "paste") return Response.json({ ...await pasteIntoPage(editor, runFileCommand), files: [] });
+      if (filteredArgs[0] === "upload") {
+        const result = await receiveUpload({
+          stagingKey: JSON.stringify([owner, listener.name, scopedProfile, namespacedSession]),
+          // The management key can already run any code, so uploads need no extra opt-in there.
+          policy: listener.uploads === false ? undefined : listener.uploads ?? {}, payload: body.upload, args: filteredArgs,
+          audit: event => {
+            log(`upload: ${JSON.stringify({ listener: listener.name, profile: scopedProfile ?? body.identity?.profile ?? null, ...event })}`);
+            rec.upload = { name: event.name, size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
+            if (event.origin) rec.url = event.origin;
+            if (event.result === "rejected") rec.result = "refused";
           },
+          run: runFileCommand,
         });
         return Response.json({ ...result, files: [] });
       }
@@ -1502,7 +1505,9 @@ export async function serve() {
 
       const commandStartedAt = Date.now();
       const runStartedAt = Date.now(); // downloads must be newer than this
-      const proc = Bun.spawn([bin, ...binArgs, ...filteredArgs, `-s=${namespacedSession}`], {
+      const sessionOption = `-s=${namespacedSession}`;
+      const cliArgs = filteredArgs.includes("--") ? [sessionOption, ...filteredArgs] : [...filteredArgs, sessionOption];
+      const proc = Bun.spawn([bin, ...binArgs, ...cliArgs], {
         cwd: runWorkDir,
         stdin: "ignore",
         stdout: "pipe",

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { receiveUpload, type UploadAudit, type UploadPayload } from './scoped-upload.ts';
+import { pasteIntoPage } from "./editor-input.ts";
 import { playwrightCliEnv } from './serve.ts';
 
 // Opt-in real browser test. Use a built Playwright core CLI, not a rech listener.
@@ -26,7 +27,7 @@ test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: req => new Response(`<title>Upload fixture</title>${PAGES[new URL(req.url).pathname] ?? ''}<output></output>`, { headers: { 'Content-Type': 'text/html' } }) });
   const origin = `http://127.0.0.1:${server.port}`;
   const run = async (args: string[]) => {
-    const child = Bun.spawn(['node', process.env.RECH_UPLOAD_TEST_CLI!, ...args, `-s=${session}`], {
+    const child = Bun.spawn(['node', process.env.RECH_UPLOAD_TEST_CLI!, `-s=${session}`, ...args], {
       cwd: root, env: playwrightCliEnv({ PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH, ...(process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH ? { PLAYWRIGHT_MCP_EXECUTABLE_PATH: process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH } : {}) }), stdout: 'pipe', stderr: 'pipe', stdin: 'ignore',
     });
     const timer = setTimeout(() => child.kill(), 30000);
@@ -80,6 +81,18 @@ test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated
     const pasted = await upload({ mode: 'paste', target: '#editor' });
     expect(pasted.stdout).toContain('the page handled it');
     await shows('Pasted icon.svg');
+    // A Markdown-aware editor handles the page event; a plain textarea exercises Chrome's
+    // insertion fallback. Neither path needs permission to read or write the system clipboard.
+    await run(['eval', `() => { const el=document.querySelector('#editor'); el.focus(); el.onpaste=e=>{e.preventDefault();el.textContent=e.clipboardData.getData('text/markdown');}; }`]);
+    const rich = await pasteIntoPage({command:'paste',values:['- editor fixture'],markdown:true,submit:false},run);
+    expect(rich.status).toBe(0);
+    await shows('editor fixture');
+    await run(['eval', `() => { const el=document.createElement('textarea');document.body.append(el);el.focus(); }`]);
+    expect((await pasteIntoPage({command:'paste',values:['- plain fixture'],markdown:false,submit:false},run)).status).toBe(0);
+    await shows('plain fixture');
+    expect((await run(['type','--','- Markdown bullet'])).status).toBe(0);
+    await shows('Markdown bullet');
+
   } finally {
     await run(['close']);
     server.stop(true);

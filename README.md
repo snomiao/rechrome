@@ -371,9 +371,9 @@ rech upload --name shot.png < ./shot.png   # read bytes from stdin (--content-ty
 rech upload --host /Users/you/shots/a.png  # opt-in host file inside --host-upload-dir
 ```
 
-- **Allowed types and cap**: PNG, JPEG, GIF, WebP, and SVG up to **10 MiB** (validated by magic bytes on both client and host, or UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`; the host never renders SVGs).
+- **Allowed image types** include PNG, JPEG, GIF, WebP, and SVG stream over HTTP or WebRTC. The host validates magic bytes or UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`; the host never renders SVGs.
 - **Defaults & audit**: uploads are on for every listener (`--no-uploads` disables); each attempt writes an `upload:` JSON audit record (listener, profile, filename, size, SHA-256, mode, origin, result — never file bytes or URL paths/queries). Temporary files (`0700` dir, `0600` file) are deleted immediately after upload.
-- Listeners can narrow `uploads` in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"], "hostDirs": ["/path"] }` (cannot exceed 10 MiB or add other MIME types).
+- Listeners can narrow `uploads` in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"], "hostDirs": ["/path"] }` to set a per-file byte limit and allowed types.
 
 ### Downloading files
 
@@ -550,3 +550,9 @@ Additional guides:
 ## License
 
 MIT (the bundled Playwright Chrome extension is Apache-2.0; see [docs/extension-release.md](docs/extension-release.md)).
+
+### Type and paste in an editor
+
+`rech type "- Markdown bullet"` types a literal leading dash. Use `--` for text that looks exactly like an option, for example `rech type -- "--release"`.
+
+Focus a field or rich editor, then use `rech paste "text"` or `rech paste --markdown < article.md`. Paste delivers a browser paste event with plain text and, when requested, Markdown. If the editor leaves the event unhandled, Chrome inserts the text at the caret. This works through the page on macOS, Windows, and Linux and leaves the system clipboard alone.

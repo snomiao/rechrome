@@ -2,8 +2,9 @@ import { expect, test } from 'bun:test';
 import { stat, readFile } from 'node:fs/promises';
 import { dirname, basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { prepareUpload, prepareStdinUpload, uploadScript, receiveUpload, readHostFile, validateUploadPolicy, currentPageOrigin, readRequestJson, MAX_UPLOAD_BYTES, MAX_REQUEST_BYTES, type UploadAudit } from './scoped-upload.ts';
+import { prepareUpload, prepareStdinUpload, uploadScript, receiveUpload, readHostFile, validateUploadPolicy, currentPageOrigin, readRequestJson, MAX_REQUEST_BYTES, type UploadAudit } from './scoped-upload.ts';
 import { authorizeProfileRequest, type Listener } from './listeners.ts';
+const tenMiB = 10 * 1024 * 1024;
 const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>');
 const payload = { name: 'app.svg', contentType: 'image/svg+xml', data: svg.toString('base64') };
 const tabs = { status: 0, stdout: '- 0: (current) [Slack](https://api.slack.com/apps/ABC?secret=x#icon)', stderr: '' };
@@ -16,7 +17,7 @@ test('stdin client accepts metadata, never a caller path', async () => {
   for (const args of [['upload', '/etc/passwd'], ['upload', '--name', '../app.svg'], ['upload', '--name', 'app.svg', '--name', 'again.svg'], ['upload', '--name', 'app.svg', '--filename=/etc/passwd']])
     await expect(prepareStdinUpload(args, input())).rejects.toThrow();
   await expect(prepareStdinUpload(['upload', '--name', 'app.png'], input())).rejects.toThrow('are not image/png');
-  await expect(prepareStdinUpload(['upload', '--name', 'app.svg'], input(Buffer.alloc(MAX_UPLOAD_BYTES + 1)))).rejects.toThrow('10 MiB');
+  await expect(prepareStdinUpload(['upload', '--name', 'app.svg'], input(Buffer.alloc(tenMiB + 1)))).rejects.toThrow('not image/svg+xml');
 });
 
 test('a file path is read on the client: only its bytes, name and delivery mode are sent', async () => {
@@ -55,7 +56,7 @@ test('uploads default on, false turns them off; uploads never enable eval or hos
   for (const l of [listener, enabled]) for (const args of [['eval', '() => 1'], ['upload', '/etc/passwd'], ['upload', '../secret'], ['upload', '--filename=/etc/passwd'], ['upload', '--config=evil']])
     expect(() => authorizeProfileRequest(l, body(args))).toThrow();
   expect(() => authorizeProfileRequest(enabled, body(['upload'], null))).toThrow();
-  for (const p of [true, null, { directory: '/tmp' }, { maxBytes: 0 }, { maxBytes: MAX_UPLOAD_BYTES + 1 }, { contentTypes: ['text/html'] }])
+  for (const p of [true, null, { directory: '/tmp' }, { maxBytes: 0 }, { maxBytes: Number.MAX_SAFE_INTEGER + 1 }, { contentTypes: ['text/html'] }])
     expect(() => validateUploadPolicy(p)).toThrow();
 });
 
@@ -117,7 +118,7 @@ test('untrusted payloads cannot become host paths, types, or unbounded allocatio
     { ...payload, data: '@@@' }, { ...payload, data: 'YQ===' }, { ...payload, data: '' },
     { ...payload, contentType: 'image/png' }, { ...payload, contentType: 'text/html' },
     { ...payload, data: Buffer.from('<!DOCTYPE svg SYSTEM "file:///etc/passwd"><svg/>').toString('base64') },
-    { ...payload, data: 'a'.repeat(4 * Math.ceil(MAX_UPLOAD_BYTES / 3) + 4) },
+    { ...payload, data: 'a'.repeat(4 * Math.ceil(tenMiB / 3) + 4) },
   ]) {
     let ran = false;
     const audit: UploadAudit[] = [];
@@ -161,21 +162,21 @@ test('host-path uploads: off unless the listener lists the directory; never outs
   await writeFile(join(allowed, 'a.png'), png);
   await writeFile(join(root, 'secret.png'), png);
   await symlink(join(root, 'secret.png'), join(allowed, 'link.png'));
-  expect(await readHostFile(join(allowed, 'a.png'), [allowed], MAX_UPLOAD_BYTES)).toEqual(png);
-  await expect(readHostFile(join(allowed, 'a.png'), undefined, MAX_UPLOAD_BYTES)).rejects.toThrow(/off on this listener/);
-  await expect(readHostFile(join(root, 'secret.png'), [allowed], MAX_UPLOAD_BYTES)).rejects.toThrow(/not an existing file in the listener's allowed directories/);
-  await expect(readHostFile(join(allowed, '..', 'secret.png'), [allowed], MAX_UPLOAD_BYTES)).rejects.toThrow(/not an existing file in the listener's allowed directories/);
-  await expect(readHostFile(join(allowed, 'link.png'), [allowed], MAX_UPLOAD_BYTES)).rejects.toThrow(/not an existing file in the listener's allowed directories/);
+  expect(await readHostFile(join(allowed, 'a.png'), [allowed], tenMiB)).toEqual(png);
+  await expect(readHostFile(join(allowed, 'a.png'), undefined, tenMiB)).rejects.toThrow(/off on this listener/);
+  await expect(readHostFile(join(root, 'secret.png'), [allowed], tenMiB)).rejects.toThrow(/not an existing file in the listener's allowed directories/);
+  await expect(readHostFile(join(allowed, '..', 'secret.png'), [allowed], tenMiB)).rejects.toThrow(/not an existing file in the listener's allowed directories/);
+  await expect(readHostFile(join(allowed, 'link.png'), [allowed], tenMiB)).rejects.toThrow(/not an existing file in the listener's allowed directories/);
   await expect(readHostFile(join(allowed, 'a.png'), [allowed], 10)).rejects.toThrow(/maxBytes/);
   // A missing path gets the same answer as one outside, so the link can't probe what exists.
-  const missing = await readHostFile(join(root, 'nope.png'), [allowed], MAX_UPLOAD_BYTES).catch(e => e.message);
-  const outside = await readHostFile(join(root, 'secret.png'), [allowed], MAX_UPLOAD_BYTES).catch(e => e.message);
+  const missing = await readHostFile(join(root, 'nope.png'), [allowed], tenMiB).catch(e => e.message);
+  const outside = await readHostFile(join(root, 'secret.png'), [allowed], tenMiB).catch(e => e.message);
   expect(missing).toBe(outside);
   expect(() => validateUploadPolicy({ hostDirs: ['/'] })).toThrow();
   expect(() => validateUploadPolicy({ hostDirs: ['relative'] })).toThrow();
 });
 
-test('--host with --drop/--paste puts the bytes read on the host into the page script', async () => {
+test('--host drop and paste pass a disk-backed file to the browser', async () => {
   const { mkdtemp, writeFile, readFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const allowed = await mkdtemp(join(tmpdir(), 'rech-host-drop-'));
@@ -189,7 +190,8 @@ test('--host with --drop/--paste puts the bytes read on the host into the page s
       run: async args => { if (args[0] === 'tab-list') return tabs; script = await readFile(args[2], 'utf8'); return { status: 0, stdout: 'ok', stderr: '' }; },
     });
     expect(result.status).toBe(0);
-    expect(script).toContain(JSON.stringify(png.toString('base64')));
+    expect(script).toContain('input.setInputFiles(');
+    expect(script).not.toContain(png.toString('base64'));
     expect(script).not.toContain('data: undefined');
   }
 });
