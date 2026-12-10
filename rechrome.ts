@@ -30,6 +30,7 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
+import { packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
 export const DEFAULT_PORT = 13775;
@@ -5364,12 +5365,13 @@ export type RechHandlers = {
   signalServe(opts: { host?: string; port?: number }): Promise<void>;
   bridge(): Promise<void>;
   clientDaemon(): Promise<void>;
+  upgrade(opts: { check: boolean; to?: string }): Promise<void>;
 };
 
 const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
-export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin"]);
+export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade"]);
 
 const portOption = { type: "number", requiresArg: true, describe: "Listener port (1-65535)" } as const;
 
@@ -5417,6 +5419,7 @@ Environment:
   RECH_IDENTITY     session key: worktree (default) | branch | cwd
   RECH_TOKEN        extension token for \`rech setup\` (same as --token)
   RECH_SETUP_AGENT  setup hints: codex | claude | none (auto-detected)
+  RECHROME_UPDATES  auto (default): a global install updates itself | notify | off
 
 Examples:
   rech setup --profile you@example.com         set up Chrome on this machine
@@ -5621,6 +5624,10 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     .command("serve [action]", "Run in the foreground, or install/start with the process manager", y => y
       .positional("action", { type: "string", choices: ["daemon"] }),
       a => a.action ? handlers.serve(a.action as "daemon") : handlers.serve())
+    .command("upgrade", "Update rechrome with the package manager that installed it", y => y
+      .option("check", { type: "boolean", default: false, describe: "Only say whether a newer version is out" })
+      .option("to", { type: "string", requiresArg: true, describe: "Version or dist-tag to install (default: latest)" }),
+      a => handlers.upgrade({ check: a.check, to: a.to }))
     .demandCommand(1)
     .strict()
     .help()
@@ -5699,6 +5706,11 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
     signalServe: async opts => { await signalServe(opts); await new Promise(() => {}); },
     bridge: async () => { await bridgeCommand(); await new Promise(() => {}); },
     clientDaemon: async () => { await clientDaemonCommand(); await new Promise(() => {}); },
+    upgrade: async ({ check, to }) => {
+      const root = packageRoot(import.meta.url, "rechrome");
+      const args = [...(check ? ["--check"] : []), ...(to === undefined ? [] : ["--to", to])];
+      process.exitCode = await upgrade({ pkg: "rechrome", tool: "rechrome", current: (root && versionAt(root)) ?? rechromeVersion(), root, args });
+    },
   };
 
   if (cmd && RECH_COMMANDS.has(cmd)) {

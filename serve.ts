@@ -42,6 +42,7 @@ import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
+import { due, installedCopy, level as updatesLevel, noticeFor, packageRoot, readState, spawnCheck, stateFile, versionAt, writeState } from "./updates.mjs";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -560,6 +561,24 @@ export function shouldExitOrphanedServe(opts: {
   managed?: boolean;
 }): boolean {
   return !opts.managed && opts.idleTimeoutMs > 0 && opts.orphaned && opts.idleMs >= opts.idleTimeoutMs;
+}
+
+// Updates for a running daemon (README "Updates"), as update_check.rs `poll` does them: starts
+// the registry check in the background when one is due (at most once a day, shared with the CLI,
+// so at level auto it installs the update as the CLI's would) and returns the notice for
+// `running`, the version this daemon started as. A newer version already in the package reads
+// as installed; the daemon runs it from its next start. Nothing here restarts it or ends a session.
+export function pollUpdates(root: string, running: string, env: Record<string, string | undefined> = process.env): string | null {
+  const level = updatesLevel("rechrome", "auto", env);
+  if (level === "off" || !installedCopy(root)) return null;
+  const file = stateFile("rechrome", env);
+  const state = readState(file);
+  const installed = versionAt(root) ?? running;
+  if (due(state)) {
+    writeState(file, { ...state, attempted: String(Date.now()) });
+    spawnCheck({ runtime: process.execPath, script: join(root, "updates.mjs"), pkg: "rechrome", tool: "rechrome", current: installed, root, auto: level === "auto", env });
+  }
+  return noticeFor({ tool: "rechrome", current: running, state: installed === running ? state : { ...state, installed } });
 }
 
 export const LANDING_HEADERS = {
@@ -2033,4 +2052,18 @@ export async function serve() {
     } catch (error) { log(`tailscale serve health check failed: ${error}`); }
     finally { checking = false; }
   }, 2000);
+  // A newer rechrome, available or installed, goes to the log once (looked for hourly).
+  const packageDir = packageRoot(import.meta.url, "rechrome");
+  const running = packageDir && versionAt(packageDir);
+  if (packageDir && running) {
+    let said = "";
+    const tellUpdates = () => {
+      try {
+        const notice = pollUpdates(packageDir, running);
+        if (notice && notice !== said) log((said = notice).replaceAll("\n", " "));
+      } catch {}
+    };
+    tellUpdates();
+    setInterval(tellUpdates, 60 * 60_000).unref();
+  }
 }
