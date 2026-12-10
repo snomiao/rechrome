@@ -1,7 +1,8 @@
 //! Updates (README "Updates"), through the binary: `rechrome upgrade --check`
-//! asks the registry npm_config_registry names, and in CI nothing starts a
-//! check or writes its state. Linux and macOS only: on Windows every
-//! invocation goes to the JavaScript in this release.
+//! asks the registry npm_config_registry names, `rechrome upgrade` starts no
+//! background check of its own, and in CI nothing starts a check or writes
+//! its state. Linux and macOS only: on Windows every invocation goes to the
+//! JavaScript in this release.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -105,4 +106,70 @@ fn in_ci_nothing_is_checked_or_written() {
     rechrome(&home, &url).env("RECHROME_PACKAGE_ROOT", &package).arg("--version").output().unwrap();
     let text = std::fs::read_to_string(&state).unwrap_or_default();
     assert!(text.lines().any(|line| line.starts_with("attempted=")), "{text:?}");
+}
+
+/// The state file's key=value lines.
+fn read_state(file: &Path) -> std::collections::BTreeMap<String, String> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().filter_map(|line| line.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+#[test]
+fn upgrade_starts_no_background_check_beside_its_own() {
+    // The background check would run under node: without one there is nothing to prove.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if !std::env::split_paths(&path).any(|dir| dir.join("node").is_file()) {
+        eprintln!("skipped: no node on PATH");
+        return;
+    }
+    let (url, asked) = registry();
+    let home = temp_dir("upgrade");
+    // A global bun install, which a background check at level auto would update.
+    let package = home.join("bun").join("install").join("global").join("node_modules").join("rechrome");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("package.json"), r#"{"name":"rechrome","version":"1.0.0","bin":{"rech":"./rechrome-cli.mjs"}}"#).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../updates.mjs"), package.join("updates.mjs")).unwrap();
+    // A bun that only writes down what it was asked, first on PATH.
+    let bin = home.join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let bun_log = home.join("bun-args");
+    std::fs::write(bin.join("bun"), format!("#!/bin/sh\necho \"$@\" >> '{}'\n", bun_log.display())).unwrap();
+    std::fs::set_permissions(bin.join("bun"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut dirs = vec![bin];
+    dirs.extend(std::env::split_paths(&path));
+    // A check is due: the last one was two days ago.
+    let state = home.join("cache").join("rechrome").join("update-check.txt");
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let then = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 2 * 24 * 3600 * 1000;
+    std::fs::write(&state, format!("attempted={then}\nchecked={then}\nlatest=1.0.0\ncommand=bun add -g rechrome@latest\n")).unwrap();
+
+    let out = rechrome(&home, &url)
+        .env("RECHROME_PACKAGE_ROOT", &package)
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env("BUN_INSTALL", home.join("bun"))
+        .args(["upgrade", "--check"])
+        .output()
+        .unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("rechrome 9.9.9 is available (this is {version}).\nUpdate: bun add -g rechrome@latest\n"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+    // Time for a background check, had one started, to ask the registry and install.
+    for _ in 0..30 {
+        if bun_log.exists() || asked.lock().unwrap().len() > 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!bun_log.exists(), "a background check installed: {:?}", std::fs::read_to_string(&bun_log));
+    assert_eq!(*asked.lock().unwrap(), ["/rechrome/latest".to_string(), format!("/rechrome/{version}")]);
+    // Only upgrade's own check wrote the state: one check, no install.
+    let after = read_state(&state);
+    assert_eq!(after.get("latest").map(String::as_str), Some("9.9.9"));
+    assert_eq!(after.get("attempted"), after.get("checked"));
+    assert!(!after.contains_key("installed") && !after.contains_key("failed"), "{after:?}");
 }
