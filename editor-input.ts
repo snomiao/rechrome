@@ -50,7 +50,7 @@ function operands(p: ReturnType<ReturnType<typeof commandParser>["parseSync"]>) 
 }
 
 const scopedOptions: Record<string, {booleans?: string[]; strings?: string[]}> = {
-  screenshot:{booleans:["full-page"]}, console:{booleans:["clear"]},
+  screenshot:{booleans:["full-page","scroll"],strings:["filename","overlap","max-frames","delay"]}, console:{booleans:["clear"]},
   "fill-secret":{booleans:["submit","totp"],strings:["allow-domain"]},
   "read-secret":{strings:["allow-domain"]}, "read-cookie":{strings:["allow-domain"]},
   "read-storage":{strings:["allow-domain","goto"]}, "read-headers":{strings:["allow-domain","seconds","goto"]},

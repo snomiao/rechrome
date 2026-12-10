@@ -41,4 +41,5 @@ audio-stream-client.js
 audio-stream-server.js
 network.js
 client-daemon.js
+scroll-screenshot.js
 /ui/dist

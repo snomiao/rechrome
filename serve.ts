@@ -42,6 +42,7 @@ import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
+import { isScrollScreenshotArgs, parseScrollScreenshotArgs, captureScrollScreenshotOnSession } from "./scroll-screenshot.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -1382,6 +1383,42 @@ export async function serve() {
           return Response.json({ status: 0, stderr: "", ...deliverRecording(entry, s, a.filename) });
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
+        }
+      }
+
+      // screenshot --scroll: scroll-and-stitch full-page PNG capture (supports inner-scroll SPAs).
+      // Plain `screenshot` (without `--scroll`) passes straight through to playwright-cli.
+      if (isScrollScreenshotArgs(filteredArgs)) {
+        try {
+          const a = parseScrollScreenshotArgs(filteredArgs);
+          const result = await captureScrollScreenshotOnSession({
+            socketRoot: tmpSocketRoot(),
+            session: namespacedSession,
+            cwd: runWorkDir,
+            runWorkDir,
+            filename: a.filename,
+            overlap: a.overlap,
+            maxFrames: a.maxFrames,
+            delayMs: a.delayMs,
+            selector: a.selector,
+          });
+          if (listener.keepDownloads !== true) {
+            const real = realpathSync(join(runWorkDir, result.file));
+            clearTimeout(pendingDownloads.get(real));
+            pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch {} }, DOWNLOAD_PICKUP_MS));
+          }
+          const note = result.truncated ? " (truncated at max height)" : "";
+          log(`exit: 0 | screenshot --scroll (${result.file}, ${result.width}x${result.height}, ${result.frames} frame(s))`);
+          return Response.json({
+            status: 0,
+            stdout: `[rech] screenshot --scroll: saved ${result.file} (${result.width}x${result.height}, ${result.frames} frame(s))${note}\n`,
+            stderr: "",
+            files: [(outputPrefix + result.file).replaceAll("\\", "/")],
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          log(`exit: 1 | screenshot --scroll: ${message.split("\n")[0]}`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
         }
       }
 

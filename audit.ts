@@ -85,7 +85,7 @@ const TYPED_AT: Record<string, number> = {
 /** Options whose values are kept (names, hosts, numbers, file names); every other option's value is masked. */
 const SAFE_OPTIONS = new Set([
   "filename", "domain", "allow-domain", "goto", "seconds", "max-seconds", "fps", "quality", "format", "status", "path",
-  "full-page", "submit", "totp", "raw", "depth", "into", "drop", "paste", "browser", "duration", "hide", "clear", "button",
+  "full-page", "scroll", "overlap", "max-frames", "submit", "totp", "raw", "depth", "into", "drop", "paste", "browser", "duration", "hide", "clear", "button",
   "modifiers", "count", "delay", "timeout", "persistent", "extension", "json", "host",
 ]);
 /** Commands that handle secrets: recorded as events (names only), never with a value. */
