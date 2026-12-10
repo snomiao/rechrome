@@ -6,6 +6,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { DEFAULT_RTC, DEFAULT_SIGNAL, normalizeSignal } from "./shares.ts";
+import { isScrollScreenshotArgs, parseScrollScreenshotArgs } from "./scroll-screenshot.ts";
 
 // eval grants page-context JavaScript only; never host-process run-code or raw CDP.
 // publicUrl: where a reverse proxy (Tailscale Serve, Caddy, nginx, ...) exposes this listener.
@@ -205,6 +206,18 @@ export function authorizeProfileCommand(listener: Listener, body: any): {profile
   let args: string[];
   try { args = scopedWire(split.args); }
   catch { throw new Error("CLI option overrides are unavailable on profile-scoped listeners. Use -- before literal editor text."); }
+  if (args[0] === "screenshot") {
+    if (isScrollScreenshotArgs(args)) {
+      parseScrollScreenshotArgs(args);
+    } else {
+      for (const a of args.slice(1)) {
+        if (a === "--") break;
+        if (a.startsWith("--filename=") || a.startsWith("--overlap=") || a.startsWith("--max-frames=") || a.startsWith("--delay=")) {
+          throw new Error("CLI option overrides are unavailable on profile-scoped listeners");
+        }
+      }
+    }
+  }
   if (args[0] === "upload" && listener.uploads === false)
     throw new Error(`Uploads are off on listener "${listener.name}". The host can turn them on: rech listener set ${listener.name} --uploads`);
   if (args[0] === "read-secret" && listener.readSecrets !== true)

@@ -3,6 +3,7 @@ import { editorWire, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } f
 import { uploadParts, UPLOAD_USAGE, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
+import { SCROLL_SCREENSHOT_USAGE, isScrollScreenshotArgs, parseScrollScreenshotArgs, scrollScreenshotHelp, scrollScreenshotHoldMs } from "./scroll-screenshot.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
 import { runAudioStreamCommand } from "./audio-stream-client.ts";
 import { runAudioCommand } from "./audio-bridge-client.ts";
@@ -2014,7 +2015,7 @@ async function callServe(
   const env = await isLocalDaemon(url)
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
-  const runTimeoutMs = 70_000 + recordHoldMs(args);
+  const runTimeoutMs = 70_000 + recordHoldMs(args) + scrollScreenshotHoldMs(args);
   const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
@@ -2399,6 +2400,15 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       args = [...args.filter(a => a.startsWith("-s=")), ...nwire];
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${NETWORK_USAGE}`);
+      process.exit(2);
+    }
+  }
+  if (isScrollScreenshotArgs(args.slice(cmdIdx))) {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(SCROLL_SCREENSHOT_USAGE); process.exit(0); }
+    try {
+      parseScrollScreenshotArgs(args.slice(cmdIdx));
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${SCROLL_SCREENSHOT_USAGE}`);
       process.exit(2);
     }
   }
@@ -5406,6 +5416,8 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
                      permission; mjpeg if the host has no ffmpeg
   rech record [--seconds <n>] [...]
                      the same in one call: record n seconds (max 60) and return the file
+  rech screenshot --scroll [<selector>] [--filename <name>] [--overlap <px>] [--max-frames <n>] [--delay <ms>]
+                     scroll-and-stitch full-page PNG capture (supports inner-scroll SPAs)
   rech audio install <url>       Install an origin-pinned virtual microphone and silent output bridge
   rech audio --help              Feed a local PCM WAV, capture output, and save ordered WebM files
   rech pw <args>     forward verbatim to playwright-cli, e.g. \`rech pw --version\`
@@ -5422,6 +5434,7 @@ Examples:
   rech setup --profile you@example.com         set up Chrome on this machine
   rech open https://example.com                open a page in this project's session
   rech screenshot                              saved to <project>/.rechrome/output/
+  rech screenshot --scroll                     scroll-and-stitch inner-scroll SPAs into one PNG
   rech share                                   pick a profile and how to share it (in a terminal)
   rech share you@example.com --webrtc          invite link for another machine (WebRTC, no open port)
   rech connect '<link>'                        use that link in this project
@@ -5639,7 +5652,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
 export async function runRechromeCli(args = process.argv.slice(2)) {
   const cmd = args[0]?.toLowerCase();
 
-  const usage = pasteHelp(args);
+  const usage = pasteHelp(args) ?? scrollScreenshotHelp(args);
   if (usage) {
     console.log(usage);
     envWatcher?.close();
