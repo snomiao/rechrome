@@ -80,8 +80,8 @@ jobs:
         rech --version
         rechrome --help => rechrome (rech)
       smoke-node-only: |
-        [handback] rech paste --help => Usage: rech paste
         rech --version
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
         [handback] [127] rech snapshot => requires Bun
       smoke-bun-only: |
