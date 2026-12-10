@@ -19,11 +19,8 @@ if (process.versions.bun) {
     // The pack step renders the same help that the Bun CLI serves.
     process.stdout.write(readFileSync(new URL("./cli-help.txt", import.meta.url)));
   } else if (cmd === "upgrade") {
-    if (args.some(arg => arg === "--help" || arg === "-h")) console.log("Usage: rech upgrade [--check] [--to <version>]");
-    else {
-      const root = packageRoot(import.meta.url, "rechrome");
-      process.exitCode = await upgrade({ pkg: "rechrome", tool: "rechrome", current: versionAt(root), root, args: args.slice(1) });
-    }
+    const root = packageRoot(import.meta.url, "rechrome");
+    process.exitCode = await upgrade({ pkg: "rechrome", tool: "rechrome", current: versionAt(root), root, args: args.slice(1) });
   } else {
     let usage;
     if (args.includes("paste") && args.some(arg => arg === "--help" || arg === "-h")) {

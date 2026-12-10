@@ -1,4 +1,4 @@
-// rustify updates template v1. Copy this file into the package as
+// rustify updates template v2. Copy this file into the package as
 // `updates.mjs`, next to package.json, and list it in package.json "files".
 // Its Rust half is templates/updates/update_check.rs. The standard it
 // implements is rustify's docs/updates.md: levels U1 (tell the user), U3 (an
@@ -19,6 +19,14 @@
 //   that installed this copy; `--check` only reports; `--to <version>` picks one.
 // - At level "auto", the background check also installs the update. The new
 //   version runs from the next start.
+//
+// v2 (from v1): `upgrade --help` prints usage instead of upgrading, and
+// `upgrade` rejects options it does not know; a notice is worked out when it
+// is printed, so one made stale during the run (`<tool> upgrade`, a finished
+// background install) is not shown; `watch` follows the shared schedule,
+// starts the check detached (it never installs inside the long-running
+// process) and tells "installed, runs from the next start" by the version
+// the process runs; level auto skips a version that is already on disk.
 //
 // The level comes from <TOOL>_UPDATES=off|notify|auto, else the project's
 // default. Updates are off when <TOOL>_NO_UPDATE_NOTIFIER or
@@ -51,7 +59,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const TEMPLATE = "rustify updates template v1";
+export const TEMPLATE = "rustify updates template v2";
 export const DAY = 24 * 60 * 60 * 1000;
 
 const set = (v) => typeof v === "string" && v !== "";
@@ -412,7 +420,15 @@ export async function check({
     deprecatedVersion: deprecated ? current : "",
     command: install ? installCommand(install.manager, `${pkg}@latest`) : "",
   });
-  if (auto && install && compareVersions(latest, current) > 0 && state.installed !== latest && canUpdate(install)) {
+  const onDisk = versionAt(root) ?? current;
+  if (
+    auto &&
+    install &&
+    compareVersions(latest, current) > 0 &&
+    compareVersions(latest, onDisk) > 0 &&
+    state.installed !== latest &&
+    canUpdate(install)
+  ) {
     const done = installInBackground(install, `${pkg}@${latest}`, file, env);
     if (done === true) {
       state.installed = latest;
@@ -497,41 +513,60 @@ export function onStart({ pkg, tool, from, level: fallback = "notify", interval 
       writeState(file, { ...state, attempted: String(Date.now()) });
       spawnCheck({ runtime: process.execPath, script: path.join(root, "updates.mjs"), pkg, tool, current, root, auto: lvl === "auto", env });
     }
-    if (!process.stderr.isTTY || state.notified === state.checked) return;
-    const text = noticeFor({ tool, current, state });
-    if (!text) return;
+    if (!process.stderr.isTTY) return;
+    // Worked out when printed, from the state as it is then: the run may have
+    // upgraded, or a background install may have finished meanwhile.
     process.once("exit", () => {
       try {
+        const now = readState(file);
+        if (now.notified === now.checked) return;
+        const text = noticeFor({ tool, current, state: now });
+        if (!text) return;
         process.stderr.write(`${text}\n`);
+        writeState(file, { ...now, notified: now.checked });
       } catch {}
-      writeState(file, { ...readState(file), notified: state.checked });
     });
   } catch {}
 }
 
 /**
- * For long-running processes (level U2): checks every `interval` while the
- * process runs and hands each new notice to `onNotice` (a log line, a status
- * badge). Returns a function that stops it.
+ * For long-running processes (level U2). Every `every` (an hour by default)
+ * it looks at the shared state: when a check is due by `interval` (the same
+ * schedule as every other run of the tool), it starts `updates.mjs check`
+ * detached, so the process never waits on the network or on an install, even
+ * at level auto. Each new notice goes to `onNotice` (a log line, a status
+ * badge), worked out for the version THIS process runs: once the package on
+ * disk is newer, it says the new version runs from the next start. Returns a
+ * function that stops it.
  */
-export function watch({ pkg, tool, from, level: fallback = "notify", interval = DAY, onNotice, env = process.env }) {
+export function watch({ pkg, tool, from, level: fallback = "notify", interval = DAY, every = 60 * 60 * 1000, onNotice, env = process.env }) {
   const root = packageRoot(from, pkg);
-  if (level(tool, fallback, env) === "off" || !installedCopy(root)) return () => {};
+  const running = root && versionAt(root);
+  if (level(tool, fallback, env) === "off" || !installedCopy(root) || !running) return () => {};
+  const file = stateFile(tool, env);
   let last = "";
-  const tick = async () => {
+  const tick = () => {
     try {
-      const current = versionAt(root) ?? "";
-      const state = await check({ pkg, tool, current, root, env, auto: level(tool, fallback, env) === "auto" });
-      const text = noticeFor({ tool, current, state });
+      const lvl = level(tool, fallback, env);
+      if (lvl === "off") return;
+      const state = readState(file);
+      if (due(state, Date.now(), interval)) {
+        writeState(file, { ...state, attempted: String(Date.now()) });
+        spawnCheck({ runtime: process.execPath, script: path.join(root, "updates.mjs"), pkg, tool, current: running, root, auto: lvl === "auto", env });
+      }
+      const view = { ...state };
+      const onDisk = versionAt(root);
+      if (onDisk && compareVersions(onDisk, running) > 0 && compareVersions(onDisk, view.installed || "0") > 0) view.installed = onDisk;
+      const text = noticeFor({ tool, current: running, state: view });
       if (text && text !== last) {
         last = text;
         onNotice(text);
       }
     } catch {}
   };
-  const timer = setInterval(tick, interval);
+  const timer = setInterval(tick, every);
   timer.unref?.();
-  void tick();
+  tick();
   return () => clearInterval(timer);
 }
 
@@ -555,8 +590,22 @@ export async function upgrade({
 }) {
   const say = (s) => out.write(`${s}\n`);
   const warn = (s) => err.write(`${s}\n`);
-  const i = args.indexOf("--to");
-  const to = i >= 0 ? args[i + 1] : args.find((a) => a.startsWith("--to="))?.slice(5) ?? "latest";
+  const usage = `usage: ${tool} upgrade [--check] [--to <version or dist-tag>]\n  Installs the latest ${tool} (or --to that one) with the package manager that installed this copy.\n  --check only says whether there is a newer version.`;
+  let to = "latest";
+  let checkOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--help" || a === "-h") {
+      say(usage);
+      return 0;
+    } else if (a === "--check") checkOnly = true;
+    else if (a === "--to") to = args[++i] ?? "";
+    else if (a.startsWith("--to=")) to = a.slice(5);
+    else {
+      warn(`${tool} upgrade: unknown option ${a}\n${usage}`);
+      return 2;
+    }
+  }
   if (!to || !SPEC.test(to) || !NAME.test(pkg)) {
     warn(`${tool} upgrade: --to takes a version or a dist-tag, e.g. --to 1.2.3`);
     return 2;
@@ -565,7 +614,7 @@ export async function upgrade({
   const reached = set(state.checked) && state.checked === state.attempted;
   const install = findGlobalInstall(root, env);
   const command = installCommand(install?.manager ?? "npm", `${pkg}@${to}`);
-  if (args.includes("--check")) {
+  if (checkOnly) {
     if (!reached) {
       warn(`${tool} upgrade: could not reach the registry; this is ${current}.`);
       return 1;
@@ -594,8 +643,10 @@ export async function upgrade({
   const [cmd, ...rest] = command.split(" ");
   const r = spawnSync(cmd, rest, { stdio: "inherit", shell: process.platform === "win32", env });
   if (r.status === 0) {
+    // Installed: the notice of this run would only repeat it.
     const file = stateFile(tool, env);
-    writeState(file, { ...readState(file), installed: to === "latest" ? state.latest ?? "" : to });
+    const now = readState(file);
+    writeState(file, { ...now, installed: to === "latest" ? state.latest ?? "" : to, notified: now.checked ?? "" });
   }
   return r.status ?? 1;
 }

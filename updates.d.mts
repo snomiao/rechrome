@@ -1,4 +1,4 @@
-// rustify updates template v1: types for updates.mjs. Copy beside it as
+// rustify updates template v2: types for updates.mjs. Copy beside it as
 // `updates.d.mts` when the package's TypeScript imports updates.mjs.
 
 export type Level = "off" | "notify" | "auto";
@@ -63,13 +63,17 @@ export function onStart(options: {
   env?: Env;
 }): void;
 
-/** For long-running processes: checks every `interval`, hands each new notice to `onNotice`. Returns stop(). */
+/**
+ * For long-running processes: every `every` ms (an hour) starts the check detached when one is
+ * due by `interval`, and hands each new notice to `onNotice`. Returns stop().
+ */
 export function watch(options: {
   pkg: string;
   tool: string;
   from: string | URL;
   level?: Level;
   interval?: number;
+  every?: number;
   onNotice: (text: string) => void;
   env?: Env;
 }): () => void;

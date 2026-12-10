@@ -1,4 +1,4 @@
-//! rustify updates template v1 — copy into the crate as `src/update_check.rs`,
+//! rustify updates template v2 — copy into the crate as `src/update_check.rs`,
 //! and templates/updates/updates.mjs into the package as `updates.mjs`, next
 //! to package.json (listed in its "files"). The standard it implements is
 //! rustify's docs/updates.md: levels U1 (tell the user), U3 (`upgrade`) and
@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const TEMPLATE: &str = "rustify updates template v1";
+pub const TEMPLATE: &str = "rustify updates template v2";
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// docs/updates.md: `Notify` is U1 (with U3's `upgrade`), `Auto` is U4.
@@ -62,9 +62,10 @@ pub struct Config<'a> {
     pub interval: Duration,
 }
 
-/// What `start` decided: the notice to print when the command is done.
+/// What `start` decided: whether to print a notice when the command is done.
 pub struct Updates {
-    notice: Option<(PathBuf, String, String)>,
+    /// The state file, the tool and this binary's version, when a notice may be printed.
+    pending: Option<(PathBuf, String, String)>,
 }
 
 type Env<'e> = &'e dyn Fn(&str) -> Option<String>;
@@ -73,7 +74,7 @@ type Env<'e> = &'e dyn Fn(&str) -> Option<String>;
 /// the notice (if any) for `finish`. Does nothing for a checkout or a
 /// project's copy, in CI, or when updates are turned off.
 pub fn start(config: &Config) -> Updates {
-    let none = Updates { notice: None };
+    let none = Updates { pending: None };
     let env = |k: &str| std::env::var(k).ok();
     let level = level_of(config.tool, config.level, &env);
     if level == Level::Off {
@@ -95,31 +96,33 @@ pub fn start(config: &Config) -> Updates {
     if !std::io::stderr().is_terminal() {
         return none;
     }
-    let checked = get(&state, "checked").to_string();
-    if get(&state, "notified") == checked {
-        return none;
-    }
-    match notice_for(config.tool, config.current, &state) {
-        Some(text) => Updates { notice: Some((file, text, checked)) },
-        None => none,
-    }
+    Updates { pending: Some((file, config.tool.to_string(), config.current.to_string())) }
 }
 
 impl Updates {
-    /// Prints the notice `start` kept, once per check.
+    /// Prints the notice, once per check. It is worked out now, from the
+    /// state as it is at the end of the command, so one made stale during the
+    /// run is not shown.
     pub fn finish(self) {
-        if let Some((file, text, checked)) = self.notice {
+        let Some((file, tool, current)) = self.pending else { return };
+        let mut state = read_state(&file);
+        let checked = get(&state, "checked").to_string();
+        if get(&state, "notified") == checked {
+            return;
+        }
+        if let Some(text) = notice_for(&tool, &current, &state) {
             let _ = writeln!(std::io::stderr(), "{text}");
-            let mut state = read_state(&file);
             state.insert("notified".into(), checked);
             write_state(&file, &state);
         }
     }
 }
 
-/// For long-running processes (U2): call now and then. Starts a check when
-/// one is due and returns the notice, terminal or not; log it when it differs
-/// from the last one logged.
+/// For long-running processes (U2): call now and then (an hour apart is
+/// plenty). Starts the check, detached, when one is due by the shared
+/// schedule, and returns the notice for the version this process runs,
+/// terminal or not; log it when it differs from the last one logged. Once the
+/// package on disk is newer, the notice says it runs from the next start.
 pub fn poll(config: &Config) -> Option<String> {
     let env = |k: &str| std::env::var(k).ok();
     let level = level_of(config.tool, config.level, &env);
@@ -135,7 +138,26 @@ pub fn poll(config: &Config) -> Option<String> {
         write_state(&file, &state);
         spawn_check(config, root, level == Level::Auto);
     }
+    if let Some(on_disk) = version_on_disk(root) {
+        use std::cmp::Ordering::Greater;
+        let installed = get(&state, "installed");
+        if compare_versions(&on_disk, config.current) == Greater
+            && (installed.is_empty() || compare_versions(&on_disk, installed) == Greater)
+        {
+            state.insert("installed".into(), on_disk);
+        }
+    }
     notice_for(config.tool, config.current, &state)
+}
+
+/// The `version` of the package.json at `root`: its first `"version": "…"`,
+/// which is the package's own in every package.json npm writes.
+fn version_on_disk(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("package.json")).ok()?;
+    let at = text.find("\"version\"")?;
+    let rest = text[at + 9..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let v = &rest[..rest.find('"')?];
+    parse_version(v).map(|_| v.to_string())
 }
 
 /// `<tool> upgrade [--check] [--to <version>]`: runs `updates.mjs upgrade`
@@ -521,6 +543,17 @@ mod tests {
         assert!(due(&s, 999_999, hour), "a clock that went back makes it due");
         s.insert("attempted".to_string(), "2000000".to_string());
         assert!(!due(&s, 2_000_001, hour), "attempted counts, so a failing check is not retried every run");
+    }
+
+    #[test]
+    fn the_version_on_disk_is_the_package_json_s() {
+        let dir = std::env::temp_dir().join(format!("update-check-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), "{\n  \"name\": \"t\",\n  \"version\" : \"2.3.4-beta.1\",\n  \"dependencies\": {}\n}\n").unwrap();
+        assert_eq!(version_on_disk(&dir).as_deref(), Some("2.3.4-beta.1"));
+        std::fs::write(dir.join("package.json"), "{\"name\":\"t\",\"version\":\"not a version\"}").unwrap();
+        assert_eq!(version_on_disk(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

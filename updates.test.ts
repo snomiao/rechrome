@@ -2,13 +2,12 @@
 // what the daemon logs. The registry is one of the test's own on 127.0.0.1, state goes to
 // temporary directories, and a fake `bun` first on PATH takes any install.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { rechCli, type RechHandlers } from "./rechrome.ts";
-import { pollUpdates } from "./serve.ts";
-import { readState, stateFile, writeState } from "./updates.mjs";
+import { readState, stateFile } from "./updates.mjs";
 
 const here = import.meta.dir;
 const version: string = JSON.parse(readFileSync(join(here, "package.json"), "utf8")).version;
@@ -93,6 +92,11 @@ for (const [runtime, binary] of [["bun", process.execPath], ["node", realNode]] 
     expect(r.stdout).toBe(`rechrome 9.9.9 is available (this is ${version}).\nUpdate it where it was installed (a checkout).\n`);
     expect(r.code).toBe(0);
     expect(asked).toEqual(["/rechrome/latest", `/rechrome/${encodeURIComponent(version)}`]);
+    // Its help, never an upgrade: yargs' under bun, updates.mjs's under node.
+    const help = await run([binary!, join(here, "rechrome-cli.mjs"), "upgrade", "--help"], envFor(tmp()));
+    expect(help.stdout).toContain("--check");
+    expect(help.code).toBe(0);
+    expect(asked).toHaveLength(2);
   }, 30_000);
 }
 
@@ -124,30 +128,52 @@ test.skipIf(process.platform === "win32")("a global install checks in the backgr
   expect(readFileSync(bun.log, "utf8")).toBe("add -g rechrome@9.9.9\n");
 }, 30_000);
 
-test.skipIf(process.platform === "win32")("the daemon starts the day's check when one is due, and says what it found", async () => {
+test.skipIf(process.platform === "win32")("the daemon starts the day's check detached, logs a newer version once, and keeps quiet in CI", async () => {
   const home = tmp();
-  const root = join(home, "bun", "install", "global", "node_modules", "rechrome");
-  mkdirSync(root, { recursive: true });
-  copyFileSync(join(here, "updates.mjs"), join(root, "updates.mjs"));
-  const setVersion = (v: string) => writeFileSync(join(root, "package.json"), JSON.stringify({ name: "rechrome", version: v, bin: { rech: "./rechrome-cli.mjs" } }));
-  setVersion("1.0.0");
-  const env = envFor(home, { PATH: fakeBun(home).PATH, RECHROME_UPDATES: "notify" });
-  const file = stateFile("rechrome", env);
-  const tail = "\n(RECHROME_UPDATES=off turns these notices off.)";
+  const root = globalInstall(home, "1.0.0");
+  const bun = fakeBun(home);
+  const file = stateFile("rechrome", envFor(home));
+  writeFileSync(join(home, "fake-cli.ts"), "");
+  const logged = () => {
+    const dir = join(home, ".rechrome", "logs");
+    return existsSync(dir) ? readdirSync(dir).map(name => readFileSync(join(dir, name), "utf8")).join("") : "";
+  };
+  /** `rech serve` from the global install, until `done` holds (or 20 s). */
+  async function daemon(extra: Record<string, string>, done: () => boolean) {
+    rmSync(join(home, ".rechrome", "logs"), { recursive: true, force: true });
+    const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+    const port = reserve.port!;
+    reserve.stop(true);
+    const env = envFor(home, { PATH: bun.PATH, RECHROME_URL: `http://${"k".repeat(24)}@127.0.0.1:${port}`, PLAYWRIGHT_CLI: `${process.execPath} ${join(home, "fake-cli.ts")}`, ...extra });
+    const child = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: home, env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    try {
+      for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(100);
+      await Bun.sleep(300);
+    } finally {
+      child.kill();
+      await child.exited;
+    }
+    return logged();
+  }
+  const started = () => logged().includes("listener changes reload automatically");
+  const notice = "rechrome 9.9.9 is installed; it runs from the next start (this is 1.0.0). (RECHROME_UPDATES=off turns these notices off.)";
 
+  // Nothing known yet: the daemon starts the day's check, which at level auto installs 9.9.9.
   asked.length = 0;
-  expect(pollUpdates(root, "1.0.0", env)).toBeNull(); // nothing known yet; the check starts
-  await until(() => !!readState(file).checked);
-  expect(asked).toContain("/rechrome/latest");
-  expect(pollUpdates(root, "1.0.0", env)).toBe(`rechrome 9.9.9 is available (this is 1.0.0). Update: bun add -g rechrome@latest${tail}`);
-  // The package was updated under the running daemon: it says so, and goes on running 1.0.0.
-  setVersion("9.9.9");
-  expect(pollUpdates(root, "1.0.0", env)).toBe(`rechrome 9.9.9 is installed; it runs from the next start (this is 1.0.0).${tail}`);
-  expect(asked.filter(url => url === "/rechrome/latest")).toHaveLength(1); // one check a day
+  await daemon({}, () => !!readState(file).installed);
+  expect(readState(file)).toMatchObject({ latest: "9.9.9", installed: "9.9.9" });
+  expect(readFileSync(bun.log, "utf8")).toBe("add -g rechrome@9.9.9\n");
+  expect(asked.filter(url => url === "/rechrome/latest")).toHaveLength(1);
 
-  expect(pollUpdates(root, "1.0.0", { ...env, RECHROME_UPDATES: "off" })).toBeNull();
-  expect(pollUpdates(root, "1.0.0", { ...env, CI: "true" })).toBeNull();
-  const checkout = envFor(tmp());
-  writeState(stateFile("rechrome", checkout), { checked: String(Date.now()), latest: "9.9.9", command: "bun add -g rechrome@latest" });
-  expect(pollUpdates(here, version, checkout)).toBeNull();
-}, 30_000);
+  // Started again, it says so once in its log, and starts no new check that day.
+  const log = await daemon({}, () => logged().includes(notice));
+  expect(log.split(notice).length - 1).toBe(1);
+  expect(asked.filter(url => url === "/rechrome/latest")).toHaveLength(1);
+
+  // In CI: no notice, and the state is as it was.
+  const before = readFileSync(file, "utf8");
+  const quiet = await daemon({ CI: "true" }, started);
+  expect(quiet).toContain("listener changes reload automatically");
+  expect(quiet).not.toContain("rechrome 9.9.9");
+  expect(readFileSync(file, "utf8")).toBe(before);
+}, 60_000);
