@@ -79,6 +79,8 @@ bun i -g rechrome          # or run once with: bunx rechrome <command>
 
 This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
 
+A global install keeps itself up to date in the background; [Updates](#updates) says how, and how to turn it off.
+
 ### 1. Set up Chrome on this machine
 
 ```bash
@@ -439,6 +441,23 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 
 > **Managed QA profiles (experimental):** `rech provision-profile <name> --experimental [--headed]` creates an isolated Chrome-for-Testing profile (`npx playwright install chromium` first) with the extension auto-loaded and token pre-seeded — no GUI or TTY needed, and no existing Chrome logins. Afterward, `rech --profile <name> open https://example.com` launches it automatically.
 
+## Updates
+
+rechrome updates itself. Other machines and agents drive your signed-in Chrome through it, so an old copy with a known hole puts every machine you share with at risk, and fixes ship often.
+
+- **A global install** (`bun i -g`, `npm i -g`, `pnpm add -g`) asks the npm registry for a newer version at most once a day, in the background, and installs it with the package manager that installed it. The new version runs from the next start. It only installs where you can write; anywhere else it tells you the command instead.
+- **What you see:** once per check, after a command's own output, on stderr and only at a terminal: `rechrome 1.62.0 is available (this is 1.61.0). Update: bun add -g rechrome@latest`, or `rechrome 1.62.0 is installed; it runs from the next start (this is 1.61.0).`
+- **The daemon** (`rech serve`) checks the same way and writes each notice once to its log (`~/.rechrome/logs/`). It goes on running its version, and your sessions, until it is restarted (`oxmgr restart rechrome`, which leaves Chrome alone).
+- **A project's own copy** (a dependency in its `package.json`, `npx`, `bunx`, a checkout) is never touched and says nothing: the project's lockfile decides.
+
+```bash
+rech upgrade               # install the latest version now, with the package manager that installed rech
+rech upgrade --check       # only say whether a newer version is out
+rech upgrade --to 1.62.0   # a version or a dist-tag
+```
+
+`RECHROME_UPDATES=notify` only tells you, `RECHROME_UPDATES=off` stops checking too; `auto` is the default. `RECHROME_NO_UPDATE_NOTIFIER=1` and `NO_UPDATE_NOTIFIER=1` also turn it off, and it is always off in CI (`CI` set) and with `NODE_ENV=test`. The design: [update levels](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
+
 ## Session namespacing
 
 - Default key (`RECH_IDENTITY=worktree`): realpath of the git worktree root (submodules roll up to the outermost superproject; non-git directories use cwd). `git checkout` keeps the same session; two worktrees get two sessions.
@@ -490,6 +509,7 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `RECH_IDENTITY` | Session bucket mode: `worktree` \| `branch` \| `cwd` | `worktree` |
 | `RECH_TOKEN` | Extension auth token for `rech setup` (`--token` overrides) | Auto-read from Chrome |
 | `RECH_SETUP_AGENT` | Setup guidance hint: `codex` \| `claude` \| `none` | Auto-detected |
+| `RECHROME_UPDATES` | [Updates](#updates): `auto` installs them for a global install \| `notify` only tells \| `off` | `auto` |
 | `RECH_REDACT` | Set to `0` to disable automatic gitleaks/secret output redaction | Enabled |
 | `RECH_HOST` | Legacy bind address before `listeners.json` exists | `127.0.0.1` |
 | `RECH_TLS_CERT`, `RECH_TLS_KEY` | PEM cert/key paths enabling TLS in `rech serve` (auto-renews via `TAILSCALE_BIN` if < 7 days left) | — |

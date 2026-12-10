@@ -43,6 +43,8 @@
     "rechrome.js",
     "rechrome.ts",
     "rechrome-cli.mjs",
+    "updates.mjs",
+    "updates.d.mts",
     "cli-help.txt",
     "serve.js",
     "serve.ts",

@@ -600,6 +600,10 @@ native("r5: .rechrome/.gitignore is a dangling link into a missing directory", [
 // which rechrome.ts checks and rewrites itself: both go back.
 back("r5: rech client-daemon --help", "client-daemon is one of rech's own commands (RECH_COMMANDS)", ["client-daemon", "--help"]);
 back("r5: rech CLIENT-DAEMON --help", "client-daemon is one of rech's own commands (RECH_COMMANDS)", ["CLIENT-DAEMON", "--help"]);
+// `rech upgrade` itself the binary hands to updates.mjs (it asks the registry: no case);
+// its help is rechrome.ts's.
+back("r5: rech upgrade --help", "the help of upgrade, one of rech's own commands, is rechrome.ts's", ["upgrade", "--help"]);
+back("r5: rech UPGRADE -h", "the help of upgrade, one of rech's own commands, is rechrome.ts's", ["UPGRADE", "-h"]);
 back("r5: network --help", "rechrome.ts prints the network usage itself", ["network", "--help"]);
 back("r5: network with no action", "rechrome.ts checks the network arguments itself (exit 2)", ["network"]);
 back("r5: network with a bad action", "rechrome.ts checks the network arguments itself (exit 2)", ["network", "bogus"]);

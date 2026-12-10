@@ -5637,6 +5637,34 @@
       "handback": "client-daemon is one of rech's own commands (RECH_COMMANDS)"
     },
     {
+      "name": "r5: rech upgrade --help",
+      "args": [
+        "upgrade",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "the help of upgrade, one of rech's own commands, is rechrome.ts's"
+    },
+    {
+      "name": "r5: rech UPGRADE -h",
+      "args": [
+        "UPGRADE",
+        "-h"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "the help of upgrade, one of rech's own commands, is rechrome.ts's"
+    },
+    {
       "name": "r5: network --help",
       "args": [
         "network",

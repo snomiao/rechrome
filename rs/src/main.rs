@@ -13,6 +13,11 @@
 //! Where bun is not on PATH, the hand-back runs rechrome-cli.mjs under node,
 //! which says that the command needs bun: only `--version` is answered here
 //! then, as rechrome-cli.mjs answers it.
+//!
+//! Updates (README "Updates"): every invocation but `rech upgrade` first
+//! starts a check in the background when one is due (update_check.rs).
+//! `rech upgrade`, which checks for itself, goes to updates.mjs from here, on
+//! Linux and macOS.
 
 mod args;
 mod client;
@@ -30,6 +35,10 @@ mod redact;
 mod redact_gen;
 mod token;
 mod unicode_gen;
+// The updates template as it is: its `poll` is for long-running processes,
+// which this binary is not, and `TEMPLATE` names the version it is.
+#[allow(dead_code)]
+mod update_check;
 mod url;
 mod version;
 
@@ -147,11 +156,36 @@ impl Drop for FileSizeSignal {
     }
 }
 
+/// `rech upgrade [--check] [--to <version>]`: the arguments after `upgrade`,
+/// for update_check.rs, before anything else reads them. Its `--help` is the
+/// JavaScript's.
+fn upgrade_args(args: &[String]) -> Option<&[String]> {
+    let (first, rest) = args.split_first()?;
+    let help = rest.iter().any(|arg| arg == "--help" || arg == "-h");
+    (client::lowered(first) == "upgrade" && !help).then_some(rest)
+}
+
 fn main() {
     // Arguments that are not valid UTF-8 are for the JavaScript to deal with.
     let args: Option<Vec<String>> = std::env::args_os().skip(1).map(|arg| arg.into_string().ok()).collect();
+    let config = update_check::Config {
+        tool: "rechrome",
+        package: "rechrome",
+        current: env!("CARGO_PKG_VERSION"),
+        root: js_fallback::package_root(),
+        level: update_check::Level::Auto,
+        interval: update_check::DAY,
+    };
+    // `rech upgrade` checks for itself, and its install must not meet the one
+    // a background check would start at level auto: no `start` for it, as
+    // rechrome-cli.mjs calls no `onStart` for it.
+    let upgrading = std::env::args_os().nth(1).and_then(|arg| arg.into_string().ok()).is_some_and(|arg| client::lowered(&arg) == "upgrade");
+    let updates = (!upgrading).then(|| update_check::start(&config));
     // Windows: every invocation goes back in this release.
     if let Some(args) = args.filter(|_| native() && cfg!(unix)) {
+        if let Some(rest) = upgrade_args(&args) {
+            std::process::exit(update_check::upgrade(&config, rest));
+        }
         let file_size = FileSizeSignal::ignore();
         let outcome = js_fallback::attempt(|| match answer(&args) {
             Ok(code) => Ok(code),
@@ -161,6 +195,9 @@ fn main() {
         if let Some(code) = outcome {
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
+            if let Some(updates) = updates {
+                updates.finish();
+            }
             std::process::exit(code);
         }
         drop(file_size);

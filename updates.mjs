@@ -1,0 +1,691 @@
+// rustify updates template v2. Copy this file into the package as
+// `updates.mjs`, next to package.json, and list it in package.json "files".
+// Its Rust half is templates/updates/update_check.rs. The standard it
+// implements is rustify's docs/updates.md: levels U1 (tell the user), U3 (an
+// `upgrade` command) and U4 (install in the background).
+//
+// Plain JavaScript with no dependencies, so node 18+ and bun both run it:
+// from the package's own JavaScript (import it), and from its native binary,
+// which starts `node updates.mjs check …` (or bun) in the background when a
+// check is due. The native binary never talks to the network itself.
+//
+// What the user gets:
+// - At most one notice per check (a day by default). It goes to stderr, only
+//   when stderr is a terminal, never in CI, after the command's own output:
+//     slack-hub 2.4.0 is available (this is 2.3.0). Update: npm install -g slack-hub@latest
+// - Nothing at all for a copy that is not a global install (a project's
+//   dependency, npx, bunx, a checkout): there the project's lockfile decides.
+// - `<tool> upgrade` installs the latest version with the package manager
+//   that installed this copy; `--check` only reports; `--to <version>` picks one.
+// - At level "auto", the background check also installs the update. The new
+//   version runs from the next start.
+//
+// v2 (from v1): `upgrade --help` prints usage instead of upgrading, and
+// `upgrade` rejects options it does not know; a notice is worked out when it
+// is printed, so one made stale during the run (`<tool> upgrade`, a finished
+// background install) is not shown; `watch` follows the shared schedule,
+// starts the check detached (it never installs inside the long-running
+// process) and tells "installed, runs from the next start" by the version
+// the process runs; level auto skips a version that is already on disk.
+//
+// The level comes from <TOOL>_UPDATES=off|notify|auto, else the project's
+// default. Updates are off when <TOOL>_NO_UPDATE_NOTIFIER or
+// NO_UPDATE_NOTIFIER is set, in CI, and when NODE_ENV is "test".
+//
+// State lives in <cache>/<tool>/update-check.txt as key=value lines, so the
+// Rust half reads it with no JSON parser:
+//   attempted, checked   when a check last started / last succeeded (ms)
+//   latest               the registry's `latest` version
+//   deprecated           the deprecation message of `deprecatedVersion`
+//   command              how this copy is updated; empty when it is not a global install
+//   installed, failed    what the last background install did (level "auto")
+//   notified             the `checked` whose notice was shown
+
+import { spawn, spawnSync } from "node:child_process";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const TEMPLATE = "rustify updates template v2";
+export const DAY = 24 * 60 * 60 * 1000;
+
+const set = (v) => typeof v === "string" && v !== "";
+
+/** The <TOOL> of the variable names: `slack-hub` gives `SLACK_HUB`. */
+export function envName(tool) {
+  return tool.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+}
+
+/** Whether this runs in CI, as the CI services say it. */
+export function inCI(env = process.env) {
+  if (set(env.CI) && env.CI !== "0" && env.CI.toLowerCase() !== "false") return true;
+  return ["CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD", "JENKINS_URL"].some((k) =>
+    set(env[k]),
+  );
+}
+
+/** "off", "notify" or "auto": the level this run works at. */
+export function level(tool, fallback = "notify", env = process.env) {
+  const T = envName(tool);
+  if (inCI(env) || env.NODE_ENV === "test") return "off";
+  if (set(env.NO_UPDATE_NOTIFIER) || set(env[`${T}_NO_UPDATE_NOTIFIER`])) return "off";
+  const chosen = (env[`${T}_UPDATES`] ?? "").trim().toLowerCase();
+  if (chosen === "off" || chosen === "notify" || chosen === "auto") return chosen;
+  return fallback;
+}
+
+// ─── state ────────────────────────────────────────────────────────────────
+
+/** <cache>/<tool>/update-check.txt: %LOCALAPPDATA% on Windows, else $XDG_CACHE_HOME or ~/.cache. */
+export function stateFile(tool, env = process.env, platform = process.platform) {
+  const base =
+    platform === "win32"
+      ? env.LOCALAPPDATA || path.join(env.USERPROFILE || homedir(), "AppData", "Local")
+      : env.XDG_CACHE_HOME || path.join(env.HOME || homedir(), ".cache");
+  return path.join(base, tool, "update-check.txt");
+}
+
+export function readState(file) {
+  const state = {};
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return state;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const i = line.indexOf("=");
+    if (i > 0) state[line.slice(0, i).trim()] = line.slice(i + 1);
+  }
+  return state;
+}
+
+/** Written to a temporary file and renamed over the old one, so a reader never sees half of it. */
+export function writeState(file, state) {
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    const text = Object.entries(state)
+      .filter(([, v]) => v !== undefined && v !== null)
+      .map(([k, v]) => `${k}=${String(v).replace(/[\r\n]+/g, " ")}`)
+      .join("\n");
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${text}\n`);
+    renameSync(tmp, file);
+  } catch {}
+}
+
+/** Whether a check is due: none yet, the last one began `interval` ago or more, or the clock went back. */
+export function due(state, now = Date.now(), interval = DAY) {
+  const last = Number(state.attempted || state.checked || 0);
+  return !(last > 0 && now >= last && now - last < interval);
+}
+
+// ─── versions (as agent-yes compares them) ────────────────────────────────
+
+/** `1.2.3`, `v1.2.3`, `1.2.3-beta.4`, `1.2.3+build`; null for anything else. */
+export function parseVersion(v) {
+  const m = /^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(v).trim());
+  if (!m) return null;
+  return { core: m[1].split("."), pre: m[2] ? m[2].split(".") : [] };
+}
+
+function compareDigits(a, b) {
+  const x = a.replace(/^0+(?=\d)/, "");
+  const y = b.replace(/^0+(?=\d)/, "");
+  if (x.length !== y.length) return x.length > y.length ? 1 : -1;
+  return x === y ? 0 : x > y ? 1 : -1;
+}
+
+/**
+ * 1 when `a` is newer than `b`, -1 when older, and 0 when they are equal OR
+ * either cannot be read: an unreadable version must never be the reason to
+ * install another one.
+ */
+export function compareVersions(a, b) {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  if (!x || !y) return 0;
+  for (let i = 0; i < Math.max(x.core.length, y.core.length); i++) {
+    const c = compareDigits(x.core[i] ?? "0", y.core[i] ?? "0");
+    if (c) return c;
+  }
+  if (!x.pre.length && !y.pre.length) return 0;
+  if (!x.pre.length) return 1;
+  if (!y.pre.length) return -1;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    const p = x.pre[i];
+    const q = y.pre[i];
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    const pn = /^\d+$/.test(p);
+    const qn = /^\d+$/.test(q);
+    if (pn && qn) {
+      const c = compareDigits(p, q);
+      if (c) return c;
+    } else if (pn !== qn) return pn ? -1 : 1;
+    else if (p !== q) return p > q ? 1 : -1;
+  }
+  return 0;
+}
+
+// ─── where this copy is installed (agent-yes ts/globalInstaller.ts) ───────
+//
+// Decided by WHERE the package is, never by what runs it: a launcher started
+// by bun may belong to an npm install. Layouts, measured with bun 1.4, npm 9,
+// pnpm 10.34 and 11.7:
+//   bun   <BUN_INSTALL>/install/global/node_modules/<name> (or <BUN_INSTALL_GLOBAL_DIR>/node_modules/<name>)
+//   npm   <prefix>/lib/node_modules/<name>, commands in <prefix>/bin;
+//         on Windows <prefix>\node_modules\<name>, with <command>.cmd in <prefix>
+//   pnpm  11: <PNPM_HOME>/store/v11/links/…/node_modules/<name>, a shim in <PNPM_HOME>/bin;
+//         10: <PNPM_HOME>/global/5/.pnpm/<name>@<version>…/node_modules/<name>, a shim in <PNPM_HOME>
+// Anything else (npx, bunx, pnpm dlx, a project's dependency, yarn, an
+// unknown layout) is not a global install this file updates: installing
+// globally would only add a second copy beside the one that runs.
+
+function realpathOr(p, fallback = p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return fallback;
+  }
+}
+
+/** Forward slashes; on Windows also lower case, as Windows compares paths. */
+function normal(p, win) {
+  const s = p.replace(/\\/g, "/");
+  return win ? s.toLowerCase() : s;
+}
+
+function commandNames(root) {
+  try {
+    const bin = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))?.bin;
+    if (typeof bin === "string") return [path.basename(root)];
+    if (bin && typeof bin === "object") return Object.keys(bin);
+  } catch {}
+  return [];
+}
+
+/** The files a pnpm command shim starts: its `# cmd-shim-target=` line, and the paths of its sh or .cmd form. */
+function shimTargets(file) {
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const dir = path.dirname(file);
+  const targets = new Set();
+  const declared = /^# cmd-shim-target=(.+)$/m.exec(text)?.[1]?.trim();
+  if (declared) targets.add(declared);
+  for (const m of text.matchAll(/"\$basedir\/([^"]+)"/g)) targets.add(path.resolve(dir, m[1]));
+  for (const m of text.matchAll(/"%(?:~dp0|dp0%)\\([^"]+)"/g)) {
+    targets.add(path.resolve(dir, m[1].replace(/\\/g, path.sep)));
+  }
+  return [...targets];
+}
+
+/** The node_modules directory a package directory sits in (above its @scope, for a scoped one). */
+function modulesOf(real) {
+  const up = path.dirname(real);
+  return path.basename(up).startsWith("@") ? path.dirname(up) : up;
+}
+
+/** `{ manager, root }` when the package at `root` is a global install of bun, npm or pnpm; else null. */
+export function findGlobalInstall(root, env = process.env, platform = process.platform) {
+  if (!root) return null;
+  const real = realpathOr(root);
+  const modules = modulesOf(real);
+  if (path.basename(modules) !== "node_modules") return null;
+  const win = platform === "win32";
+  const same = (a, b) => normal(a, win) === normal(b, win);
+  const inside = (dir, parent) => normal(dir, win).startsWith(`${normal(parent, win).replace(/\/$/, "")}/`);
+
+  if (normal(modules, win).split("/").slice(-3).join("/") === "install/global/node_modules") {
+    return { manager: "bun", root: real };
+  }
+  if (set(env.BUN_INSTALL_GLOBAL_DIR) && same(modules, path.join(realpathOr(env.BUN_INSTALL_GLOBAL_DIR), "node_modules"))) {
+    return { manager: "bun", root: real };
+  }
+
+  const commands = commandNames(real);
+  if (set(env.PNPM_HOME)) {
+    for (const dir of [path.join(env.PNPM_HOME, "bin"), env.PNPM_HOME]) {
+      for (const name of commands) {
+        if (shimTargets(path.join(dir, name)).some((t) => inside(realpathOr(t), real))) {
+          return { manager: "pnpm", root: real };
+        }
+      }
+    }
+  }
+  if (/\/global\/\d+\/(node_modules\/)?\.pnpm\//.test(normal(real, win))) return { manager: "pnpm", root: real };
+
+  if (win) {
+    const prefix = path.dirname(modules);
+    const marker = normal(`node_modules/${path.relative(modules, real)}/`, true);
+    for (const name of commands) {
+      try {
+        if (normal(readFileSync(path.join(prefix, `${name}.cmd`), "utf8"), true).includes(marker)) {
+          return { manager: "npm", root: real };
+        }
+      } catch {}
+    }
+    return null;
+  }
+  if (path.basename(path.dirname(modules)) !== "lib") return null;
+  const bin = path.join(path.dirname(path.dirname(modules)), "bin");
+  for (const name of commands) {
+    const target = realpathOr(path.join(bin, name), "");
+    if (target && inside(target, real)) return { manager: "npm", root: real };
+  }
+  return null;
+}
+
+/** How the copy at `root` was installed, to explain why `upgrade` leaves it alone. */
+export function installLabel(root, env = process.env, platform = process.platform) {
+  if (!root) return "unknown";
+  const global = findGlobalInstall(root, env, platform);
+  if (global) return global.manager;
+  const p = normal(realpathOr(root), true);
+  if (!p.includes("/node_modules/")) return "a checkout";
+  if (p.includes("/_npx/")) return "npx";
+  if (/\/bunx-[^/]+\/node_modules\//.test(p)) return "bunx";
+  if (p.includes("/pnpm/dlx/")) return "pnpm dlx";
+  if (/\/store\/v\d+\/links\//.test(p)) return "pnpm";
+  if (/\/yarn\/(data\/)?global\/node_modules\//.test(p)) return "yarn";
+  return "a project's dependency";
+}
+
+/** The command that installs `spec` (name@version) globally with `manager`. */
+export function installCommand(manager, spec) {
+  return manager === "npm" ? `npm install -g ${spec}` : `${manager} add -g ${spec}`;
+}
+
+/** Whether this user can change the install: the directory holding the package, and npm's bin directory. */
+export function canUpdate(install, platform = process.platform) {
+  const modules = modulesOf(install.root);
+  const dirs = [path.dirname(install.root)];
+  if (install.manager === "npm" && platform !== "win32") dirs.push(path.join(path.dirname(path.dirname(modules)), "bin"));
+  try {
+    for (const dir of dirs) accessSync(dir, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The directory of the package named `name` that `from` (a file, a file: URL or a directory) is in. */
+export function packageRoot(from, name) {
+  let dir;
+  try {
+    const file = String(from).startsWith("file:") ? fileURLToPath(from) : String(from);
+    dir = statSync(file).isDirectory() ? file : path.dirname(file);
+  } catch {
+    return null;
+  }
+  for (let i = 0; i < 8; i++) {
+    try {
+      if (JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"))?.name === name) return dir;
+    } catch {}
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/** The version in the package.json at `root`, or null. */
+export function versionAt(root) {
+  try {
+    const v = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))?.version;
+    return typeof v === "string" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `root` is an installed copy (inside some node_modules) rather than a checkout. */
+export function installedCopy(root) {
+  return !!root && normal(realpathOr(root), true).includes("/node_modules/");
+}
+
+// ─── the check ────────────────────────────────────────────────────────────
+
+const NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+const SPEC = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
+
+function registryOf(env) {
+  const r = env.npm_config_registry || env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org/";
+  return r.endsWith("/") ? r : `${r}/`;
+}
+
+async function getJson(url, timeout, fetchImpl) {
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeout), headers: { accept: "application/json" } });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+/**
+ * Asks the registry for `latest` and for whether `current` is deprecated, and
+ * records the answer. With `auto`, also installs a newer version into a
+ * global install this user can write to. Never throws.
+ */
+export async function check({
+  pkg,
+  tool,
+  current,
+  root,
+  auto = false,
+  env = process.env,
+  now = Date.now(),
+  timeout = 5000,
+  fetchImpl = globalThis.fetch,
+}) {
+  const file = stateFile(tool, env);
+  const state = readState(file);
+  state.attempted = String(now);
+  writeState(file, state);
+  if (!NAME.test(pkg) || typeof fetchImpl !== "function") return state;
+  const base = `${registryOf(env)}${pkg.replace("/", "%2f")}/`;
+  let latest;
+  try {
+    latest = (await getJson(`${base}latest`, timeout, fetchImpl))?.version;
+  } catch {
+    return state;
+  }
+  if (typeof latest !== "string" || !parseVersion(latest)) return state;
+  let deprecated = "";
+  try {
+    const own = await getJson(`${base}${encodeURIComponent(current)}`, timeout, fetchImpl);
+    if (typeof own?.deprecated === "string") deprecated = own.deprecated;
+  } catch {}
+  const install = findGlobalInstall(root, env);
+  Object.assign(state, readState(file), {
+    attempted: String(now),
+    checked: String(now),
+    latest,
+    deprecated,
+    deprecatedVersion: deprecated ? current : "",
+    command: install ? installCommand(install.manager, `${pkg}@latest`) : "",
+  });
+  const onDisk = versionAt(root) ?? current;
+  if (
+    auto &&
+    install &&
+    compareVersions(latest, current) > 0 &&
+    compareVersions(latest, onDisk) > 0 &&
+    state.installed !== latest &&
+    canUpdate(install)
+  ) {
+    const done = installInBackground(install, `${pkg}@${latest}`, file, env);
+    if (done === true) {
+      state.installed = latest;
+      delete state.failed;
+    } else if (done) state.failed = `${now} ${done}`;
+  }
+  writeState(file, state);
+  return state;
+}
+
+/** true, an error message, or null when another install holds the lock. */
+function installInBackground(install, spec, file, env) {
+  const lock = `${file}.install-lock`;
+  try {
+    const age = Date.now() - statSync(lock).mtimeMs;
+    if (age < 10 * 60 * 1000) return null;
+    unlinkSync(lock);
+  } catch {}
+  let fd;
+  try {
+    fd = openSync(lock, "wx");
+  } catch {
+    return null;
+  }
+  try {
+    const [cmd, ...args] = installCommand(install.manager, spec).split(" ");
+    const r = spawnSync(cmd, args, { stdio: "ignore", shell: process.platform === "win32", timeout: 5 * 60 * 1000, windowsHide: true, env });
+    return r.status === 0 ? true : `${cmd} exited with ${r.status ?? r.signal ?? r.error?.message}`;
+  } finally {
+    closeSync(fd);
+    try {
+      unlinkSync(lock);
+    } catch {}
+  }
+}
+
+/** The notice for this run, or null. Only for a global install (a `command` to give). */
+export function noticeFor({ tool, current, state }) {
+  if (!set(state.command)) return null;
+  const lines = [];
+  if (set(state.deprecated) && state.deprecatedVersion === current) {
+    lines.push(`${tool} ${current} is deprecated: ${state.deprecated}`);
+  }
+  if (set(state.installed) && compareVersions(state.installed, current) > 0) {
+    lines.push(`${tool} ${state.installed} is installed; it runs from the next start (this is ${current}).`);
+  } else if (set(state.latest) && compareVersions(state.latest, current) > 0) {
+    lines.push(`${tool} ${state.latest} is available (this is ${current}). Update: ${state.command}`);
+  } else if (lines.length) {
+    lines.push(`Update: ${state.command}`);
+  }
+  if (!lines.length) return null;
+  lines.push(`(${envName(tool)}_UPDATES=off turns these notices off.)`);
+  return lines.join("\n");
+}
+
+/** Starts `updates.mjs check …` with `runtime`, detached: the command does not wait for it. */
+export function spawnCheck({ runtime, script, pkg, tool, current, root, auto, env = process.env }) {
+  try {
+    const args = [script, "check", "--package", pkg, "--tool", tool, "--current", current, "--root", root];
+    if (auto) args.push("--auto");
+    spawn(runtime, args, { detached: true, stdio: "ignore", windowsHide: true, env }).unref();
+  } catch {}
+}
+
+/**
+ * For the package's JavaScript: call once at start.
+ *   onStart({ pkg: "slack-hub", tool: "slack-hub", from: import.meta.url, level: "notify" })
+ * Starts a background check when one is due, and prints the notice (if any)
+ * when the process exits. Does nothing for a checkout or a project's copy.
+ */
+export function onStart({ pkg, tool, from, level: fallback = "notify", interval = DAY, env = process.env }) {
+  try {
+    const lvl = level(tool, fallback, env);
+    if (lvl === "off") return;
+    const root = packageRoot(from, pkg);
+    if (!installedCopy(root)) return;
+    const current = versionAt(root);
+    if (!current) return;
+    const file = stateFile(tool, env);
+    const state = readState(file);
+    if (due(state, Date.now(), interval)) {
+      writeState(file, { ...state, attempted: String(Date.now()) });
+      spawnCheck({ runtime: process.execPath, script: path.join(root, "updates.mjs"), pkg, tool, current, root, auto: lvl === "auto", env });
+    }
+    if (!process.stderr.isTTY) return;
+    // Worked out when printed, from the state as it is then: the run may have
+    // upgraded, or a background install may have finished meanwhile.
+    process.once("exit", () => {
+      try {
+        const now = readState(file);
+        if (now.notified === now.checked) return;
+        const text = noticeFor({ tool, current, state: now });
+        if (!text) return;
+        process.stderr.write(`${text}\n`);
+        writeState(file, { ...now, notified: now.checked });
+      } catch {}
+    });
+  } catch {}
+}
+
+/**
+ * For long-running processes (level U2). Every `every` (an hour by default)
+ * it looks at the shared state: when a check is due by `interval` (the same
+ * schedule as every other run of the tool), it starts `updates.mjs check`
+ * detached, so the process never waits on the network or on an install, even
+ * at level auto. Each new notice goes to `onNotice` (a log line, a status
+ * badge), worked out for the version THIS process runs: once the package on
+ * disk is newer, it says the new version runs from the next start. Returns a
+ * function that stops it.
+ */
+export function watch({ pkg, tool, from, level: fallback = "notify", interval = DAY, every = 60 * 60 * 1000, onNotice, env = process.env }) {
+  const root = packageRoot(from, pkg);
+  const running = root && versionAt(root);
+  if (level(tool, fallback, env) === "off" || !installedCopy(root) || !running) return () => {};
+  const file = stateFile(tool, env);
+  let last = "";
+  const tick = () => {
+    try {
+      const lvl = level(tool, fallback, env);
+      if (lvl === "off") return;
+      const state = readState(file);
+      if (due(state, Date.now(), interval)) {
+        writeState(file, { ...state, attempted: String(Date.now()) });
+        spawnCheck({ runtime: process.execPath, script: path.join(root, "updates.mjs"), pkg, tool, current: running, root, auto: lvl === "auto", env });
+      }
+      const view = { ...state };
+      const onDisk = versionAt(root);
+      if (onDisk && compareVersions(onDisk, running) > 0 && compareVersions(onDisk, view.installed || "0") > 0) view.installed = onDisk;
+      const text = noticeFor({ tool, current: running, state: view });
+      if (text && text !== last) {
+        last = text;
+        onNotice(text);
+      }
+    } catch {}
+  };
+  const timer = setInterval(tick, every);
+  timer.unref?.();
+  tick();
+  return () => clearInterval(timer);
+}
+
+// ─── `<tool> upgrade` ─────────────────────────────────────────────────────
+
+/**
+ * `<tool> upgrade [--check] [--to <version>]`. Returns the exit code.
+ * The package's JavaScript calls it for its `upgrade` command; the native
+ * binary starts `updates.mjs upgrade …`, which calls it.
+ */
+export async function upgrade({
+  pkg,
+  tool,
+  current,
+  root,
+  args = [],
+  env = process.env,
+  out = process.stdout,
+  err = process.stderr,
+  fetchImpl = globalThis.fetch,
+}) {
+  const say = (s) => out.write(`${s}\n`);
+  const warn = (s) => err.write(`${s}\n`);
+  const usage = `usage: ${tool} upgrade [--check] [--to <version or dist-tag>]\n  Installs the latest ${tool} (or --to that one) with the package manager that installed this copy.\n  --check only says whether there is a newer version.`;
+  let to = "latest";
+  let checkOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--help" || a === "-h") {
+      say(usage);
+      return 0;
+    } else if (a === "--check") checkOnly = true;
+    else if (a === "--to") to = args[++i] ?? "";
+    else if (a.startsWith("--to=")) to = a.slice(5);
+    else {
+      warn(`${tool} upgrade: unknown option ${a}\n${usage}`);
+      return 2;
+    }
+  }
+  if (!to || !SPEC.test(to) || !NAME.test(pkg)) {
+    warn(`${tool} upgrade: --to takes a version or a dist-tag, e.g. --to 1.2.3`);
+    return 2;
+  }
+  const state = await check({ pkg, tool, current, root, env, timeout: 15000, fetchImpl });
+  const reached = set(state.checked) && state.checked === state.attempted;
+  const install = findGlobalInstall(root, env);
+  const command = installCommand(install?.manager ?? "npm", `${pkg}@${to}`);
+  if (checkOnly) {
+    if (!reached) {
+      warn(`${tool} upgrade: could not reach the registry; this is ${current}.`);
+      return 1;
+    }
+    const newer = compareVersions(state.latest, current) > 0;
+    say(newer ? `${tool} ${state.latest} is available (this is ${current}).` : `${tool} ${current} is the latest version.`);
+    if (set(state.deprecated)) say(`${current} is deprecated: ${state.deprecated}`);
+    if (newer) say(install ? `Update: ${command}` : `Update it where it was installed (${installLabel(root, env)}).`);
+    return 0;
+  }
+  if (!install) {
+    warn(`${tool} upgrade: this copy is ${installLabel(root, env)}, not a global install, so I leave it alone.`);
+    warn(`Update it where it was installed; a global install is updated with one of:`);
+    for (const m of ["bun", "npm", "pnpm"]) warn(`  ${installCommand(m, `${pkg}@${to}`)}`);
+    return 1;
+  }
+  if (to === "latest" && reached && compareVersions(state.latest, current) <= 0) {
+    say(`${tool} ${current} is the latest version.`);
+    return 0;
+  }
+  if (!canUpdate(install)) {
+    warn(`${tool} upgrade: ${path.dirname(install.root)} is not writable by you. Run: ${command}`);
+    return 1;
+  }
+  warn(`Running: ${command}`);
+  const [cmd, ...rest] = command.split(" ");
+  const r = spawnSync(cmd, rest, { stdio: "inherit", shell: process.platform === "win32", env });
+  if (r.status === 0) {
+    // Installed: the notice of this run would only repeat it.
+    const file = stateFile(tool, env);
+    const now = readState(file);
+    writeState(file, { ...now, installed: to === "latest" ? state.latest ?? "" : to, notified: now.checked ?? "" });
+  }
+  return r.status ?? 1;
+}
+
+// ─── `node updates.mjs <check|upgrade> …` ─────────────────────────────────
+
+function option(args, name) {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+async function main(argv) {
+  const [action, ...args] = argv;
+  const pkg = option(args, "--package");
+  const tool = option(args, "--tool") ?? pkg;
+  const current = option(args, "--current");
+  const root = option(args, "--root") ?? path.dirname(fileURLToPath(import.meta.url));
+  if (!pkg || !tool || !current) {
+    process.stderr.write("usage: updates.mjs <check|upgrade> --package <name> --current <version> [--tool <name>] [--root <dir>] …\n");
+    return 2;
+  }
+  if (action === "check") {
+    await check({ pkg, tool, current, root, auto: args.includes("--auto") });
+    return 0;
+  }
+  if (action === "upgrade") {
+    const known = new Set(["--package", "--tool", "--current", "--root"]);
+    const rest = args.filter((a, i) => !known.has(a) && !known.has(args[i - 1]));
+    return upgrade({ pkg, tool, current, root, args: rest });
+  }
+  process.stderr.write(`updates.mjs: unknown action ${action}\n`);
+  return 2;
+}
+
+// Run only as `node updates.mjs …`, never when bundled into another file.
+const self = fileURLToPath(import.meta.url);
+if (path.basename(self) === "updates.mjs" && process.argv[1] && realpathOr(process.argv[1]) === realpathOr(self)) {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    () => process.exit(1),
+  );
+}
