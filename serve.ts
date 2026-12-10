@@ -24,7 +24,7 @@ import {
   migrateLegacyDataDir,
   HOME,
   PASSTHROUGH_ENV_KEYS,
-  resolvePlaywrightCli,
+  playwrightCliArgv,
   readTokenRegistry,
   readChromeProfileCache,
   checkTailscaleServe,
@@ -350,13 +350,7 @@ export function isUnderDir(base: string, candidate: string): boolean {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
-// Tokenize a command string into argv, honoring double-quoted segments so an interpreter
-// path containing spaces (e.g. a quoted Windows "C:\Program Files\…\node.exe") survives.
-// PLAYWRIGHT_CLI is space-joined by the installer; a plain split(" ") would shatter such paths.
-export function splitCommand(cmd: string): string[] {
-  return (cmd.match(/"[^"]*"|\S+/g) ?? []).map(t =>
-    t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t);
-}
+export { splitCommand } from "./rechrome.ts";
 
 /** Why this daemon cannot read Chrome's data folder; reported by /ping so `rech status` shows it. */
 let chromeAccessProblem: string | undefined;
@@ -735,7 +729,7 @@ export async function serve() {
   // Reap idle --isolate sessions so single-shot OAuth/login drives don't leak browser contexts.
   adoptOrphanedIsoSessions();
   setInterval(() => {
-    const [bin, ...binArgs] = splitCommand(resolvePlaywrightCli());
+    const [bin, ...binArgs] = playwrightCliArgv();
     reapIdleIsoSessions(bin, binArgs, workDir);
   }, ISO_REAP_INTERVAL_MS);
 
@@ -855,7 +849,7 @@ export async function serve() {
     closeSession: id => {
       if (!sessionOwners.has(id) && !liveSessions().has(id)) return false;
       sessionOwners.delete(id);
-      const [bin, ...binArgs] = splitCommand(resolvePlaywrightCli());
+      const [bin, ...binArgs] = playwrightCliArgv();
       try { Bun.spawn([bin, ...binArgs, "close", `-s=${id}`], { cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true, env: playwrightCliEnv() }); } catch {}
       log(`closed session ${id} from the web UI`);
       return true;
@@ -1039,7 +1033,7 @@ export async function serve() {
         const target = [...recentSessions.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
         if (!target)
           return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem });
-        const [pbin, ...pbinArgs] = splitCommand(resolvePlaywrightCli());
+        const [pbin, ...pbinArgs] = playwrightCliArgv();
         const probe = Bun.spawn([pbin, ...pbinArgs, "tab-list", `-s=${target}`], {
           cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore",
           windowsHide: true,
@@ -1200,7 +1194,7 @@ export async function serve() {
 
       // daemonInstall bakes PLAYWRIGHT_CLI into the daemon env; resolvePlaywrightCli() is the
       // fallback for a standalone `serve` (it re-runs the same env > fork > @playwright/cli > legacy chain).
-      const [bin, ...binArgs] = splitCommand(resolvePlaywrightCli());
+      const [bin, ...binArgs] = playwrightCliArgv();
 
       if (filteredArgs.length === 0) {
         filteredArgs.push("--help");
@@ -1987,7 +1981,7 @@ export async function serve() {
     appliedShares = fingerprint;
     // A revoked share or a removed device loses its browser sessions too.
     if (dropped.length) {
-      const [bin, ...binArgs] = splitCommand(resolvePlaywrightCli());
+      const [bin, ...binArgs] = playwrightCliArgv();
       for (const [session, o] of dropped) {
         sessionOwners.delete(session);
         try { Bun.spawn([bin, ...binArgs, "close", `-s=${session}`], { cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true, env: playwrightCliEnv() }); } catch {}

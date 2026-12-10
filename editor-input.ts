@@ -17,6 +17,21 @@ export function sessionArgs(argv: readonly string[]) {
   return {options, args};
 }
 
+export function pasteHelp(argv: readonly string[]): string | undefined {
+  const [command, ...rest] = sessionArgs(argv).args;
+  if (command !== "paste") return;
+  for (const arg of rest) {
+    if (arg === "--") return;
+    if (arg === "--help" || arg === "-h") return [
+      "Usage: rech paste [--markdown] [--] <text>",
+      "       rech paste [--markdown] < input.txt",
+      "",
+      "Paste into the focused editor. --markdown also supplies text/markdown.",
+      "Use -- to paste literal option text, for example: rech paste -- --help",
+    ].join("\n");
+  }
+}
+
 // Only declared options acquire option semantics. Everything following -- stays positional.
 function commandParser(rest: readonly string[]) {
   // A dash followed by whitespace (a Markdown bullet) is a literal token, even without --.

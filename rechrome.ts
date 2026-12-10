@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { editorWire, parseEditor, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { editorWire, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
 import { uploadParts, UPLOAD_USAGE, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
@@ -18,7 +18,7 @@ import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
 import { isIP, isIPv4 } from "net";
-import { join, basename, dirname, resolve } from "path";
+import { join, basename, dirname, resolve, isAbsolute, sep } from "path";
 import { pathToFileURL } from "url";
 import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
@@ -2992,17 +2992,34 @@ export function playwrightCliIsUsable(jsEntry: string): boolean {
 // Candidates 2–3 must also pass playwrightCliIsUsable(), so a present-but-broken one falls through.
 // lib/ stays ahead of vendor/ on purpose: a dev who built the fork wants their patched core, not
 // the (possibly older) vendor-src snapshot that `prepare` unpacks into vendor/.
-// A resolved .js entry is run through `node` on Windows (which can't exec a .js by shebang) and
-// bare on POSIX (its `#!/usr/bin/env node` shebang runs it under node, which the relay handshake
-// needs — see daemonInstall). serve splits the result on spaces into argv.
 export function resolvePlaywrightCli(root: string = import.meta.dir): string {
   if (process.env.PLAYWRIGHT_CLI) return process.env.PLAYWRIGHT_CLI;
   const jsEntry = [
     join(root, "lib/playwright-cli/playwright-cli.js"),
     join(root, "vendor/playwright-cli/playwright-cli.js"),
   ].filter(existsSync).find(playwrightCliIsUsable);
-  if (jsEntry) return IS_WINDOWS ? `node ${jsEntry}` : jsEntry;
+  if (jsEntry) return jsEntry;
   return "playwright-cli-multi-tab";
+}
+
+// Tokenize a command string into argv, honoring double-quoted segments so an interpreter
+// path containing spaces (e.g. a quoted Windows "C:\Program Files\…\node.exe") survives.
+// PLAYWRIGHT_CLI is space-joined by the installer; a plain split(" ") would shatter such paths.
+export function splitCommand(cmd: string): string[] {
+  return (cmd.match(/"[^"]*"|\S+/g) ?? []).map(t =>
+    t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t);
+}
+
+// Old managed daemons saved the bare wrapper path on POSIX and "node <path>" on
+// Windows. Keep the whole path as one argument, even under a directory with spaces.
+export function playwrightCliArgv(command: string = resolvePlaywrightCli()): string[] {
+  const raw = command.startsWith("node ") ? command.slice(5) : command;
+  const entry = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+  if (isAbsolute(entry) && ["lib", "vendor"].some(dir =>
+    entry.endsWith(sep + join(dir, "playwright-cli", "playwright-cli.js"))) && existsSync(entry)) {
+    return ["node", entry];
+  }
+  return splitCommand(command);
 }
 
 /**
@@ -3078,9 +3095,7 @@ export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: 
   // not bun: the cliDaemon inherits its parent's runtime (spawned via process.execPath), and the
   // extension-bridge relay's WebSocket handshake hangs under Bun (the extension WS connects but
   // `extension.initialized` never completes) — under node it completes, matching the POSIX shebang.
-  // serve splits PLAYWRIGHT_CLI on spaces into argv, so on Windows we use bare `node` (the node
-  // path lives under "Program Files" and contains a space); node must be on the daemon's PATH, same
-  // as the shebang's `env node` assumption. The repo / install paths contain no spaces.
+  // The daemon resolves this saved path to a Node invocation on every platform.
   const resolvedPlaywrightCli = resolvePlaywrightCli();
 
   // Environment the managed `serve` process must run with.
@@ -3295,7 +3310,7 @@ async function trayCommand(sub?: string): Promise<void> {
 // SQLite) loses the seeded token, so the extension mints a new one and the bridge never connects.
 export function relayChromiumRevision(cli: string = resolvePlaywrightCli()): string | null {
   try {
-    const entry = cli.split(" ").pop()!;
+    const entry = playwrightCliArgv(cli).at(-1)!;
     let dir = dirname(createRequire(entry).resolve("playwright-core/lib/tools/cli-client/program"));
     for (let i = 0; i < 8 && dir !== dirname(dir); i++, dir = dirname(dir)) {
       const browsers = join(dir, "browsers.json");
@@ -5623,6 +5638,13 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
 
 export async function runRechromeCli(args = process.argv.slice(2)) {
   const cmd = args[0]?.toLowerCase();
+
+  const usage = pasteHelp(args);
+  if (usage) {
+    console.log(usage);
+    envWatcher?.close();
+    return;
+  }
 
   const handlers: RechHandlers = {
     serve: async (action) => {
