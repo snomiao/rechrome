@@ -931,6 +931,12 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
     if env.vars.keys().any(|k| gate::proxy_variable(k)) || env.from_files.iter().any(|k| gate::bun_variable(k) || k == "FORCE_COLOR") || std::env::var_os("PATH").is_none() {
         return Err(Stop::HandBack);
     }
+    // Paste help is local, even on a machine with no configured daemon.
+    let mut options = argv.iter().map(String::as_str).take_while(|&arg| arg != "--");
+    if options.find(|arg| !arg.starts_with("-s=")) == Some("paste")
+        && options.any(|arg| matches!(arg, "--help" | "-h")) {
+        return Err(Stop::HandBack);
+    }
     let Some(raw) = env.truthy("RECHROME_URL").map(String::from) else {
         js_fallback::commit();
         let _ = std::io::stderr().write_all(format!("{NOT_CONNECTED}\n").as_bytes());

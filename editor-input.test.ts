@@ -1,9 +1,17 @@
 import { expect, test } from "bun:test";
-import { parseEditor, editorWire, sessionArgs } from "./editor-input.ts";
+import { parseEditor, editorWire, pasteHelp, sessionArgs } from "./editor-input.ts";
 import { authorizeProfileRequest } from "./listeners.ts";
 import { auditArgs } from "./audit.ts";
 const listener = {name:"fixture",host:"127.0.0.1",port:18201,key:"fixture",profiles:["qa"]};
 const body = (args:string[]) => ({args,identity:{key:"fixture",profile:"qa"}});
+test("paste help accepts both flags and leaves text after -- alone", () => {
+  for (const args of [["paste","--help"], ["-s=qa","paste","--markdown","-h"]]) {
+    expect(pasteHelp(args)).toContain("rech paste [--markdown]");
+  }
+  expect(pasteHelp(["paste","--","--help"])).toBeUndefined();
+  expect(parseEditor(["paste","--","--help"])?.values).toEqual(["--help"]);
+  expect(pasteHelp(["pw","paste","--help"])).toBeUndefined();
+});
 test("editor positionals, options and end of options survive the scoped boundary", () => {
   for (const [original, expected] of [
     [["type","- Markdown"],["type","--","- Markdown"]],

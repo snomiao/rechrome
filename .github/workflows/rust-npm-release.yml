@@ -63,6 +63,7 @@ jobs:
       # is sent). The parity job proves them, behind rs/parity/with-stub.mjs.
       smoke: rech --version
       smoke-extra: |
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
         [native:linux,darwin] [handback:win32] rech --version => .
         [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
@@ -80,6 +81,7 @@ jobs:
         rechrome --help => rechrome (rech)
       smoke-node-only: |
         rech --version
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
         [handback] [127] rech snapshot => requires Bun
       smoke-bun-only: |
@@ -103,6 +105,7 @@ jobs:
       # follow stops the release here.
       parity: >-
         bun install
+        && bun test resolve-cli.test.ts editor-input.test.ts
         && node rs/parity/cases.mjs --check
         && case "$RUSTIFY_PLATFORM" in win32*) true ;; *)
         bun rs/gen/unicode.mjs --check
