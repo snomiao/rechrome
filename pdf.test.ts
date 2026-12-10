@@ -46,6 +46,9 @@ test("parsePdfArgs: defaults, format normalization, bounds, validation, and wire
     pageRanges: "1-3, 5",
   });
 
+  // Default invocation keeps bare ["pdf"] on the wire (matches Rust client parity)
+  expect(pdfWireArgs(parsePdfArgs(["pdf"]))).toEqual(["pdf"]);
+
   // Wire roundtrip preserves all fields including --no-print-background
   const wire = pdfWireArgs(parsed);
   expect(wire).toContain("--no-print-background");

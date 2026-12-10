@@ -178,7 +178,7 @@ export function pdfWireArgs(opts: PdfOptions): string[] {
   if (opts.filename !== undefined) out.push(`--filename=${opts.filename}`);
   if (opts.format !== undefined) out.push(`--format=${opts.format}`);
   if (opts.landscape) out.push("--landscape");
-  out.push(opts.printBackground ? "--print-background" : "--no-print-background");
+  if (!opts.printBackground) out.push("--no-print-background");
   if (opts.preferCssPageSize) out.push("--prefer-css-page-size");
   if (opts.scale !== undefined) out.push(`--scale=${opts.scale}`);
   if (opts.margin !== undefined) out.push(`--margin=${opts.margin}`);
