@@ -6,7 +6,7 @@ import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialFo
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
-import { appendAudit, auditArgs, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
+import { appendAudit, auditArgs, maskUrl, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
 import { createConnection } from "node:net";
 import { windowsSessionWarning } from "./daemon-manager.ts";
@@ -41,6 +41,7 @@ import {
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
+import { parsePdfWire, exportPdfOnSession } from "./pdf.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
@@ -1317,6 +1318,30 @@ export async function serve() {
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           log(`exit: 1 | network: ${message.split("\n")[0]}`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+        }
+      }
+
+      if (filteredArgs[0] === "pdf") {
+        try {
+          const options = parsePdfWire(filteredArgs);
+          const { file: savedName, bytes, url } = await exportPdfOnSession({
+            socketRoot: tmpSocketRoot(),
+            session: namespacedSession,
+            cwd: runWorkDir,
+            options,
+          });
+          if (url) rec.url = maskUrl(url);
+          log(`exit: 0 | pdf ${savedName} (${bytes} bytes)`);
+          return Response.json({
+            status: 0,
+            stdout: `[rech] pdf: saved ${savedName} (${bytes} bytes)\n`,
+            stderr: "",
+            files: [(outputPrefix + savedName).replaceAll("\\", "/")],
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          log(`exit: 1 | pdf: ${message.split("\n")[0]}`);
           return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
         }
       }

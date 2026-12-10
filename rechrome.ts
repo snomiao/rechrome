@@ -13,6 +13,7 @@ import { readExtensionTokenFromProfile } from "./extension-token.ts";
 import { redact } from "./redact.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
+import { PDF_USAGE, parsePdfArgs, pdfHelp, pdfWireArgs } from "./pdf.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
@@ -2399,6 +2400,16 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       args = [...args.filter(a => a.startsWith("-s=")), ...nwire];
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${NETWORK_USAGE}`);
+      process.exit(2);
+    }
+  }
+  if (args[cmdIdx] === "pdf") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(PDF_USAGE); process.exit(0); }
+    try {
+      const pwire = pdfWireArgs(parsePdfArgs(args.slice(cmdIdx)));
+      args = [...args.filter(a => a.startsWith("-s=")), ...pwire];
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${PDF_USAGE}`);
       process.exit(2);
     }
   }
@@ -5406,6 +5417,8 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
                      permission; mjpeg if the host has no ffmpeg
   rech record [--seconds <n>] [...]
                      the same in one call: record n seconds (max 60) and return the file
+  rech pdf [--filename=<name.pdf>] [--format=<A4|Letter|...>] [--landscape] [--no-print-background] [...]
+                     export the active tab as a PDF via CDP Page.printToPDF (default: print-background on)
   rech audio install <url>       Install an origin-pinned virtual microphone and silent output bridge
   rech audio --help              Feed a local PCM WAV, capture output, and save ordered WebM files
   rech pw <args>     forward verbatim to playwright-cli, e.g. \`rech pw --version\`
@@ -5639,7 +5652,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
 export async function runRechromeCli(args = process.argv.slice(2)) {
   const cmd = args[0]?.toLowerCase();
 
-  const usage = pasteHelp(args);
+  const usage = pasteHelp(args) ?? pdfHelp(args);
   if (usage) {
     console.log(usage);
     envWatcher?.close();
