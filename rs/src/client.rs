@@ -28,6 +28,10 @@
 //!
 //! On Linux and macOS (see `DAEMON_NATIVE`); on Windows a command with a
 //! RECHROME_URL goes back to the JavaScript before anything is sent.
+//!
+//! The request carries this rech's version and protocol, and a daemon that
+//! answers with another version is named once, with what to do (peer.rs), as
+//! rechrome.ts does.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,7 +45,8 @@ use crate::http::{self, Fetch, Request};
 use crate::identity::{self, basename, Identity};
 use crate::js_fallback::{self, HandBack};
 use crate::json::{self, JsStr, Value};
-use crate::jsstr::{js_units, lossy, quote_str, trim, trim_str, units};
+use crate::jsstr::{js_units, lossy, quote, quote_str, trim, trim_str, units};
+use crate::peer;
 use crate::redact;
 use crate::url::RechUrl;
 
@@ -104,6 +109,11 @@ pub struct Client {
     warned: bool,
     committed: bool,
     held: Vec<u8>,
+    /// rechromeVersion(), which every request carries.
+    ours: Vec<u16>,
+    home: String,
+    /// The version notices said in this run (sayOnce's noticesSaid).
+    noticed: Vec<String>,
 }
 
 impl Client {
@@ -217,7 +227,10 @@ impl Client {
         }
         body.push_str("},\"env\":{");
         body.push_str(&self.request_env(profile).iter().map(|(k, v)| format!("{}:{}", quote_str(k), quote_str(v))).collect::<Vec<_>>().join(","));
-        body.push_str("}}");
+        // ...versionFields(rechromeVersion())
+        body.push_str("},\"version\":");
+        body.push_str(&quote(&self.ours));
+        body.push_str(&format!(",\"protocol\":{}}}", peer::PROTOCOL));
         // Checked in browser_command before anything ran.
         let Some((service, target)) = self.url.service_url("run") else { return Err(self.decline()) };
         let host_port = self.url.host_port();
@@ -292,7 +305,10 @@ impl Client {
         let Some(body) = http::decode_body(&headers, &body) else { return Err(self.decline()) };
         let text = decode_text(&body);
         match json::parse(&text) {
-            Some(value) => Ok(value),
+            Some(value) => {
+                self.note_daemon_version(&value);
+                Ok(value)
+            }
             None => {
                 let (service, _) = self.url.service_url("run").ok_or(Stop::Exit(1))?;
                 let all = units(&text);
@@ -305,6 +321,32 @@ impl Client {
                 Err(Stop::Exit(1))
             }
         }
+    }
+
+    /// noteDaemonVersion(url, answer): a daemon that runs another rechrome is
+    /// named once (sayOnce), with how to bring the two in line. The binary's
+    /// daemon is always another machine's.
+    fn note_daemon_version(&mut self, answer: &Value) {
+        let daemon = peer::peer_version_of(answer);
+        let ours = lossy(&self.ours);
+        let Some(theirs) = daemon.version.clone() else { return };
+        if peer::version_order(&daemon, &ours) == 0 {
+            return;
+        }
+        let host_port = format!("{}:{}", self.url.host, self.url.port_number());
+        let key = format!("{host_port} {theirs} {ours}");
+        let Some(notice) = peer::daemon_version_notice(&daemon, &ours, &format!("at {host_port}")) else { return };
+        if self.noticed.contains(&key) {
+            return;
+        }
+        self.noticed.push(key.clone());
+        let file = Path::new(&self.home).join(".rechrome").join("version-notices.txt");
+        let notices = peer::Notices::read(&file);
+        if notices.said(&key) {
+            return;
+        }
+        self.error_line(&notice);
+        notices.remember(&file, &key);
     }
 
     /// fetch() rejected (its 70 s signal fired, the connection was refused
@@ -967,6 +1009,7 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
         return Err(Stop::HandBack);
     }
     let bun = redact::find_bun().ok_or(Stop::HandBack)?;
+    let ours = crate::version::own(root)?;
 
     let mut rest: Vec<String> = argv.to_vec();
     let separator = args::separator_index(&rest);
@@ -986,7 +1029,7 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
     let mut run_args = forwarded;
     run_args.extend(rest);
 
-    let mut client = Client { env, url, root: root.to_path_buf(), bun, cwd: cwd.to_string(), override_profile, warned: false, committed: false, held: Vec::new() };
+    let mut client = Client { env, url, root: root.to_path_buf(), bun, cwd: cwd.to_string(), override_profile, warned: false, committed: false, held: Vec::new(), ours, home: home.to_string(), noticed: Vec::new() };
     client.run(run_args, separator.is_some(), false)
 }
 

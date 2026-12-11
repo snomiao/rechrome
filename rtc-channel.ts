@@ -1,6 +1,7 @@
 // What both ends of a WebRTC connection share, with no Node imports: the invite page
 // (public/invite.js) runs this too. See webrtc.ts for the overall design.
 import { CONFIRM_TIMEOUT_MS, FLAG_CONFIRM, MAX_CHUNK, deriveDirKeys, newRecvState, newSendState, open, pack, randomHex, seal, unpack, type RecvState, type SendState } from "./e2e.ts";
+import { peerVersionOf, type PeerVersion } from "./peer-version.ts";
 
 export const SIGNAL_PROTO = "rech-signal-1";
 const PING = '{"type":"ping"}';
@@ -40,8 +41,11 @@ export class SealedChannel {
   private fragments: Uint8Array[] = [];
   private fragmentSize = 0;
   private peerFragments = false;
+  /** The peer's version and protocol, from its confirm frame (empty for a peer that sends none). */
+  peer: PeerVersion = {};
 
-  constructor(private dc: any, private role: Role) {
+  /** `me`: this side's version and protocol, sent in its confirm frame. */
+  constructor(private dc: any, private role: Role, private me: PeerVersion = {}) {
     dc.binaryType = "arraybuffer";
     dc.onmessage = (e: { data: ArrayBuffer | Uint8Array | string }) => {
       this.recvChain = this.recvChain.then(() => this.receive(e.data)).catch(() => this.close());
@@ -62,7 +66,7 @@ export class SealedChannel {
       this.confirmWaiters.push(resolve);
       setTimeout(() => resolve(false), CONFIRM_TIMEOUT_MS);
     });
-    void this.sendFrame({ t: "confirm", nonce: randomHex(16), proto: "rech-e2e-1", fragments: true }, FLAG_CONFIRM);
+    void this.sendFrame({ t: "confirm", nonce: randomHex(16), proto: "rech-e2e-1", fragments: true, ...this.me }, FLAG_CONFIRM);
     return done;
   }
 
@@ -106,6 +110,7 @@ export class SealedChannel {
       // same DTLS transcript (no relay in the middle); the transcript makes it unreplayable.
       if (frame?.t !== "confirm") return this.close();
       this.peerFragments = frame.fragments === true;
+      this.peer = peerVersionOf(frame);
       this.confirmed = true;
       for (const w of this.confirmWaiters.splice(0)) w(true);
       return;
@@ -127,6 +132,7 @@ export class SealedChannel {
 }
 
 // Wire frames inside the sealed channel:
+//   both, first   : {t:"confirm", nonce, proto, fragments, version?, protocol?} (peer-version.ts)
 //   client → host : {t:"req", id, method, path, ct?, body?} | {t:"abort", id}
 //   host → client : {t:"res", id, status, ct} | {t:"data", id, b64} | {t:"end", id, error?}
 
@@ -134,7 +140,9 @@ export class SealedChannel {
 export class SignalSocket {
   ws?: WebSocket;
   private timer?: ReturnType<typeof setInterval>;
-  constructor(private url: string, private hello: { role: Role; auth: string }, private onMessage: (m: any) => void, private onClose: (code: number, reason: string) => void) {}
+  /** `hello` may carry this side's version and protocol (peer-version.ts), and `page` for the
+   *  share and settings pages; a relay ignores what it doesn't know. */
+  constructor(private url: string, private hello: { role: Role; auth: string; version?: string; protocol?: number; page?: string }, private onMessage: (m: any) => void, private onClose: (code: number, reason: string) => void) {}
   open(): Promise<void> {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(this.url, [SIGNAL_PROTO]);

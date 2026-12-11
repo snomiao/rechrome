@@ -5,8 +5,10 @@
 // #?base=… so a reload stays on that machine) and traded for the key (redeemAdmin) once the person
 // confirms.
 import { adminLink, parseAdminLink } from "../../admin-client";
+import { compareVersions } from "../../peer-version";
 
-export type Machine = { id: string; base: string; token: string; label: string; grant?: string; host?: string; machine?: string; addedAt: number; lastUsed?: number };
+/** `version`: the machine's rechrome when this page last reached it (daemons that say). */
+export type Machine = { id: string; base: string; token: string; label: string; grant?: string; host?: string; machine?: string; addedAt: number; lastUsed?: number; version?: string };
 
 const KEY = "rech-admin-machines";
 const CURRENT = "rech-admin-current";
@@ -53,6 +55,17 @@ export function browserName(): string {
   const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
   const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
   return os ? `${browser} on ${os}` : browser;
+}
+
+/** The newest rechrome among these machines: the page has no release version of its own (the site
+ *  serves it), so a machine is marked older than the newest one this browser manages. */
+export function newestVersion(machines: Pick<Machine, "version">[]): string | undefined {
+  let newest: string | undefined;
+  for (const { version } of machines) {
+    if (!version || compareVersions(version, version) === null) continue; // not a release
+    if (!newest || compareVersions(version, newest)! > 0) newest = version;
+  }
+  return newest;
 }
 
 export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");

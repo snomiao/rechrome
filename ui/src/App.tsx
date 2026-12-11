@@ -10,6 +10,7 @@ import { Control } from "./views/Control";
 import { Admin } from "./views/Admin";
 import { Audit } from "./views/Audit";
 import { Machines } from "./views/Machines";
+import { PROTOCOL } from "../../peer-version";
 
 const TABS = [
   { id: "shares", label: "Shares" },
@@ -51,8 +52,8 @@ export function App() {
   return <Panel failure={(f, retry) => mode === "dev" && f.status === 401 ? <NeedsKey /> : <div className="banner bad">Can't reach the daemon: {f.message}. {retry}</div>} />;
 }
 
-/** The settings themselves, for whatever machine api() currently talks to. */
-function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failure, retry: ReactNode) => ReactNode }) {
+/** The settings themselves, for whatever machine api() currently talks to. `onState`: each state read. */
+function Panel({ switcher, failure, onState }: { switcher?: ReactNode; failure: (f: Failure, retry: ReactNode) => ReactNode; onState?: (state: State) => void }) {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState<Failure | null>(null);
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -62,9 +63,9 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
   const { notify, toastView } = useToast();
 
   const refresh = useCallback(async () => {
-    try { setState(await api<State>("GET", "state")); setError(null); }
+    try { const next = await api<State>("GET", "state"); setState(next); setError(null); onState?.(next); }
     catch (e) { setError({ status: e instanceof ApiError ? e.status : 0, message: e instanceof Error ? e.message : String(e) }); }
-  }, []);
+  }, [onState]);
 
   useEffect(() => {
     void refresh();
@@ -94,6 +95,7 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
         <div className="meta muted">{state ? `v${state.version}` : ""}</div>
       </header>
       {banner}
+      {state && <ProtocolBanner state={state} />}
       {state?.chromeAccessProblem && <div className="banner warn">{state.chromeAccessProblem}</div>}
       <main>
         {!state ? <p className="empty">{error ? "Not connected." : "Loading…"}</p> : (
@@ -109,6 +111,14 @@ function Panel({ switcher, failure }: { switcher?: ReactNode; failure: (f: Failu
       {toastView}
     </div>
   );
+}
+
+/** The machine speaks another protocol than this page (peer-version.ts): say which side to update. */
+function ProtocolBanner({ state }: { state: State }) {
+  if (state.protocol === undefined || state.protocol === PROTOCOL) return null;
+  return state.protocol < PROTOCOL
+    ? <div className="banner warn">This machine's rechrome ({state.version}) is older than this page. Update it on the machine: <code>rech upgrade</code>, then restart its daemon (Chrome is not touched).</div>
+    : <div className="banner warn">This machine's rechrome ({state.version}) is newer than this page. {inApp ? "Update this app." : "Reload the page."}</div>;
 }
 
 function NeedsKey() {
@@ -185,7 +195,7 @@ function Hosted() {
       // machine (by its random id, not its name, which whoever answers the link chooses). The old
       // key is revoked only once its own machine confirms that id.
       const replaced = r.machine ? list.filter(m => m.base === formatted && m.machine === r.machine) : [];
-      const m: Machine = { id: newId(), base: formatted, token: r.token, label: r.label, grant: r.id, host: r.host, machine: r.machine ?? undefined, addedAt: Date.now() };
+      const m: Machine = { id: newId(), base: formatted, token: r.token, label: r.label, grant: r.id, host: r.host, machine: r.machine ?? undefined, addedAt: Date.now(), ...(typeof r.version === "string" ? { version: r.version } : {}) };
       update([m, ...list.filter(x => !replaced.includes(x))]);
       for (const old of replaced) void revokeIfSameMachine(old, r.machine!);
       setJoining(null);
@@ -249,6 +259,14 @@ function Hosted() {
     return () => { conn.close(); setConnection(null); };
   }, [machine?.id, machine?.token, machine?.base]);
 
+  // The machine's rechrome as it last said, for the Machines list (written only when it changes).
+  const noteState = useCallback((state: State) => {
+    const list = loadMachines();
+    const m = list.find(x => x.id === current);
+    if (!m || typeof state.version !== "string" || m.version === state.version) return;
+    update(list.map(x => x === m ? { ...x, version: state.version } : x));
+  }, [current, update]);
+
   const forget = async (m: Machine) => {
     await revokeOwn(m);
     const list = loadMachines().filter(x => x.id !== m.id);
@@ -287,7 +305,7 @@ function Hosted() {
   }
   if (connected !== machine.id) return null;
   return (
-    <Panel key={machine.id} switcher={switcher} failure={(f, retry) => (
+    <Panel key={machine.id} switcher={switcher} onState={noteState} failure={(f, retry) => (
       <div className="banner bad">
         {f.status === 401 || f.status === 403
           ? <>This browser's key for {machineName(machine)} no longer works: {f.message} <button className="link" onClick={() => void forget(machine)}>Forget it</button>, then open a new link from that machine (<code>rech admin link</code>).</>

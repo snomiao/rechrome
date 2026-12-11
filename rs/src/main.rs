@@ -31,6 +31,7 @@ mod identity;
 mod js_fallback;
 mod json;
 mod jsstr;
+mod peer;
 mod redact;
 mod redact_gen;
 mod token;

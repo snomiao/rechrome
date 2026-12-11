@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { ConnectError, ShareClient, describeFailure, iceAdvice, newDiagnostics } from "./share-client.ts";
 import { newToken, roomAuthOf, roomOf } from "./secret.ts";
+import { PROTOCOL } from "./peer-version.ts";
 
 // The browser side's connection, against a fake signal server and peer: each way it can fail
 // names its step, in words an agent driving the page can repeat to the host.
@@ -57,7 +58,8 @@ test("the signal server only ever sees the room and its auth, never the secret",
   const sig = fakeSignal((_h, ws) => ws.close(4404));
   const e = await fail(new ShareClient(token, "https://s.example/"));
   expect(sig.urls).toEqual([`wss://s.example/${roomOf(token)}`]);
-  expect(sig.sent).toEqual([{ type: "hello", role: "client", auth: roomAuthOf(token) }]);
+  // Beside them, only the page's protocol and that it is a page (peer-version.ts).
+  expect(sig.sent).toEqual([{ type: "hello", role: "client", auth: roomAuthOf(token), protocol: PROTOCOL, page: "share" }]);
   expect(JSON.stringify(sig.sent)).not.toContain(token);
   expect(e.step).toBe("host");
   expect(e.code).toBe("offline");

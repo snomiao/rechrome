@@ -6376,6 +6376,386 @@
       "handback": {
         "win32": "every command goes back to the JavaScript on Windows in this release"
       }
+    },
+    {
+      "name": "r7: an older daemon is named, with what to do",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a newer daemon is named, with what to do",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"clicked\\n\",\"stderr\":\"\",\"version\":\"1.10.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a daemon on another protocol",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"2.0.0\",\"protocol\":2}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a pre-release daemon",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.3.0-rc.1\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: the same version says nothing",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.3.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a daemon that doesn't say says nothing",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a checkout's rech says nothing",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"0.0.0-semantically-released\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: an unknown version says nothing",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0 <b>\",\"protocol\":\"1\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a version that is not a string, and a fractional protocol",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":120,\"protocol\":1.5}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: named once over two requests (open, then goto)",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"existingSession\":true,\"version\":\"1.2.0\",\"protocol\":1}}],\"goto\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"went\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: named once over the extension retry",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Extension connection timeout after 5000ms\\n\",\"version\":\"1.2.0\",\"protocol\":1}},{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"opened\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}],\"close\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: an error answer names it too",
+      "args": [
+        "click",
+        "e99"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":403,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"[rech] nope\\n\",\"error\":\"nope\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: said before, so not again",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}",
+        "PARITY_FILL": "<HOME>/.rechrome/version-notices.txt"
+      },
+      "setup": [
+        "mkdir -p <HOME>/.rechrome && printf 'elsewhere:1 1.0.0 1.3.0\\n127.0.0.1:{port} 1.2.0 1.3.0\\n' > <HOME>/.rechrome/version-notices.txt"
+      ],
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: said for another pair, so said again",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.1\",\"protocol\":1}}]}}",
+        "PARITY_FILL": "<HOME>/.rechrome/version-notices.txt"
+      },
+      "setup": [
+        "mkdir -p <HOME>/.rechrome && printf '127.0.0.1:{port} 1.2.0 1.3.0\\n' > <HOME>/.rechrome/version-notices.txt"
+      ],
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: the notices file keeps the last 32",
+      "args": [
+        "snapshot"
+      ],
+      "setup": [
+        "mkdir -p <HOME>/.rechrome && for i in $(seq 1 40); do echo \"h$i:1 1.0.0 1.3.0\"; done > <HOME>/.rechrome/version-notices.txt"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a notices file that is a directory: said, not remembered",
+      "args": [
+        "snapshot"
+      ],
+      "setup": [
+        "mkdir -p <HOME>/.rechrome/version-notices.txt"
+      ],
+      "after": [
+        "ls -A <HOME>/.rechrome/version-notices.txt",
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a lone surrogate in this rech's version goes in the request as an escape",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0-\\ud800\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a version with a quote in package.json",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0-\\\"x\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
+    },
+    {
+      "name": "r7: a version that is not a string in package.json",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":5}"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "JSON.stringify writes it as it is: handed back before anything is sent"
+    },
+    {
+      "name": "r7: through the client daemon",
+      "args": [
+        "snapshot"
+      ],
+      "skip": {
+        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}",
+        "RECH_NO_CLIENT_DAEMON": null,
+        "RECH_CLIENT_DAEMON_IDLE_MS": "1"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": {
+        "win32": "every command goes back to the JavaScript on Windows in this release"
+      }
     }
   ]
 }

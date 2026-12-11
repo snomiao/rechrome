@@ -11,6 +11,7 @@
 import { base58, parseToken } from "./token.ts";
 import { SealedChannel, SignalSocket, signalSocketUrl } from "./rtc-channel.ts";
 import { randomHex, transcriptHash } from "./e2e.ts";
+import { PROTOCOL } from "./peer-version.ts";
 
 export const ADMIN_PAGE = "https://rechrome.pages.dev/admin/";
 export const DEFAULT_ADMIN_SIGNAL = "https://rechrome.pages.dev/";
@@ -150,7 +151,8 @@ export class RtcAdmin implements AdminConnection {
       const ok = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(); } };
       const timer = setTimeout(() => fail("Timed out connecting over WebRTC: no direct path to the machine (a strict NAT needs TURN on the host)."), this.opts.timeoutMs ?? CONNECT_TIMEOUT_MS);
       const offline = "Nobody is answering: the machine's rech daemon may be down or out of date, or this key was revoked.";
-      sock = new SignalSocket(signalSocketUrl(this.signal, room), { role: "client", auth }, async m => {
+      // The settings page has no release version of its own (the site serves it): its protocol, and that it is a page.
+      sock = new SignalSocket(signalSocketUrl(this.signal, room), { role: "client", auth, protocol: PROTOCOL, page: "admin" }, async m => {
         try {
           if (m.type === "welcome" && m.hostPresent === false) fail(offline);
           else if (m.type === "host-leave" && !this.connected) fail("The machine left before the connection finished.");
@@ -167,7 +169,7 @@ export class RtcAdmin implements AdminConnection {
             })();
             th.catch(e => fail(String(e instanceof Error ? e.message : e)));
             pc.ondatachannel = (e: any) => {
-              const channel = new SealedChannel(e.channel, "client");
+              const channel = new SealedChannel(e.channel, "client", { protocol: PROTOCOL });
               this.channel = channel;
               channel.onFrame = f => this.onFrame(f);
               channel.onClose = () => this.drop();
@@ -243,7 +245,8 @@ export function openAdmin(base: AdminBase, token: string, opts: AdminOptions = {
   return base.kind === "http" ? new HttpAdmin(base.url, token, opts.fetch ?? fetch.bind(globalThis)) : new RtcAdmin(token, base.signal, opts);
 }
 
-export type Redeemed = { token: string; id: string; label: string; host?: string; machine?: string | null };
+/** `version`, `protocol`: the machine's rechrome, from daemons that say (peer-version.ts). */
+export type Redeemed = { token: string; id: string; label: string; host?: string; machine?: string | null; version?: string; protocol?: number };
 
 /** Trade a link's single-use invite for this browser's own admin key. */
 export async function redeemAdmin(base: AdminBase, invite: string, name: string, opts: AdminOptions = {}): Promise<Redeemed> {

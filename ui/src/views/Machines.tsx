@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { fmtAgo, fmtDate } from "../api";
 import { describeAdminBase } from "../../../admin-client";
-import type { Machine } from "../machines";
+import { newestVersion, type Machine } from "../machines";
 import type { Joining } from "../App";
-import { Badge, Button, ConfirmButton, Empty, Field, Section } from "../ui";
+import { Badge, Button, ConfirmButton, Empty, Field, Section, Version } from "../ui";
 
 type Props = {
   machines: Machine[]; current: string | null; joining: Joining | null; wanted: string | null;
@@ -13,6 +13,7 @@ type Props = {
 /** The hosted page's list of machines this browser manages, and how to add one. */
 export function Machines({ machines, current, joining, wanted, onOpen, onForget, onLink }: Props) {
   const [link, setLink] = useState("");
+  const newest = newestVersion(machines);
   return (
     <>
       {joining && (
@@ -37,11 +38,12 @@ export function Machines({ machines, current, joining, wanted, onOpen, onForget,
       <Section title="Machines" hint="The computers this browser manages with rechrome. Each has its own key for this browser, kept in this browser only.">
         {machines.length === 0 ? <Empty>No machines yet. Add one below.</Empty> : (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>Machine</th><th>Reached via</th><th>Added</th><th>Last opened</th><th /></tr></thead>
+            <thead><tr><th>Machine</th><th>Reached via</th><th>rechrome</th><th>Added</th><th>Last opened</th><th /></tr></thead>
             <tbody>{machines.map(m => (
               <tr key={m.id}>
                 <td><strong>{m.host ?? "machine"}</strong>{m.label !== "admin" && <span className="muted"> ({m.label})</span>} {m.id === current && <Badge tone="ok">open</Badge>}</td>
                 <td className="mono">{describeAdminBase(m.base)}</td>
+                <td><Version version={m.version} than={newest} of="your newest machine" /></td>
                 <td title={fmtDate(m.addedAt)}>{fmtAgo(m.addedAt)}</td>
                 <td>{fmtAgo(m.lastUsed)}</td>
                 <td className="actions">

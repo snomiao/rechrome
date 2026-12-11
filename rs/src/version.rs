@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::js_fallback::HandBack;
 use crate::json::{self, Value};
+use crate::jsstr::{js_units, units};
 
 /// `JSON.parse(readFileSync(package.json, "utf8")).version ?? "unknown"`,
 /// "unknown" where that throws. A version that is not a string, which
@@ -22,6 +23,24 @@ pub fn version(root: &Path) -> Result<String, HandBack> {
             Some(_) => Err(HandBack),
         },
         _ => Ok("unknown".into()),
+    }
+}
+
+/// rechromeVersion() as the code units of the string a request carries
+/// (`JSON.stringify` writes a lone surrogate as an escape): "unknown" where
+/// it throws, and a version that is not a string (which `JSON.stringify`
+/// would write as it is) handed back.
+pub fn own(root: &Path) -> Result<Vec<u16>, HandBack> {
+    let Some(bytes) = crate::gate::read_regular(&root.join("package.json"))? else { return Ok(units("unknown")) };
+    let text = String::from_utf8(bytes).map_err(|_| HandBack)?;
+    let Some(value) = json::parse(&text) else { return Ok(units("unknown")) };
+    match value {
+        Value::Obj(_) => match value.get("version") {
+            None | Some(Value::Null) => Ok(units("unknown")),
+            Some(Value::Str(s)) => Ok(js_units(s)),
+            Some(_) => Err(HandBack),
+        },
+        _ => Ok(units("unknown")),
     }
 }
 

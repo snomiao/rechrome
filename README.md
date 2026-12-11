@@ -458,6 +458,15 @@ rech upgrade --to 1.62.0   # a version or a dist-tag
 
 `RECHROME_UPDATES=notify` only tells you, `RECHROME_UPDATES=off` stops checking too; `auto` is the default. `RECHROME_NO_UPDATE_NOTIFIER=1` and `NO_UPDATE_NOTIFIER=1` also turn it off, and it is always off in CI (`CI` set), with `NODE_ENV=test` and under `sudo`. The design: [update levels](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
 
+### Versions between machines
+
+Each rech, daemon and bridge says which rechrome it runs and which protocol it speaks in the first message of every connection: a command's request and the daemon's answer, `/ping`, the WebRTC hello and the encrypted channel's first frame, the settings API. The share and settings pages say their protocol only (the site serves them; they have no release version). A side from before this says nothing and works as before.
+
+- **A command whose daemon runs another version** says so once, on stderr, with what to do. Right after an update that is usually `[rech] this machine's rech daemon runs rechrome 1.61.0, older than this rech (1.62.0). Restart it to run the version installed here: oxmgr restart rechrome (Chrome is not touched).` A host on another machine: `Ask its owner to update it`; a daemon newer than this rech: `Update this rech: rech upgrade`. What was said is kept in `~/.rechrome/version-notices.txt`. The daemon's log says it too, once, when a newer rech talks to it.
+- **Where peers are listed**, each one's version is shown, marked `(older)` when older than this rech: `rech status` (the daemon), `rech session ls` (the rech that drove each session), `rech share devices <share>` (each device's last), and in the settings window and page (Sessions, a share's devices, and the page's Machines list, against your newest machine).
+- **A background helper that speaks another protocol** (one started by another rech version) is not used: a WebRTC bridge is started anew, commands skip the client daemon and go direct, and the old helper exits once idle.
+- **A signal server can refuse old rechrome:** `rech signal serve --min-version 1.62.0` (or `RECH_SIGNAL_MIN_VERSION`), or the `MIN_VERSION` variable of the Cloudflare Worker. Unset, it admits everyone as before. Set, it closes a hello from an older rechrome, or one that doesn't say, with code 4426 and how to update. The share and settings pages (served by the site, with no release version of their own) and a checkout's `0.0.0-…` build are let through. A version check guards against copies that are out of date, not against attackers: it never replaces the share's secret. See [docs/signal-selfhost.md](docs/signal-selfhost.md#protocol-rech-signal-1).
+
 ## Session namespacing
 
 - Default key (`RECH_IDENTITY=worktree`): realpath of the git worktree root (submodules roll up to the outermost superproject; non-git directories use cwd). `git checkout` keeps the same session; two worktrees get two sessions.
@@ -473,7 +482,7 @@ rech upgrade --to 1.62.0   # a version or a dist-tag
 | Path | Contents |
 |---|---|
 | `<project>/.rechrome/` | Project `.env.local` (`RECHROME_URL`, mode `0600`) and `output/` (screenshots, snapshots, downloads, recordings). Git-ignores itself. |
-| `~/.rechrome/` | `profiles.yaml` (auto-migrates `profiles.json`), `listeners.json` (`0600`), `shares.json` (`0600`), `admin.json` (`0600`), `saved-links.json`, `.env.local` (written by `rech connect --global`), `extension/`, `profiles/` (managed QA profiles), `bridges/`, `webrtc/`, `logs/`, `audit.jsonl` (the [audit trail](#audit)) |
+| `~/.rechrome/` | `profiles.yaml` (auto-migrates `profiles.json`), `listeners.json` (`0600`), `shares.json` (`0600`), `admin.json` (`0600`), `saved-links.json`, `.env.local` (written by `rech connect --global`), `extension/`, `profiles/` (managed QA profiles), `bridges/`, `webrtc/`, `logs/`, `audit.jsonl` (the [audit trail](#audit)), `version-notices.txt` ([versions](#versions-between-machines) already named) |
 
 ### `RECHROME_URL` lookup and syntax
 
@@ -514,6 +523,7 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `RECH_HOST` | Legacy bind address before `listeners.json` exists | `127.0.0.1` |
 | `RECH_TLS_CERT`, `RECH_TLS_KEY` | PEM cert/key paths enabling TLS in `rech serve` (auto-renews via `TAILSCALE_BIN` if < 7 days left) | — |
 | `RECH_SIGNAL` | Default WebRTC signal URL for bare `--webrtc` (`--signal` overrides) | `https://rechrome.pages.dev/` |
+| `RECH_SIGNAL_MIN_VERSION` | `rech signal serve`: refuse older rechrome ([versions](#versions-between-machines); `--min-version` overrides) | — (admit all) |
 | `RECH_ICE_SERVERS` | JSON array of STUN/TURN servers replacing the built-in public STUN servers | Built-in public STUN |
 | `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN` | Host Cloudflare TURN credentials for short-lived ICE servers | — |
 | `RECH_BRIDGE_IDLE_MS` | Detached WebRTC bridge idle exit timeout (ms) | `900000` (15 min) |

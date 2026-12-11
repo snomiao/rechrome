@@ -683,6 +683,48 @@ native("r6: the download's target a FIFO with a reader", ["screenshot"], {
 });
 }
 
+// ---- Round 7: versions (peer-version.ts, rs/src/peer.rs). Every request says which rech
+// sent it; a daemon that answers with another version is named once, with what to do, and
+// remembered in ~/.rechrome/version-notices.txt. The stub's answers say a version; the
+// package (PARITY_PACKAGE_JSON) is this rech's.
+{
+const NOTICES = "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true";
+const at = (version, protocol = 1) => ({ version, protocol });
+const pkg = (version) => JSON.stringify({ name: "rechrome", version });
+const versioned = (ours, run, opts = {}) => ({ ...opts, env: { PARITY_PACKAGE_JSON: pkg(ours), PARITY_STUB: stub(run), ...(opts.env ?? {}) }, after: [...(opts.after ?? []), NOTICES] });
+native("r7: an older daemon is named, with what to do", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }));
+native("r7: a newer daemon is named, with what to do", ["click", "e1"], versioned("1.3.0", { "*": [ok("clicked\n", "", 0, at("1.10.0"))] }));
+native("r7: a daemon on another protocol", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("2.0.0", 2))] }));
+native("r7: a pre-release daemon", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.3.0-rc.1"))] }));
+native("r7: the same version says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.3.0"))] }));
+native("r7: a daemon that doesn't say says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n")] }));
+native("r7: a checkout's rech says nothing", ["snapshot"], versioned("0.0.0-semantically-released", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }));
+native("r7: an unknown version says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, { version: "1.2.0 <b>", protocol: "1" })] }));
+native("r7: a version that is not a string, and a fractional protocol", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, { version: 120, protocol: 1.5 })] }));
+native("r7: named once over two requests (open, then goto)", ["open", "x.com"], versioned("1.3.0", { open: [ok("", "", 0, { existingSession: true, ...at("1.2.0") })], goto: [ok("went\n", "", 0, at("1.2.0"))] }));
+native("r7: named once over the extension retry", ["open", "x.com"], versioned("1.3.0", { open: [ok("", "Error: Extension connection timeout after 5000ms\n", 1, at("1.2.0")), ok("opened\n", "", 0, at("1.2.0"))], close: [ok("", "", 0, at("1.2.0"))] }));
+native("r7: an error answer names it too", ["click", "e99"], versioned("1.3.0", { "*": [{ status: 403, json: { status: 1, stdout: "", stderr: "[rech] nope\n", error: "nope", ...at("1.2.0") } }] }));
+native("r7: said before, so not again", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }, {
+  env: { PARITY_FILL: "<HOME>/.rechrome/version-notices.txt" },
+  setup: ["mkdir -p <HOME>/.rechrome && printf 'elsewhere:1 1.0.0 1.3.0\\n127.0.0.1:{port} 1.2.0 1.3.0\\n' > <HOME>/.rechrome/version-notices.txt"],
+}));
+native("r7: said for another pair, so said again", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.2.1"))] }, {
+  env: { PARITY_FILL: "<HOME>/.rechrome/version-notices.txt" },
+  setup: ["mkdir -p <HOME>/.rechrome && printf '127.0.0.1:{port} 1.2.0 1.3.0\\n' > <HOME>/.rechrome/version-notices.txt"],
+}));
+native("r7: the notices file keeps the last 32", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }, {
+  setup: ["mkdir -p <HOME>/.rechrome && for i in $(seq 1 40); do echo \"h$i:1 1.0.0 1.3.0\"; done > <HOME>/.rechrome/version-notices.txt"],
+}));
+native("r7: a notices file that is a directory: said, not remembered", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }, { setup: ["mkdir -p <HOME>/.rechrome/version-notices.txt"], after: ["ls -A <HOME>/.rechrome/version-notices.txt"] }));
+native("r7: a lone surrogate in this rech's version goes in the request as an escape", ["snapshot"], versioned("1.3.0-\ud800", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }));
+native("r7: a version with a quote in package.json", ["snapshot"], versioned('1.3.0-"x', { "*": [ok("ok\n", "", 0, at("1.2.0"))] }));
+back("r7: a version that is not a string in package.json", "JSON.stringify writes it as it is: handed back before anything is sent", ["snapshot"], { env: { PARITY_PACKAGE_JSON: JSON.stringify({ name: "rechrome", version: 5 }) } });
+native("r7: through the client daemon", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }, {
+  skip: { win32: "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX" },
+  env: { RECH_NO_CLIENT_DAEMON: null, RECH_CLIENT_DAEMON_IDLE_MS: "1" },
+}));
+}
+
 const file = {
   env: {
     PARITY_ROOT: "<ROOT>",
