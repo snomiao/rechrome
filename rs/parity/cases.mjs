@@ -361,9 +361,6 @@ native("v1: an empty Unknown command line then a real one", ["clik"], withStub({
 // answers them in its own words.
 {
 const NO_DEV_FULL = { win32: "no /dev/full on Windows", darwin: "no /dev/full on macOS" };
-// --handback cannot see these two go back: the stand-in's marker is written
-// to /dev/full. The same commands without it show the hand-back.
-const UNSEEN = undefined;
 // The owner's decision of 2026-12-07: where the daemon's HTTP answer is malformed or
 // unusual (bad or duplicate Content-Length, odd chunking or Transfer-Encoding,
 // Content-Encoding failures, zstd frames, redirects, 204/205/304 bodies, deep nesting
@@ -415,10 +412,10 @@ deviation("r2a: the retry's close answers with a truncated gzip body", ["open", 
 // ---- 6. A stdout that fails with an error other than EPIPE: run()'s write
 // rejects and rechrome.ts dies (exit 1, before any download). A stdout that is a
 // device other than /dev/null goes back before anything is sent (gate::stdout_device);
-// --handback cannot see it (the stand-in's marker goes to /dev/full), so the two are
-// marked as Windows-only hand-backs, and "stdout a device" below shows it.
-native("r2a: stdout is /dev/full", ["snapshot"], { env: { PARITY_STDOUT: "/dev/full" }, skip: NO_DEV_FULL, handback: UNSEEN });
-native("r2a: stdout is /dev/full, with a download", ["screenshot"], { skip: NO_DEV_FULL, handback: UNSEEN, env: { PARITY_STDOUT: "/dev/full", PARITY_STUB: stub({ "*": [ok("saved\n", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "PNG" } }) }, after: ["ls -A .rechrome/output 2>&1 || true"] });
+// --handback cannot see it (the stand-in's marker goes to /dev/full), so the two
+// count as answered by the binary, and "stdout a device" below shows it.
+native("r2a: stdout is /dev/full", ["snapshot"], { env: { PARITY_STDOUT: "/dev/full" }, skip: NO_DEV_FULL });
+native("r2a: stdout is /dev/full, with a download", ["screenshot"], { skip: NO_DEV_FULL, env: { PARITY_STDOUT: "/dev/full", PARITY_STUB: stub({ "*": [ok("saved\n", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "PNG" } }) }, after: ["ls -A .rechrome/output 2>&1 || true"] });
 // ---- 7. Redirects after the answer: fetch follows them, the binary says NO_NATIVE.
 deviation("r2a: the goto after open is redirected (307)", ["open", "x.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [{ status: 307, raw: "", headers: { Location: "/v2/run" } }] }));
 deviation("r2a: the retry's close is redirected (302)", ["open", "x.com"], withStub({ open: [ok("", timeout, 1), ok("opened\n")], close: [{ status: 302, raw: "", headers: { Location: "/elsewhere" } }] }));
@@ -495,7 +492,6 @@ local("r3a: --version, a 100 KB version on a non-blocking stdout pipe", ["--vers
 // the JavaScript, and nothing waits on a FIFO without one or reads /dev/zero forever.
 {
 const POSIX = { skip: { win32: "no FIFO or /dev/zero on Windows" } };
-const UNSEEN_DEVICE = undefined;
 const NOT_REGULAR = "not a regular file: handed back before it is opened";
 // On macOS these two timed out in CI at 291dfb8, where the JavaScript is started as the
 // package's entry rechrome-cli.mjs (both sides run it: the binary hands back without
@@ -519,7 +515,7 @@ back("r4: tsconfig.json a link to /dev/zero", NOT_REGULAR, ["snapshot"], { ...PO
 back("r4: jsconfig.json above a directory", NOT_REGULAR, ["snapshot"], { ...POSIX, setup: ["mkdir -p ../jsconfig.json"] });
 // Goes back (gate::stdout_device), but --handback cannot see it: the stand-in's
 // marker goes to /dev/zero. Marked as /dev/full's cases are.
-native("r4: stdout a device (/dev/zero)", ["snapshot"], { ...POSIX, handback: UNSEEN_DEVICE, env: { PARITY_STDOUT: "/dev/zero" } });
+native("r4: stdout a device (/dev/zero)", ["snapshot"], { ...POSIX, env: { PARITY_STDOUT: "/dev/zero" } });
 native("r4: stdout /dev/null stays native", ["snapshot"], { ...POSIX, env: { PARITY_STDOUT: "/dev/null" } });
 }
 
