@@ -10,7 +10,7 @@ import type { AdminConnection } from "../../admin-client";
 
 export type Exposure = { level: number; label: string; detail: string };
 export type Profile = { key: string; dir: string; name: string; email: string; managed: boolean; registered: boolean };
-export type Flags = { uploads: boolean; eval: boolean; readSecrets: boolean; readCookies: boolean; readHeaders: boolean };
+export type Flags = { uploads: boolean; eval: boolean; readSecrets: boolean; readCookies: boolean; readHeaders: boolean; fetch: boolean; fetchAnyOrigin: boolean; pdf: boolean };
 export type HttpListener = {
   name: string; host: string; port: number; prefix: string; publicUrl: string | null; address: string; management: boolean;
   profiles: string[]; flags: Flags; exposure: Exposure;

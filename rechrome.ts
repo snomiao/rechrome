@@ -3686,7 +3686,7 @@ async function listListeners(): Promise<void> {
   const config = await requireListeners();
   const rows = [["NAME", "ADDRESS", "PROFILES", "GRANTS", "PUBLIC URL"]];
   for (const l of config.listeners) {
-    const grants = l.profiles === "*" ? "full (local)" : [l.eval && "page-eval", l.readSecrets && "read-secrets", l.readCookies && "read-cookies", l.readHeaders && "read-headers", l.uploads === false && "no-uploads", l.keepDownloads && "keep-downloads"].filter(Boolean).join(", ") || "-";
+    const grants = l.profiles === "*" ? "full (local)" : [l.eval && "page-eval", l.readSecrets && "read-secrets", l.readCookies && "read-cookies", l.readHeaders && "read-headers", l.fetch && (l.fetchAnyOrigin ? "fetch-any-origin" : "fetch"), l.pdf && "pdf", l.uploads === false && "no-uploads", l.keepDownloads && "keep-downloads"].filter(Boolean).join(", ") || "-";
     rows.push([l.name, `${listenerAddress(l)}${normalizePrefix(l.prefix)}`, l.profiles === "*" ? "(all — local management)" : l.profiles.join(", "), grants, l.publicUrl ?? "-"]);
   }
   printTable(rows);
@@ -3845,7 +3845,7 @@ async function rotateKey(name: string): Promise<void> {
   console.log(`New key for ${name}; URLs carrying the old key stop working now. Print new ones with: rech share <profile> --listener ${name}`);
 }
 
-async function setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void> {
+async function setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean; fetch?: boolean; fetchAnyOrigin?: boolean; pdf?: boolean }): Promise<void> {
   const config = await requireListeners();
   let listener = config.listeners.find(l => l.name === name);
   if (!listener) throw new Error(`Unknown listener "${name}". See rech listener ls.`);
@@ -3880,12 +3880,27 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
     if (opts.evalCode) listener.eval = true; else delete listener.eval;
   }
   if (opts.keepDownloads !== undefined) { if (opts.keepDownloads) listener.keepDownloads = true; else delete listener.keepDownloads; }
+  if (opts.fetch !== undefined) {
+    if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: fetch is always available there.`);
+    if (opts.fetch) listener.fetch = true; else { delete listener.fetch; delete listener.fetchAnyOrigin; }
+  }
+  if (opts.fetchAnyOrigin !== undefined) {
+    if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: fetch is always available there.`);
+    if (opts.fetchAnyOrigin) { listener.fetch = true; listener.fetchAnyOrigin = true; } else delete listener.fetchAnyOrigin;
+  }
+  if (opts.pdf !== undefined) {
+    if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: pdf is always available there.`);
+    if (opts.pdf) listener.pdf = true; else delete listener.pdf;
+  }
   await writeListeners(config);
   if (opts.evalCode !== undefined) console.log(opts.evalCode ? `${name}: page eval on. Links can execute JavaScript in pages in these profiles, read page data and act as signed-in accounts. Use only with trusted clients. Host-process run-code, raw CDP and CLI overrides remain unavailable` : `${name}: page eval off`);
   if (opts.keepDownloads !== undefined) console.log(opts.keepDownloads ? `${name}: browser downloads are also kept on this host (each is logged)` : `${name}: browser downloads go to the client only, then are deleted here`);
   if (opts.readCookies !== undefined) console.log(opts.readCookies ? `${name}: read-cookie on. Anyone with this link can copy any cookie (HttpOnly session cookies included) of any site its profiles are signed in to, which is enough to take over those sessions; --allow-domain only checks the domain the caller names. Each read is logged without the value` : `${name}: read-cookie off`);
   if (opts.readSecrets !== undefined) console.log(opts.readSecrets ? `${name}: read-secret on. Anyone with this link can copy the value of any field (saved passwords included) on any site its profiles have open; --allow-domain only checks the site the caller names. Each read is logged without the value` : `${name}: read-secret off`);
   if (opts.readHeaders !== undefined) console.log(opts.readHeaders ? `${name}: read-headers on. Anyone with this link can capture response status + headers for any site its profiles reach; credential header values (cookie, authorization, tokens) and URL query values are redacted. Each capture is logged without those values` : `${name}: read-headers off`);
+  if (opts.fetch !== undefined && opts.fetch === false) console.log(`${name}: fetch off`);
+  else if (opts.fetch !== undefined || opts.fetchAnyOrigin !== undefined) console.log(`${name}: fetch on${listener.fetchAnyOrigin ? " (any origin)" : " (same-origin as an open tab)"}. Anyone with this link can make the host fetch a URL using these profiles' cookies and receive the body; the cookies themselves are never exposed. Each fetch is logged with URL, size and sha256`);
+  if (opts.pdf !== undefined) console.log(opts.pdf ? `${name}: pdf on. Anyone with this link can make the host print the current tab to PDF and receive it. Each is logged` : `${name}: pdf off`);
   if (opts.publicUrl !== undefined || opts.clearPublicUrl) console.log(listener.publicUrl ? `${name} is reachable at ${listener.publicUrl}` : `${name}: public URL cleared`);
   if (opts.hostUploadDirs?.length || opts.noHostUploads) {
     const dirs = (listener.uploads || {}).hostDirs;
@@ -5429,7 +5444,7 @@ export type RechHandlers = {
   allowListener(name: string, profiles: string[]): Promise<void>;
   denyListener(name: string, profiles: string[]): Promise<void>;
   rotateKey(name: string): Promise<void>;
-  setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void>;
+  setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean; fetch?: boolean; fetchAnyOrigin?: boolean; pdf?: boolean }): Promise<void>;
   setup(opts: SetupOptions): Promise<void>;
   tray(action?: string): Promise<void>;
   provisionProfile(name: string, opts: { headed: boolean; experimental: boolean }): Promise<void>;
@@ -5667,9 +5682,12 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
         .option("read-headers", { type: "boolean", describe: "Off by default. Let this listener's links capture response status + headers (no bodies) for an allowed host (rech read-headers); credential header values and URL query values are redacted. --no-read-headers turns it off" })
         .option("eval", { type: "boolean", describe: "Off by default. Allow JavaScript in browser pages: clients can read page data and act as signed-in accounts. Does not grant host-process run-code, raw CDP or CLI overrides. --no-eval turns it off" })
         .option("keep-downloads", { type: "boolean", describe: "Off by default: browser downloads go to the client, then are deleted here. --keep-downloads also keeps them on this host" })
+        .option("fetch", { type: "boolean", describe: "Off by default. Let this listener's links make the host fetch a URL inside these profiles' browser context (their cookies are used but never exposed) and receive the body, same-origin as an open tab (rech fetch <url>). --no-fetch turns it off" })
+        .option("fetch-any-origin", { type: "boolean", describe: "With --fetch, also allow fetching URLs that are not the origin of any open tab. --no-fetch-any-origin restores same-origin only" })
+        .option("pdf", { type: "boolean", describe: "Off by default. Let this listener's links make the host print the current tab to PDF and receive it (rech pdf). --no-pdf turns it off" })
         .option("host-uploads", { type: "boolean", describe: "--no-host-uploads turns host-path uploads off again" })
-        .check(a => a.publicUrl !== undefined || a.clearPublicUrl || a.uploads !== undefined || a.hostUploadDir?.length || a.hostUploads === false || a.readSecrets !== undefined || a.readCookies !== undefined || a.readHeaders !== undefined || a.keepDownloads !== undefined || a.eval !== undefined ? true : "Pass --public-url <url>, --clear-public-url, --uploads/--no-uploads, --host-upload-dir/--no-host-uploads, --read-secrets/--read-cookies/--read-headers, --eval/--no-eval, or --keep-downloads"),
-        a => handlers.setListener(a.name, { publicUrl: a.publicUrl, clearPublicUrl: a.clearPublicUrl, ...(a.uploads !== undefined ? { uploads: a.uploads } : {}), ...(a.hostUploadDir?.length ? { hostUploadDirs: a.hostUploadDir as string[] } : {}), ...(a.hostUploads === false ? { noHostUploads: true } : {}), ...(a.readSecrets !== undefined ? { readSecrets: a.readSecrets } : {}), ...(a.readCookies !== undefined ? { readCookies: a.readCookies } : {}), ...(a.readHeaders !== undefined ? { readHeaders: a.readHeaders } : {}), ...(a.keepDownloads !== undefined ? { keepDownloads: a.keepDownloads } : {}), ...(a.eval !== undefined ? { evalCode: a.eval } : {}) }))
+        .check(a => a.publicUrl !== undefined || a.clearPublicUrl || a.uploads !== undefined || a.hostUploadDir?.length || a.hostUploads === false || a.readSecrets !== undefined || a.readCookies !== undefined || a.readHeaders !== undefined || a.keepDownloads !== undefined || a.eval !== undefined || a.fetch !== undefined || a.fetchAnyOrigin !== undefined || a.pdf !== undefined ? true : "Pass --public-url <url>, --clear-public-url, --uploads/--no-uploads, --host-upload-dir/--no-host-uploads, --read-secrets/--read-cookies/--read-headers, --fetch/--fetch-any-origin, --pdf, --eval/--no-eval, or --keep-downloads"),
+        a => handlers.setListener(a.name, { publicUrl: a.publicUrl, clearPublicUrl: a.clearPublicUrl, ...(a.uploads !== undefined ? { uploads: a.uploads } : {}), ...(a.hostUploadDir?.length ? { hostUploadDirs: a.hostUploadDir as string[] } : {}), ...(a.hostUploads === false ? { noHostUploads: true } : {}), ...(a.readSecrets !== undefined ? { readSecrets: a.readSecrets } : {}), ...(a.readCookies !== undefined ? { readCookies: a.readCookies } : {}), ...(a.readHeaders !== undefined ? { readHeaders: a.readHeaders } : {}), ...(a.keepDownloads !== undefined ? { keepDownloads: a.keepDownloads } : {}), ...(a.eval !== undefined ? { evalCode: a.eval } : {}), ...(a.fetch !== undefined ? { fetch: a.fetch } : {}), ...(a.fetchAnyOrigin !== undefined ? { fetchAnyOrigin: a.fetchAnyOrigin } : {}), ...(a.pdf !== undefined ? { pdf: a.pdf } : {}) }))
       .command("port [name]", "Print a listener's port (for a proxy command)", y => y.positional("name", { type: "string" }),
         a => handlers.listenerPort(a.name))
       .command("rotate-key <name>", "Give a listener a new key (old URLs stop working)", y => y.positional("name", { type: "string", demandOption: true }),

@@ -9,7 +9,10 @@ import { DEFAULT_RTC, DEFAULT_SIGNAL, normalizeSignal } from "./shares.ts";
 
 // eval grants page-context JavaScript only; never host-process run-code or raw CDP.
 // publicUrl: where a reverse proxy (Tailscale Serve, Caddy, nginx, ...) exposes this listener.
-export type Listener = { name: string; host: string; port: number; key: string; profiles: string[] | "*"; prefix?: string; publicUrl?: string; uploads?: UploadPolicy | false; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; eval?: boolean };
+// fetch grants `rech fetch <url>` (host fetches inside the profile's context and forwards the
+//   body like a download); same-origin as an open tab unless fetchAnyOrigin is also on.
+// pdf grants `rech pdf` (host prints the current tab to PDF and forwards it like a download).
+export type Listener = { name: string; host: string; port: number; key: string; profiles: string[] | "*"; prefix?: string; publicUrl?: string; uploads?: UploadPolicy | false; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; eval?: boolean; fetch?: boolean; fetchAnyOrigin?: boolean; pdf?: boolean };
 // retiredPorts: ports of removed listeners, newest last. New listeners skip them so a link
 // saved for a removed listener gets "connection refused", not some other listener's answer.
 // rtcListeners: WebRTC transports (a signal server, plus optional STUN/TURN). They live under
@@ -151,6 +154,9 @@ export function validateListeners(value: unknown): ListenerConfig {
     if (l.readHeaders !== undefined && typeof l.readHeaders !== "boolean") throw new Error("readHeaders must be true or false");
     if (l.eval !== undefined && typeof l.eval !== "boolean") throw new Error("eval must be true or false");
     if (l.keepDownloads !== undefined && typeof l.keepDownloads !== "boolean") throw new Error("keepDownloads must be true or false");
+    if (l.fetch !== undefined && typeof l.fetch !== "boolean") throw new Error("fetch must be true or false");
+    if (l.fetchAnyOrigin !== undefined && typeof l.fetchAnyOrigin !== "boolean") throw new Error("fetchAnyOrigin must be true or false");
+    if (l.pdf !== undefined && typeof l.pdf !== "boolean") throw new Error("pdf must be true or false");
     const address = listenerAddress(l);
     if (names.has(l.name) || addresses.has(address) || keys.has(l.key)) throw new Error("Listener names, addresses, and credentials must be unique");
     names.add(l.name); addresses.add(address); keys.add(l.key);
@@ -217,8 +223,13 @@ export function authorizeProfileCommand(listener: Listener, body: any): {profile
     throw new Error(`read-headers is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-headers`);
   if (args[0] === "network" && listener.readHeaders !== true)
     throw new Error(`network is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-headers`);
-  if (args[0] !== "upload" && args[0] !== "read-secret" && args[0] !== "read-cookie" && args[0] !== "read-storage" && args[0] !== "read-headers" && args[0] !== "network" && !(args[0] === "eval" && listener.eval === true) && !SCOPED_COMMANDS.has(args[0])) throw new Error("Command is unavailable on profile-scoped listeners; use the local management listener for arbitrary code or host access");
+  if (args[0] === "fetch" && listener.fetch !== true)
+    throw new Error(`fetch is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --fetch`);
+  if (args[0] === "pdf" && listener.pdf !== true)
+    throw new Error(`pdf is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --pdf`);
+  if (args[0] !== "upload" && args[0] !== "read-secret" && args[0] !== "read-cookie" && args[0] !== "read-storage" && args[0] !== "read-headers" && args[0] !== "network" && !(args[0] === "fetch" && listener.fetch === true) && !(args[0] === "pdf" && listener.pdf === true) && !(args[0] === "eval" && listener.eval === true) && !SCOPED_COMMANDS.has(args[0])) throw new Error("Command is unavailable on profile-scoped listeners; use the local management listener for arbitrary code or host access");
   if (["open", "goto", "tab-new"].includes(args[0]) && args[1] && !/^https?:\/\//i.test(args[1]) && args[1] !== "about:blank") throw new Error("Scoped navigation accepts only HTTP(S) or about:blank");
+  if (args[0] === "fetch" && (!args[1] || !/^https?:\/\//i.test(args[1]))) throw new Error("Scoped fetch requires an HTTP(S) URL");
   // Upload is handled by the byte-only receiver; the caller cannot supply host paths.
   if (args[0] === "upload" && (args.length !== 1 || !body.upload)) throw new Error("Upload requires stdin bytes; host paths are unavailable");
   if (args[0] !== "upload" && body.upload !== undefined) throw new Error("Unexpected upload payload");

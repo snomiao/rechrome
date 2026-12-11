@@ -81,10 +81,12 @@ export const EXPOSURE: Record<number, Exposure> = {
   7: { level: 7, label: "Whole computer", detail: "Runs any code and reads any file as you, in every profile. Keep it on this machine." },
 };
 
-export function listenerExposure(l: Pick<Listener, "profiles" | "eval" | "readSecrets" | "readCookies" | "readHeaders">): Exposure {
+export function listenerExposure(l: Pick<Listener, "profiles" | "eval" | "readSecrets" | "readCookies" | "readHeaders" | "fetch" | "pdf">): Exposure {
   if (l.profiles === "*") return EXPOSURE[7]!;
   if (l.readSecrets || l.readCookies || l.readHeaders) return EXPOSURE[5]!;
-  if (l.eval) return EXPOSURE[4]!;
+  // fetch pulls signed-in content to the other machine (not the credentials themselves).
+  if (l.eval || l.fetch) return EXPOSURE[4]!;
+  if (l.pdf) return EXPOSURE[3]!;
   return EXPOSURE[3]!;
 }
 
@@ -119,7 +121,7 @@ export function shareLinks(share: Share, config: ListenerConfig | null): { via: 
 
 // ---- state -----------------------------------------------------------------------------------
 
-const FLAGS = ["uploads", "eval", "readSecrets", "readCookies", "readHeaders"] as const;
+const FLAGS = ["uploads", "eval", "readSecrets", "readCookies", "readHeaders", "fetch", "fetchAnyOrigin", "pdf"] as const;
 type Flag = typeof FLAGS[number];
 
 function listenerView(l: Listener) {
@@ -127,7 +129,7 @@ function listenerView(l: Listener) {
     name: l.name, host: l.host, port: l.port, prefix: normalizePrefix(l.prefix), publicUrl: l.publicUrl ?? null,
     address: `${listenerAddress(l)}${normalizePrefix(l.prefix)}`, management: l.profiles === "*",
     profiles: l.profiles === "*" ? [] : l.profiles,
-    flags: { uploads: l.uploads !== false, eval: !!l.eval, readSecrets: !!l.readSecrets, readCookies: !!l.readCookies, readHeaders: !!l.readHeaders },
+    flags: { uploads: l.uploads !== false, eval: !!l.eval, readSecrets: !!l.readSecrets, readCookies: !!l.readCookies, readHeaders: !!l.readHeaders, fetch: !!l.fetch, fetchAnyOrigin: !!l.fetchAnyOrigin, pdf: !!l.pdf },
     exposure: listenerExposure(l),
   };
 }
