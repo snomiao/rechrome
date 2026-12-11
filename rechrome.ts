@@ -13,6 +13,7 @@ import { readExtensionTokenFromProfile } from "./extension-token.ts";
 import { redact } from "./redact.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
+import { CLEAR_SITE_USAGE, parseClearSiteArgs, buildClearSitePlan } from "./clear-site.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
@@ -2402,6 +2403,28 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${NETWORK_USAGE}`);
       process.exit(2);
     }
+  }
+  if (args[cmdIdx] === "clear-site") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(CLEAR_SITE_USAGE); process.exit(0); }
+    let plan;
+    try {
+      plan = buildClearSitePlan(parseClearSiteArgs(args));
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${CLEAR_SITE_USAGE}`);
+      process.exit(2);
+    }
+    try {
+      const targetHost = new URL(url).hostname;
+      if (!isLoopback(targetHost)) {
+        console.error("[rech] clear-site is local-only (default-deny on remote/profile-scoped shares)");
+        process.exit(2);
+      }
+    } catch {
+      console.error("[rech] clear-site is local-only (could not verify loopback daemon URL)");
+      process.exit(2);
+    }
+    console.error(`[rech] clear-site prototype: validated plan for ${plan.origin} (types=${plan.types.join(",")}, cookie-scope=${plan.cookieScope}), but live execution is disabled until 'browsingData' and 'cookies' permissions are approved in extension/manifest.json.`);
+    process.exit(2);
   }
   if (args[cmdIdx] === "fill-secret") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(FILL_SECRET_USAGE); process.exit(0); }
@@ -5401,6 +5424,8 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
   rech network <start|stop|dump> [--json]
                      capture CDP Network.requestWillBeSent events (with OOPIF auto-attach) and
                      full >=64KB request bodies via Network.getRequestPostData
+  rech clear-site <origin> [--types storage,cache,cookies] [--cookie-scope host-only|domain|site-chips]
+                     clear origin-scoped storage/cache and bounded cookies (local-only; prototype)
   rech record start [--fps <n>] [--quality <1-100>] [--format mp4|webm|mjpeg] [--max-seconds <n>]
   rech record stop [--filename <name>]
                      record the active tab, streamed into ffmpeg on the host, until stop (or

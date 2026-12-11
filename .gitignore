@@ -40,5 +40,6 @@ audio-stream.js
 audio-stream-client.js
 audio-stream-server.js
 network.js
+clear-site.js
 client-daemon.js
 /ui/dist
