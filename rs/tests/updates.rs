@@ -96,21 +96,36 @@ fn in_ci_nothing_is_checked_or_written() {
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../updates.mjs"), package.join("updates.mjs")).unwrap();
     std::fs::write(package.join("rechrome-cli.mjs"), "#!/usr/bin/env node\nconsole.log('js');\n").unwrap();
     std::fs::set_permissions(package.join("rechrome-cli.mjs"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let state = home.join("cache").join("rechrome").join("update-check.txt");
+    let states = home.join("cache").join("rechrome");
 
     let out = rechrome(&home, &url).env("RECHROME_PACKAGE_ROOT", &package).env("CI", "true").arg("--version").output().unwrap();
     assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(!state.exists(), "CI=true wrote {}", state.display());
+    assert_eq!(state_files(&states), Vec::<String>::new(), "CI=true wrote state");
 
-    // Without CI the same command starts a check: the state records it.
+    // Without CI the same command starts a check: this copy's state records it.
     rechrome(&home, &url).env("RECHROME_PACKAGE_ROOT", &package).arg("--version").output().unwrap();
-    let text = std::fs::read_to_string(&state).unwrap_or_default();
-    assert!(text.lines().any(|line| line.starts_with("attempted=")), "{text:?}");
+    let copies = state_texts(&states);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(copies[0].lines().any(|line| line.starts_with("attempted=")), "{copies:?}");
 }
 
-/// The state file's key=value lines.
-fn read_state(file: &Path) -> std::collections::BTreeMap<String, String> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
+/// The update-check files in `dir`: each copy's state, its lock and its temporary copies.
+fn state_files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("update-check")).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// The text of each copy's state file (`update-check-<copy>.txt`) in `dir`.
+fn state_texts(dir: &Path) -> Vec<String> {
+    let copy = |n: &String| n.starts_with("update-check-") && n.ends_with(".txt");
+    state_files(dir).iter().filter(|n| copy(n)).map(|n| std::fs::read_to_string(dir.join(n)).unwrap_or_default()).collect()
+}
+
+/// A state file's key=value lines.
+fn parse_state(text: &str) -> std::collections::BTreeMap<String, String> {
     text.lines().filter_map(|line| line.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
@@ -137,11 +152,8 @@ fn upgrade_starts_no_background_check_beside_its_own() {
     std::fs::set_permissions(bin.join("bun"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut dirs = vec![bin];
     dirs.extend(std::env::split_paths(&path));
-    // A check is due: the last one was two days ago.
-    let state = home.join("cache").join("rechrome").join("update-check.txt");
-    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-    let then = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 2 * 24 * 3600 * 1000;
-    std::fs::write(&state, format!("attempted={then}\nchecked={then}\nlatest=1.0.0\ncommand=bun add -g rechrome@latest\n")).unwrap();
+    // This copy has no state yet: a check is due.
+    let states = home.join("cache").join("rechrome");
 
     let out = rechrome(&home, &url)
         .env("RECHROME_PACKAGE_ROOT", &package)
@@ -167,8 +179,10 @@ fn upgrade_starts_no_background_check_beside_its_own() {
     }
     assert!(!bun_log.exists(), "a background check installed: {:?}", std::fs::read_to_string(&bun_log));
     assert_eq!(*asked.lock().unwrap(), ["/rechrome/latest".to_string(), format!("/rechrome/{version}")]);
-    // Only upgrade's own check wrote the state: one check, no install.
-    let after = read_state(&state);
+    // Only upgrade's own check wrote this copy's state: one check, no install.
+    let copies = state_texts(&states);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let after = parse_state(&copies[0]);
     assert_eq!(after.get("latest").map(String::as_str), Some("9.9.9"));
     assert_eq!(after.get("attempted"), after.get("checked"));
     assert!(!after.contains_key("installed") && !after.contains_key("failed"), "{after:?}");

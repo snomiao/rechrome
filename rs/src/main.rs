@@ -178,9 +178,10 @@ fn main() {
     };
     // `rech upgrade` checks for itself, and its install must not meet the one
     // a background check would start at level auto: no `start` for it, as
-    // rechrome-cli.mjs calls no `onStart` for it.
-    let upgrading = std::env::args_os().nth(1).and_then(|arg| arg.into_string().ok()).is_some_and(|arg| client::lowered(&arg) == "upgrade");
-    let updates = (!upgrading).then(|| update_check::start(&config));
+    // rechrome-cli.mjs calls no `onStart` for it. `is_upgrade` reads it as
+    // bun does, a leading `--` dropped.
+    let line: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let updates = (!update_check::is_upgrade(&line)).then(|| update_check::start(&config));
     // Windows: every invocation goes back in this release.
     if let Some(args) = args.filter(|_| native() && cfg!(unix)) {
         if let Some(rest) = upgrade_args(&args) {

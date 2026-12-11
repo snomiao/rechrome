@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
-import { onStart, packageRoot, upgrade, versionAt } from "./updates.mjs";
+import { isUpgrade, onStart, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 // Updates (README "Updates"): a registry check in the background at most once a day, and a
 // global install updates itself. `rech upgrade` checks and reports for itself.
-if (process.argv[2]?.toLowerCase() !== "upgrade") onStart({ pkg: "rechrome", tool: "rechrome", from: import.meta.url, level: "auto" });
+if (!isUpgrade(process.argv.slice(2))) onStart({ pkg: "rechrome", tool: "rechrome", from: import.meta.url, level: "auto" });
 
 if (process.versions.bun) {
   const { runRechromeCli } = await import("./rechrome.ts");

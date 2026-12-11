@@ -456,7 +456,7 @@ rech upgrade --check       # only say whether a newer version is out
 rech upgrade --to 1.62.0   # a version or a dist-tag
 ```
 
-`RECHROME_UPDATES=notify` only tells you, `RECHROME_UPDATES=off` stops checking too; `auto` is the default. `RECHROME_NO_UPDATE_NOTIFIER=1` and `NO_UPDATE_NOTIFIER=1` also turn it off, and it is always off in CI (`CI` set) and with `NODE_ENV=test`. The design: [update levels](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
+`RECHROME_UPDATES=notify` only tells you, `RECHROME_UPDATES=off` stops checking too; `auto` is the default. `RECHROME_NO_UPDATE_NOTIFIER=1` and `NO_UPDATE_NOTIFIER=1` also turn it off, and it is always off in CI (`CI` set), with `NODE_ENV=test` and under `sudo`. The design: [update levels](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
 
 ## Session namespacing
 

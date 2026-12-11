@@ -1,4 +1,4 @@
-//! rustify updates template v2 — copy into the crate as `src/update_check.rs`,
+//! rustify updates template v3 — copy into the crate as `src/update_check.rs`,
 //! and templates/updates/updates.mjs into the package as `updates.mjs`, next
 //! to package.json (listed in its "files"). The standard it implements is
 //! rustify's docs/updates.md: levels U1 (tell the user), U3 (`upgrade`) and
@@ -27,6 +27,9 @@
 //! std::process::exit(code);
 //! ```
 //!
+//! Skip `start` for `upgrade` (`is_upgrade`): it checks for itself, and its
+//! install must not meet one a background check would start.
+//!
 //! A command handed back to the JavaScript never reaches `finish`; the
 //! JavaScript's `onStart` prints the notice there instead. Long-running
 //! processes (level U2) call `poll` now and then and log what it returns.
@@ -37,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const TEMPLATE: &str = "rustify updates template v2";
+pub const TEMPLATE: &str = "rustify updates template v3";
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// docs/updates.md: `Notify` is U1 (with U3's `upgrade`), `Auto` is U4.
@@ -83,7 +86,7 @@ pub fn start(config: &Config) -> Updates {
     let Some(root) = config.root.as_deref().filter(|r| installed_copy(r)) else {
         return none;
     };
-    let Some(file) = state_file(config.tool, &env, cfg!(windows)) else {
+    let Some(file) = state_file(config.tool, &env, cfg!(windows), Some(root)) else {
         return none;
     };
     let mut state = read_state(&file);
@@ -130,7 +133,7 @@ pub fn poll(config: &Config) -> Option<String> {
     if level == Level::Off {
         return None;
     }
-    let file = state_file(config.tool, &env, cfg!(windows))?;
+    let file = state_file(config.tool, &env, cfg!(windows), Some(root))?;
     let mut state = read_state(&file);
     let now = now_ms();
     if due(&state, now, config.interval) {
@@ -171,6 +174,7 @@ pub fn upgrade(config: &Config, args: &[String]) -> i32 {
             .args(["upgrade", "--package", config.package, "--tool", config.tool, "--current", config.current, "--root"])
             .arg(root)
             .args(args);
+        child_setup(&mut cmd, config.tool, Some(root));
         return match cmd.status() {
             Ok(status) => status.code().unwrap_or(1),
             Err(e) => {
@@ -207,6 +211,51 @@ pub fn env_name(tool: &str) -> String {
     out
 }
 
+/// Whether a command line (without the program) is `upgrade`, as the
+/// JavaScript reads it: bun drops a leading `--`.
+pub fn is_upgrade(args: &[String]) -> bool {
+    let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
+    args.first().is_some_and(|a| a.eq_ignore_ascii_case("upgrade"))
+}
+
+// The variables the background check and the package manager get, as in
+// updates.mjs: the switches, where the cache and the installs are, the npm,
+// bun and pnpm settings and proxies, and what a runtime and a version
+// manager's shim need to start.
+const PASS_EXACT: &[&str] = &[
+    "CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD", "JENKINS_URL", "NODE_ENV",
+    "NO_UPDATE_NOTIFIER", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TMPDIR",
+    "TEMP", "TMP", "LANG", "USER", "LOGNAME", "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PNPM_HOME",
+    "N_PREFIX", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+];
+const PASS_PREFIX: &[&str] =
+    &["XDG_", "LC_", "NPM_CONFIG_", "BUN_INSTALL", "BUN_CONFIG_", "COREPACK_", "VOLTA_", "ASDF_", "MISE_", "FNM_", "NVM_", "NODENV_"];
+const PASS_SUFFIX: &[&str] = &["_UPDATES", "_NO_UPDATE_NOTIFIER"];
+
+/// Whether the variable `name` reaches the background check and the package manager.
+pub fn passes(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    PASS_EXACT.contains(&n.as_str()) || PASS_PREFIX.iter().any(|p| n.starts_with(p)) || PASS_SUFFIX.iter().any(|s| n.ends_with(s))
+}
+
+/// Starts `cmd` in the state directory with only the variables that pass: a
+/// project's `.env` (which bun loads from the working directory), keys and
+/// tokens never reach the check or the package manager.
+fn child_setup(cmd: &mut Command, tool: &str, root: Option<&Path>) {
+    let env = |k: &str| std::env::var(k).ok();
+    if let Some(dir) = state_file(tool, &env, cfg!(windows), root).and_then(|f| f.parent().map(Path::to_path_buf)) {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            cmd.current_dir(dir);
+        }
+    }
+    cmd.env_clear();
+    for (k, v) in std::env::vars_os() {
+        if k.to_str().is_some_and(passes) {
+            cmd.env(k, v);
+        }
+    }
+}
+
 fn is_set(env: Env, key: &str) -> bool {
     env(key).is_some_and(|v| !v.is_empty())
 }
@@ -230,6 +279,11 @@ fn level_of(tool: &str, fallback: Level, env: Env) -> Level {
     if is_set(env, "NO_UPDATE_NOTIFIER") || is_set(env, &format!("{t}_NO_UPDATE_NOTIFIER")) {
         return Level::Off;
     }
+    // Under sudo, root would write the state into the user's cache, which the
+    // user's own runs then cannot update.
+    if is_set(env, "SUDO_USER") {
+        return Level::Off;
+    }
     match env(&format!("{t}_UPDATES")).map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("off") => Level::Off,
         Some("notify") => Level::Notify,
@@ -240,7 +294,32 @@ fn level_of(tool: &str, fallback: Level, env: Env) -> Level {
 
 // ─── state ────────────────────────────────────────────────────────────────
 
-fn state_file(tool: &str, env: Env, windows: bool) -> Option<PathBuf> {
+/// The path updates.mjs names a copy by: its real path, forward slashes,
+/// lower case on Windows (where canonicalize's `\\?\` prefix goes too).
+fn normal_root(root: &Path, windows: bool) -> String {
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut p = real.to_string_lossy().into_owned();
+    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
+        p = format!(r"\\{rest}");
+    } else if let Some(rest) = p.strip_prefix(r"\\?\") {
+        p = rest.to_string();
+    }
+    let p = p.replace('\\', "/");
+    if windows { p.to_lowercase() } else { p }
+}
+
+/// A short name for the copy at `root`, the same in updates.mjs: FNV-1a (32
+/// bits, hex) of `normal_root`.
+pub fn copy_id(root: &Path, windows: bool) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for byte in normal_root(root, windows).bytes() {
+        h = (h ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
+}
+
+/// `<cache>/<tool>/update-check-<copy_id>.txt` (`update-check.txt` without a root).
+fn state_file(tool: &str, env: Env, windows: bool, root: Option<&Path>) -> Option<PathBuf> {
     let value = |k: &str| env(k).filter(|v| !v.is_empty());
     let base = if windows {
         value("LOCALAPPDATA")
@@ -249,7 +328,11 @@ fn state_file(tool: &str, env: Env, windows: bool) -> Option<PathBuf> {
     } else {
         value("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| value("HOME").map(|h| Path::new(&h).join(".cache")))?
     };
-    Some(base.join(tool).join("update-check.txt"))
+    let name = match root {
+        Some(root) => format!("update-check-{}.txt", copy_id(root, windows)),
+        None => "update-check.txt".to_string(),
+    };
+    Some(base.join(tool).join(name))
 }
 
 fn read_state(file: &Path) -> BTreeMap<String, String> {
@@ -453,6 +536,7 @@ fn spawn_check(config: &Config, root: &Path, auto: bool) {
     if auto {
         cmd.arg("--auto");
     }
+    child_setup(&mut cmd, config.tool, Some(root));
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {
@@ -466,7 +550,10 @@ fn spawn_check(config: &Config, root: &Path, auto: bool) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
-    let _ = cmd.spawn();
+    // Reaped by a thread, so a long-running process keeps no zombie of it.
+    if let Ok(mut child) = cmd.spawn() {
+        let _ = std::thread::Builder::new().name("update-check-reaper".into()).spawn(move || child.wait());
+    }
 }
 
 #[cfg(test)]
@@ -508,17 +595,25 @@ mod tests {
         assert_eq!(level_of("t", Level::Notify, &env_of(&[("CI", "false")])), Level::Notify);
         assert_eq!(level_of("t", Level::Notify, &env_of(&[("GITHUB_ACTIONS", "true")])), Level::Off);
         assert_eq!(level_of("t", Level::Notify, &env_of(&[("NODE_ENV", "test")])), Level::Off);
+        assert_eq!(level_of("t", Level::Auto, &env_of(&[("SUDO_USER", "u")])), Level::Off);
     }
 
     #[test]
     fn state_file_follows_the_platform() {
         let unix = env_of(&[("HOME", "/home/u")]);
-        assert_eq!(state_file("t", &unix, false), Some(PathBuf::from("/home/u/.cache/t/update-check.txt")));
+        assert_eq!(state_file("t", &unix, false, None), Some(PathBuf::from("/home/u/.cache/t/update-check.txt")));
         let xdg = env_of(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/c")]);
-        assert_eq!(state_file("t", &xdg, false), Some(PathBuf::from("/c/t/update-check.txt")));
+        assert_eq!(state_file("t", &xdg, false, None), Some(PathBuf::from("/c/t/update-check.txt")));
         let win = env_of(&[("LOCALAPPDATA", "L")]);
-        assert_eq!(state_file("t", &win, true), Some(Path::new("L").join("t").join("update-check.txt")));
-        assert_eq!(state_file("t", &env_of(&[]), false), None);
+        assert_eq!(state_file("t", &win, true, None), Some(Path::new("L").join("t").join("update-check.txt")));
+        assert_eq!(state_file("t", &env_of(&[]), false, None), None);
+        // One state per copy: the same id as updates.mjs gives (tests/unit/updates.test.mjs).
+        let root = Path::new("/nonexistent-root/a/node_modules/t");
+        assert_eq!(copy_id(root, false), "99527abc");
+        assert_eq!(
+            state_file("t", &unix, false, Some(root)),
+            Some(PathBuf::from("/home/u/.cache/t/update-check-99527abc.txt"))
+        );
     }
 
     #[test]
@@ -543,6 +638,27 @@ mod tests {
         assert!(due(&s, 999_999, hour), "a clock that went back makes it due");
         s.insert("attempted".to_string(), "2000000".to_string());
         assert!(!due(&s, 2_000_001, hour), "attempted counts, so a failing check is not retried every run");
+    }
+
+    #[test]
+    fn upgrade_is_read_as_the_javascript_reads_it() {
+        let a = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_upgrade(&a(&["upgrade"])));
+        assert!(is_upgrade(&a(&["UPGRADE", "--check"])));
+        assert!(is_upgrade(&a(&["--", "upgrade"])));
+        assert!(!is_upgrade(&a(&["--", "--", "upgrade"])));
+        assert!(!is_upgrade(&a(&["status", "upgrade"])));
+        assert!(!is_upgrade(&a(&[])));
+    }
+
+    #[test]
+    fn only_the_listed_variables_reach_the_check() {
+        for name in ["PATH", "path", "HOME", "npm_config_registry", "NPM_CONFIG_USERCONFIG", "HTTPS_PROXY", "XDG_CACHE_HOME", "SLACK_HUB_UPDATES", "T_NO_UPDATE_NOTIFIER", "BUN_INSTALL", "PNPM_HOME", "CI"] {
+            assert!(passes(name), "{name}");
+        }
+        for name in ["DOTENV_PRIVATE_KEY", "SLACK_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "DATABASE_URL", "NODE_OPTIONS", "BUN_OPTIONS"] {
+            assert!(!passes(name), "{name}");
+        }
     }
 
     #[test]

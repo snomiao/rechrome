@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { rechCli, type RechHandlers } from "./rechrome.ts";
 import { readState, stateFile } from "./updates.mjs";
 
@@ -74,6 +74,11 @@ async function run(argv: string[], env: Record<string, string>) {
   return { stdout, stderr, code };
 }
 
+/** The update-check files in `dir`: each copy's state, its install lock and its temporary copies. */
+function stateFiles(dir: string) {
+  return existsSync(dir) ? readdirSync(dir).filter(name => name.startsWith("update-check")).sort() : [];
+}
+
 async function until(done: () => boolean) {
   for (let i = 0; i < 150 && !done(); i++) await Bun.sleep(100);
 }
@@ -113,26 +118,28 @@ test.skipIf(process.platform === "win32")("a global install checks in the backgr
   const home = tmp();
   const root = globalInstall(home, "1.0.0");
   const bun = fakeBun(home);
-  const file = stateFile("rechrome", envFor(home));
+  // This copy's own state.
+  const file = stateFile("rechrome", envFor(home), process.platform, root);
   const cli = [process.execPath, join(root, "rechrome-cli.mjs"), "--version"];
 
   asked.length = 0;
   expect(await run(cli, envFor(home, { PATH: bun.PATH, CI: "true" }))).toEqual({ stdout: "1.0.0\n", stderr: "", code: 0 });
   await Bun.sleep(500);
-  expect(existsSync(file)).toBe(false);
+  expect(stateFiles(dirname(file))).toEqual([]);
   expect(asked).toEqual([]);
 
   expect(await run(cli, envFor(home, { PATH: bun.PATH }))).toEqual({ stdout: "1.0.0\n", stderr: "", code: 0 });
   await until(() => !!readState(file).installed);
   expect(readState(file)).toMatchObject({ latest: "9.9.9", command: "bun add -g rechrome@latest", installed: "9.9.9" });
   expect(readFileSync(bun.log, "utf8")).toBe("add -g rechrome@9.9.9\n");
+  expect(stateFiles(dirname(file))).toEqual([basename(file)]);
 }, 30_000);
 
 test.skipIf(process.platform === "win32")("the daemon starts the day's check detached, logs a newer version once, and keeps quiet in CI", async () => {
   const home = tmp();
   const root = globalInstall(home, "1.0.0");
   const bun = fakeBun(home);
-  const file = stateFile("rechrome", envFor(home));
+  const file = stateFile("rechrome", envFor(home), process.platform, root);
   writeFileSync(join(home, "fake-cli.ts"), "");
   const logged = () => {
     const dir = join(home, ".rechrome", "logs");
@@ -170,10 +177,11 @@ test.skipIf(process.platform === "win32")("the daemon starts the day's check det
   expect(log.split(notice).length - 1).toBe(1);
   expect(asked.filter(url => url === "/rechrome/latest")).toHaveLength(1);
 
-  // In CI: no notice, and the state is as it was.
+  // In CI: no notice, and the state is as it was, with no other file beside it.
   const before = readFileSync(file, "utf8");
   const quiet = await daemon({ CI: "true" }, started);
   expect(quiet).toContain("listener changes reload automatically");
   expect(quiet).not.toContain("rechrome 9.9.9");
   expect(readFileSync(file, "utf8")).toBe(before);
+  expect(stateFiles(dirname(file))).toEqual([basename(file)]);
 }, 60_000);
