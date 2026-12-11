@@ -12,7 +12,7 @@ import { openAdmin, parseAdminBase, parseAdminLink, redeemAdmin } from "./admin-
 // and reused, an admin key reads the trail and changes a share. Every step lands in
 // ~/.rechrome/audit.jsonl (0600) and in GET /api/audit for the settings window and admin keys
 // only, and no typed text, filled secret, token or key reaches the trail, the API or the log.
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "record.ts", "scoped-upload.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const reserve = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };
 process.env.RECH_ICE_SERVERS = "[]";
 const relay = startSignalRelay({ port: 0 });
@@ -22,6 +22,7 @@ afterAll(async () => { for (const c of cleanups.reverse()) await c(); });
 
 const TYPED = "hunter2-supersecret";
 const TYPED2 = "typed-words-never-logged";
+const SESSION_SHAPED_TEXT = "-s=typed-value";
 const FAILED_TYPED = "failing-typed-value-77";
 const FILLED = "fill-secret-value-9001";
 const PAGE_SECRET = "s3ss10n-query-value";
@@ -83,6 +84,7 @@ test("audit trail: every share command, refusal and lifecycle step, served to ad
   expect((await run(device, ["fill", "e5", TYPED])).body.status).toBe(0);
   expect((await run(device, ["type", TYPED2])).body.status).toBe(0);
   expect((await run(device, ["fill", "e9", FAILED_TYPED])).body.status).toBe(1);
+  expect((await run(device, ["type", "--", SESSION_SHAPED_TEXT])).body.status).toBe(0);
   // A failure the CLI reports on stdout still says why.
   expect((await run(device, ["tab-close"])).body.status).toBe(1);
   // Refused: eval is off on this listener, a revoked share's device, a key nobody knows.
@@ -136,7 +138,7 @@ test("audit trail: every share command, refusal and lifecycle step, served to ad
   expect(alice.status).toBe(200);
   const cmds = alice.data.entries as any[];
   // Newest first.
-  expect(cmds.map(e => e.cmd)).toEqual(["click", "fill-secret", "eval", "tab-close", "fill", "type", "fill", "open"]);
+  expect(cmds.map(e => e.cmd)).toEqual(["click", "fill-secret", "eval", "tab-close", "type", "fill", "type", "fill", "open"]);
   expect(cmds.find(e => e.cmd === "tab-close")).toMatchObject({ result: "error", reason: "The browser 'x' is not open, please run open first" });
   expect(cmds[0]).toMatchObject({ cmd: "click", transport: "webrtc", listener: "rtc", auth: "device", device: { id: "d1", name: "laptop" }, result: "ok" });
   const byCmd = (cmd: string, i = 0) => cmds.filter(e => e.cmd === cmd).reverse()[i];
@@ -148,6 +150,7 @@ test("audit trail: every share command, refusal and lifecycle step, served to ad
   expect(byCmd("open").session).toMatch(/^[0-9a-f]{8}$/);
   expect(byCmd("fill", 0)).toMatchObject({ args: ["e5", "[typed: 19 chars]"], result: "ok" });
   expect(byCmd("type")).toMatchObject({ args: ["[typed: 24 chars]"], result: "ok" });
+  expect(byCmd("type", 1)).toMatchObject({ args: ["--", "[typed: 14 chars]"], result: "ok" });
   expect(byCmd("fill", 1)).toMatchObject({ args: ["e9", "[typed: 22 chars]"], result: "error" });
   expect(byCmd("fill", 1).reason).toContain("element e9 not found");
   expect(byCmd("eval")).toMatchObject({ result: "refused" });
@@ -202,11 +205,11 @@ test("audit trail: every share command, refusal and lifecycle step, served to ad
   const trail = await readFile(file, "utf8");
   const api = JSON.stringify(everything);
   const logs = (await Promise.all((await readdir(join(root, ".rechrome", "logs"))).map(f => readFile(join(root, ".rechrome", "logs", f), "utf8")))).join("\n");
-  for (const secret of [TYPED, TYPED2, FAILED_TYPED, FILLED, PAGE_SECRET, "oauth-code-123", device, bearerOf(device), revoked, invite, bearerOf(invite), carolDevice.token, admin.token, adminInvite!, mgmt.key, lan.key]) {
+  for (const secret of [TYPED, TYPED2, SESSION_SHAPED_TEXT, FAILED_TYPED, FILLED, PAGE_SECRET, "oauth-code-123", device, bearerOf(device), revoked, invite, bearerOf(invite), carolDevice.token, admin.token, adminInvite!, mgmt.key, lan.key]) {
     expect(trail).not.toContain(secret);
     expect(api).not.toContain(secret);
   }
   // The daemon's log is built on the same masking: no typed text there either.
-  for (const secret of [TYPED, TYPED2, FAILED_TYPED, FILLED]) expect(logs).not.toContain(secret);
+  for (const secret of [TYPED, TYPED2, SESSION_SHAPED_TEXT, FAILED_TYPED, FILLED]) expect(logs).not.toContain(secret);
   expect(logs).toContain("run: rech fill e5 [typed: 19 chars] (session=");
 }, 90_000);

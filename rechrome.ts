@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { prepareUpload, UPLOAD_USAGE, MAX_UPLOAD_BYTES, type UploadPayload } from "./scoped-upload.ts";
+import { editorWire, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { uploadParts, UPLOAD_USAGE, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
@@ -13,22 +14,24 @@ import { redact } from "./redact.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
+import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
 import { createHash, randomBytes } from "crypto";
-import { writeFileSync, mkdirSync, fstatSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
+import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
 import { isIP, isIPv4 } from "net";
-import { join, basename, dirname, resolve } from "path";
+import { join, basename, dirname, resolve, isAbsolute, sep } from "path";
 import { pathToFileURL } from "url";
 import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
 import { isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, decideConnection, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
-import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets } from "./secret.ts";
+import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
+import { packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
 export const DEFAULT_PORT = 13775;
@@ -2014,7 +2017,7 @@ async function callServe(
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
   const runTimeoutMs = 70_000 + recordHoldMs(args);
-  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}) });
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
   const doFetch = async (): Promise<Response> => {
@@ -2076,8 +2079,9 @@ async function callServe(
     process.exit(1);
   }
   const text = await res.text();
+  let answer: any;
   try {
-    return JSON.parse(text);
+    answer = JSON.parse(text);
   } catch {
     // Not the daemon answering, e.g. a reverse proxy's 404 because the URL's path prefix is wrong.
     let detail = `HTTP ${res.status} from ${serviceUrl(url, "run")} is not a rechrome daemon response: ${text.slice(0, 200).trim()}`;
@@ -2089,6 +2093,59 @@ async function callServe(
     console.error(`[rech] rech-client -> ${serviceUrl(url, "run")}\n  -x: ${detail}`);
     process.exit(1);
   }
+  await noteDaemonVersion(url, answer);
+  return answer;
+}
+
+// ---- the daemon's version (peer-version.ts) ------------------------------------------------------
+
+/** What this CLI has said about daemons of another version: one line per daemon and pair of
+ *  versions, so each is said once. rs/src/peer.rs reads and writes the same file. */
+export const VERSION_NOTICES = join(RECH_DIR, "version-notices.txt");
+const noticesSaid = new Set<string>();
+
+/** Print `notice` unless the same was said before (`key`: the daemon and both versions). */
+export function sayOnce(key: string, notice: string | null, file = VERSION_NOTICES): void {
+  if (!notice || noticesSaid.has(key)) return;
+  noticesSaid.add(key);
+  let lines: string[] = [];
+  try { if (statSync(file).isFile()) lines = readFileSync(file, "utf8").split("\n").filter(Boolean); } catch { /* none yet */ }
+  if (lines.includes(key)) return;
+  console.error(notice);
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, [...lines, key].slice(-32).join("\n") + "\n", { mode: 0o600 });
+  } catch { /* said this time; maybe again next time */ }
+}
+
+/** How to restart this machine's daemon, for the notices. */
+function restartCommand(): string {
+  let manager = "oxmgr";
+  try { manager = daemonManager().id; } catch { /* neither on PATH: the usual one */ }
+  return `${manager} restart ${PM_PROCESS_NAME}`;
+}
+
+/** Where the daemon behind `url` runs, for a notice, and the key it is remembered by. */
+async function daemonPlace(url: string): Promise<{ key: string; place: DaemonPlace }> {
+  const { host, port } = parseUrl(url);
+  const target = webrtcTargets.get(url);
+  if (target) return { key: `webrtc:${roomOf(target.token)}`, place: { local: false, where: `of this share (WebRTC via ${new URL(target.signal).host})` } };
+  if (await isLocalDaemon(url)) return { key: `${host}:${port}`, place: { local: true, restart: restartCommand() } };
+  return { key: `${host}:${port}`, place: { local: false, where: `at ${host}:${port}` } };
+}
+
+/** After a daemon's answer: if it runs another rechrome, say so once, and how to bring them in line. */
+async function noteDaemonVersion(url: string, answer: unknown): Promise<void> {
+  const daemon = peerVersionOf(answer), ours = rechromeVersion();
+  if (!daemon.version || !versionOrder(daemon, ours)) return;
+  const { key, place } = await daemonPlace(url);
+  sayOnce(`${key} ${daemon.version} ${ours}`, daemonVersionNotice(daemon, ours, place));
+}
+
+/** A version for a listing: as given, marked when it is older than this rech. */
+export function versionCell(version: string | undefined | null, ours = rechromeVersion()): string {
+  if (!version) return "-";
+  return isOlder({ version }, ours) ? `${version} (older)` : version;
 }
 
 /** Only an attended guide can request another bridge probe. */
@@ -2173,6 +2230,8 @@ export const NAMED_ISO_PREFIX = "iso_";
  * `-s=iso_<name>`, reused by later commands with the same name until `rech session close <name>`.
  */
 export function applyIsolateArg(args: string[]): string[] {
+  const end = args.indexOf("--");
+  if (end >= 0 && ["type","fill","paste"].includes(args.slice(0,end).find(a => !a.startsWith("-")) ?? "")) return [...applyIsolateArg(args.slice(0,end)), ...args.slice(end)];
   const idx = args.findIndex(a => a === "--isolate" || a === "--isolated" || /^--isolated?=/.test(a));
   if (idx === -1) return args;
   const flag = args[idx];
@@ -2271,6 +2330,12 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   // Match the underlying CLI's command names while accepting the short forms humans
   // naturally try. Keep this client-side so old and new serve daemons behave alike.
   args = normalizeCommandArgs(args);
+  const edit = splitSessionArgs(args);
+  if (edit.args[0] === "paste" && !process.stdin.isTTY && (edit.args.length === 1 || (edit.args.length === 2 && edit.args[1] === "--markdown"))) {
+    edit.args.push("--", await Bun.stdin.text());
+  }
+  const editor = parseEditor(edit.args);
+  if (editor) args = [...edit.options, ...editorWire(editor)];
   const { host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   const effectiveProfile = overrideEnv?.["PLAYWRIGHT_MCP_PROFILE_DIRECTORY"] || resolveEffectiveProfile(profileDirectory);
   const local = await isLocalDaemon(url);
@@ -2287,7 +2352,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     : remoteClientEnv(url, effectiveProfile);
   const effectiveEnv = { ...resolvedEnv, ...overrideEnv };
   let secret: string | undefined;
-  let upload: UploadPayload | undefined;
+  let uploadResult: Awaited<ReturnType<typeof callServe>> | undefined;
   const cmdIdx = args.findIndex(a => !a.startsWith("-s="));
   if (args[cmdIdx] === "audio") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(AUDIO_USAGE); return; }
@@ -2405,13 +2470,16 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     if (args.some(a => a === "--help" || a === "-h")) { console.log(UPLOAD_USAGE); process.exit(0); }
     try {
       // A path argument is read here; without one the bytes come from stdin (never a terminal).
-      ({ args, upload } = await prepareUpload(args, process.stdin.isTTY ? null : process.stdin));
+      for await (const packet of uploadParts(args, process.stdin.isTTY ? null : process.stdin)) {
+        uploadResult = await callServe(url, packet.args, overrideEnv, identity, false, packet.upload);
+        if (uploadResult.status !== 0) break;
+      }
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${UPLOAD_USAGE}`);
       process.exit(2);
     }
   }
-  const served = await callServe(url, args, overrideEnv, identity, false, upload, secret);
+  const served = uploadResult ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret);
   // The daemon already masks the value; this is a second line of defence for an older daemon.
   // Then any secret-shaped string (API keys, tokens) in page text, unless RECH_REDACT=0.
   const scrub = (s: string) => {
@@ -2980,17 +3048,34 @@ export function playwrightCliIsUsable(jsEntry: string): boolean {
 // Candidates 2–3 must also pass playwrightCliIsUsable(), so a present-but-broken one falls through.
 // lib/ stays ahead of vendor/ on purpose: a dev who built the fork wants their patched core, not
 // the (possibly older) vendor-src snapshot that `prepare` unpacks into vendor/.
-// A resolved .js entry is run through `node` on Windows (which can't exec a .js by shebang) and
-// bare on POSIX (its `#!/usr/bin/env node` shebang runs it under node, which the relay handshake
-// needs — see daemonInstall). serve splits the result on spaces into argv.
 export function resolvePlaywrightCli(root: string = import.meta.dir): string {
   if (process.env.PLAYWRIGHT_CLI) return process.env.PLAYWRIGHT_CLI;
   const jsEntry = [
     join(root, "lib/playwright-cli/playwright-cli.js"),
     join(root, "vendor/playwright-cli/playwright-cli.js"),
   ].filter(existsSync).find(playwrightCliIsUsable);
-  if (jsEntry) return IS_WINDOWS ? `node ${jsEntry}` : jsEntry;
+  if (jsEntry) return jsEntry;
   return "playwright-cli-multi-tab";
+}
+
+// Tokenize a command string into argv, honoring double-quoted segments so an interpreter
+// path containing spaces (e.g. a quoted Windows "C:\Program Files\…\node.exe") survives.
+// PLAYWRIGHT_CLI is space-joined by the installer; a plain split(" ") would shatter such paths.
+export function splitCommand(cmd: string): string[] {
+  return (cmd.match(/"[^"]*"|\S+/g) ?? []).map(t =>
+    t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t);
+}
+
+// Old managed daemons saved the bare wrapper path on POSIX and "node <path>" on
+// Windows. Keep the whole path as one argument, even under a directory with spaces.
+export function playwrightCliArgv(command: string = resolvePlaywrightCli()): string[] {
+  const raw = command.startsWith("node ") ? command.slice(5) : command;
+  const entry = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+  if (isAbsolute(entry) && ["lib", "vendor"].some(dir =>
+    entry.endsWith(sep + join(dir, "playwright-cli", "playwright-cli.js"))) && existsSync(entry)) {
+    return ["node", entry];
+  }
+  return splitCommand(command);
 }
 
 /**
@@ -3066,9 +3151,7 @@ export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: 
   // not bun: the cliDaemon inherits its parent's runtime (spawned via process.execPath), and the
   // extension-bridge relay's WebSocket handshake hangs under Bun (the extension WS connects but
   // `extension.initialized` never completes) — under node it completes, matching the POSIX shebang.
-  // serve splits PLAYWRIGHT_CLI on spaces into argv, so on Windows we use bare `node` (the node
-  // path lives under "Program Files" and contains a space); node must be on the daemon's PATH, same
-  // as the shebang's `env node` assumption. The repo / install paths contain no spaces.
+  // The daemon resolves this saved path to a Node invocation on every platform.
   const resolvedPlaywrightCli = resolvePlaywrightCli();
 
   // Environment the managed `serve` process must run with.
@@ -3290,7 +3373,7 @@ async function trayCommand(sub?: string, shareId?: string, deviceId?: string): P
 // SQLite) loses the seeded token, so the extension mints a new one and the bridge never connects.
 export function relayChromiumRevision(cli: string = resolvePlaywrightCli()): string | null {
   try {
-    const entry = cli.split(" ").pop()!;
+    const entry = playwrightCliArgv(cli).at(-1)!;
     let dir = dirname(createRequire(entry).resolve("playwright-core/lib/tools/cli-client/program"));
     for (let i = 0; i < 8 && dir !== dirname(dir); i++, dir = dirname(dir)) {
       const browsers = join(dir, "browsers.json");
@@ -3815,7 +3898,7 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
     const dirs = (listener.uploads || {}).hostDirs;
     console.log(dirs?.length ? `${name}: host-path uploads allowed from ${dirs.join(", ")} (rech upload --host <path>; each is logged)` : `${name}: host-path uploads off`);
   }
-  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; images up to ${((listener.uploads || {}).maxBytes ?? MAX_UPLOAD_BYTES) / 1024 / 1024} MiB)` : `${name}: uploads off`);
+  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; images${(listener.uploads && listener.uploads.maxBytes) ? " up to " + listener.uploads.maxBytes + " bytes" : ", no configured size limit"})` : `${name}: uploads off`);
 }
 
 const hideKey = (url: string) => url.replace(/([#&?]key=)[^&]*/, "$1…");
@@ -3971,6 +4054,13 @@ async function writeListeners(config: ListenerConfig): Promise<void> {
  * What would shadow the machine-wide RECHROME_URL from `cwd`: the shell's own RECHROME_URL, or the
  * nearest project env file that sets one (searched the way loadNearestEnv walks). Null when none does.
  */
+export function warnShadowedConnection(source: string) {
+  console.warn(`[rech] The new link was saved, but commands in this directory still use the link from ${source}.
+` +
+    (source === "your shell's RECHROME_URL" ? "Unset RECHROME_URL in this shell to use your saved connection." :
+      "To switch this project, run rech connect --project here. To use the global link, remove only the RECHROME_URL override from the file shown above."));
+}
+
 export function nearerUrlSource(cwd: string, inherited: boolean, globalFile = GLOBAL_ENV_FILE): string | null {
   if (inherited) return "your shell's RECHROME_URL";
   const globalReal = (() => { try { return realpathSync(globalFile); } catch { return globalFile; } })();
@@ -3985,6 +4075,86 @@ export function nearerUrlSource(cwd: string, inherited: boolean, globalFile = GL
 }
 
 type ConnectedShare = { share?: string; device?: { id: string; name: string; approved: boolean }; profiles: string[]; webrtc: boolean; sessions?: { name: string; device: string }[] };
+
+/** The first non-empty, trimmed line of a blob — a share link never contains spaces or newlines, so
+ *  this tolerates a trailing newline (echo/pbpaste) or a file that also holds a comment line. */
+export function firstLink(raw: string): string {
+  return raw.split(/\r?\n/).map(s => s.trim()).find(line => line && !line.startsWith("#")) ?? "";
+}
+
+/** Env vars `rech connect` reads the link from, in order, when no argument/--file is given. */
+export const CONNECT_ENV_KEYS = ["RECH_CONNECT_URL", ENV_KEY] as const;
+
+/** The connect link from the shell environment only: a RECHROME_URL loaded from a saved .env.local is
+ *  the current connection, not a new link to connect, so only keys the process inherited count. */
+export function connectEnvLink(env: Record<string, string | undefined> = process.env, inherited: Set<string> = inheritedEnvKeys): string | undefined {
+  for (const key of CONNECT_ENV_KEYS) {
+    const v = inherited.has(key) ? env[key]?.trim() : undefined;
+    if (v) return v;
+  }
+  return undefined;
+}
+
+/** Resolve the connect link from argv, stdin (`-`), a file, or the environment (RECH_CONNECT_URL,
+ *  then RECHROME_URL). A share link carries a `rech1_` secret, so passing it as an argv positional
+ *  exposes it in `ps` and shell history; `-`/`--file`/env keep it off the command line. Exactly one
+ *  source may be given; with none, the environment is used if set. */
+/** Does this look like something `rech connect` accepts: a bare rech1_ token or an http(s) link? */
+export function connectLinkProblem(link: string): string | null {
+  if (!link) return "Nothing pasted.";
+  if (looksLikeToken(link)) return null;
+  try {
+    const u = new URL(link);
+    if (u.protocol === "http:" || u.protocol === "https:") return null;
+  } catch {}
+  return "That is not a share link (https://…#rech1_…) or a rech1_ token.";
+}
+
+/** Ask for the link in the terminal with nothing echoed; re-asks on an invalid paste (3 tries). */
+export async function promptConnectLink(ask: (q: string) => Promise<string | null> = q => askLine(q, true), warn: (m: string) => void = m => process.stderr.write(m + "\n")): Promise<string> {
+  for (let i = 0; i < 3; i++) {
+    const raw = await ask("Paste the share link (hidden): ");
+    if (raw === null) throw new Error("No link entered.");
+    const link = firstLink(raw);
+    const problem = connectLinkProblem(link);
+    if (!problem) return link;
+    warn(`  ${problem}`);
+  }
+  throw new Error("No valid link entered.");
+}
+
+export async function resolveConnectLink(url: string | undefined, file: string | undefined, readStdin: () => Promise<string> = () => Bun.stdin.text(), opts: { fromEnv?: boolean; envLink?: () => string | undefined; isTTY?: boolean; prompt?: () => Promise<string> } = {}): Promise<string> {
+  const envLink = opts.envLink ?? (() => connectEnvLink());
+  if (opts.fromEnv) {
+    if (url !== undefined || file !== undefined) throw new Error("Pass the link as an argument, as - (stdin), via --file or --from-env, not more than one.");
+    const link = envLink();
+    if (!link) throw new Error(`--from-env: set ${CONNECT_ENV_KEYS.join(" or ")} in the environment.`);
+    return link;
+  }
+  if (file !== undefined) {
+    if (url !== undefined) throw new Error("Pass the link as an argument, as - (stdin) or via --file, not more than one.");
+    let raw: string;
+    try { raw = readFileSync(file, "utf8"); }
+    catch { throw new Error(`Could not read the link file ${file}.`); }
+    const link = firstLink(raw);
+    if (!link) throw new Error(`No link found in ${file}.`);
+    return link;
+  }
+  // yargs renders a bare `-` positional as "" (empty string); treat both as "read from stdin".
+  if (url === "-" || url === "") {
+    const link = firstLink(await readStdin());
+    if (!link) throw new Error("No link on stdin. Pipe the link in, e.g. pbpaste | rech connect -");
+    return link;
+  }
+  if (url === undefined) {
+    const link = envLink();
+    if (link) return link;
+    // A person at a terminal: ask for it with hidden input, so it never lands in argv or history.
+    if (opts.isTTY ?? !!process.stdin.isTTY) return (opts.prompt ?? (() => promptConnectLink()))();
+    throw new Error("Which link? rech connect '<link>'  —  or keep it off the command line: rech connect --file <path>, printf %s \"$LINK\" | rech connect -, or RECH_CONNECT_URL=… rech connect");
+  }
+  return url;
+}
 
 async function connect(url: string, opts: { global?: boolean; project?: boolean } = {}, shared?: ConnectedShare): Promise<void> {
   if (opts.global && opts.project) throw new Error("Pass --global or --project, not both.");
@@ -4028,7 +4198,7 @@ async function connect(url: string, opts: { global?: boolean; project?: boolean 
   console.log(`Connected to ${serviceUrl(url)}${body.listener ? ` (listener ${body.listener})` : ""}. Saved RECHROME_URL ${global ? "for every project on this machine" : "for this project"}: ${saved}`);
   await warnSecretFile(saved);
   const shadow = global ? nearerUrlSource(process.cwd(), inheritedEnvKeys.has(ENV_KEY)) : null;
-  if (shadow) console.log(`Note: here, ${shadow} takes precedence over it. Remove that, or run rech connect --project to update it.`);
+  if (shadow) warnShadowedConnection(shadow);
   if (Array.isArray(body.profiles) && body.profiles.length > 1) {
     console.log(`This link shares ${body.profiles.length} profiles:`);
     for (const p of body.profiles) console.log(`  ${p}${p === parsed.profileDirectory ? "  (default)" : ""}`);
@@ -4055,7 +4225,7 @@ async function saveConnection(url: string, opts: { global?: boolean; project?: b
   console.log(`Saved this device's own link ${global ? "for every project on this machine" : "for this project"}: ${saved}`);
   const shadow = inheritedEnvKeys.has(ENV_KEY) ? "your shell's RECHROME_URL"
     : global ? nearerUrlSource(process.cwd(), false) : null;
-  if (shadow) console.log(`Note: here, ${shadow} takes precedence over it. Remove that override, or run rech connect --project to update the project link.`);
+  if (shadow) warnShadowedConnection(shadow);
   if (shared.webrtc) console.log("Commands reach this host through a local loopback bridge; a 127.0.0.1 address in the connection log is expected.");
   console.log(`The invite you used no longer works for anyone else.`);
   if (shared.device && !shared.device.approved) console.log(`\nThe host must approve this device before it can drive the browser: rech share approve ${shared.share} ${shared.device.id}`);
@@ -4655,10 +4825,9 @@ function printInvite(share: Share, links: { via: string; link: string; signal?: 
   const width = Math.max(...links.map(l => l.via.length));
   for (const { via, link } of links) console.log(`  ${links.length > 1 ? `${via.padEnd(width)}  ` : ""}${link}`);
   if (links.some(l => l.signal === DEFAULT_SIGNAL)) {
-    console.log(`\n  or in a terminal:  rech connect ${share.invite}`);
-    console.log(`  ${new URL(DEFAULT_SIGNAL).host} is ${DEFAULT_RTC_NOTE}`);
+    console.log(`\n  ${new URL(DEFAULT_SIGNAL).host} is ${DEFAULT_RTC_NOTE}`);
   }
-  console.log(`\nThe other machine runs: rech connect '<link>'${links.length > 1 ? " (any one of them)" : ""}`);
+  console.log(`\nThe other machine runs${links.length > 1 ? " (any one link)" : ""}: copy a link above, then  pbpaste | rech connect -  (keeps the secret off ps and shell history), or save it to a 0600 file and  rech connect --file <path>. Inline  rech connect '<link>'  also works but is visible to ps.`);
   if (share.approve) console.log(`Each new device waits for you: rech share approve ${share.label}`);
   console.log(`Share expires: ${fmtDay(share.expiresAt)}${share.expiresAt ? ` (renew: rech share renew ${share.label})` : ""}`);
 }
@@ -4764,8 +4933,8 @@ async function shareDevices(name: string, remove?: string): Promise<void> {
   }
   const share = findShare(await readShares(), name);
   if (!share.devices.length) { console.log(`No devices are registered on "${share.label}".${inviteProblem(share) ? "" : " Its invite is still open."}`); return; }
-  const rows = [["DEVICE", "NAME", "APPROVED", "ADDED", "LAST USED"]];
-  for (const d of share.devices) rows.push([d.id, d.name, d.approved ? "yes" : "waiting", fmtDate(d.addedAt), fmtDate(d.lastSeen)]);
+  const rows = [["DEVICE", "NAME", "APPROVED", "RECHROME", "ADDED", "LAST USED"]];
+  for (const d of share.devices) rows.push([d.id, d.name, d.approved ? "yes" : "waiting", versionCell(d.version), fmtDate(d.addedAt), fmtDate(d.lastSeen)]);
   printTable(rows);
 }
 
@@ -4843,7 +5012,7 @@ async function shareRequest(origin: string, token: string, webrtc: boolean, meth
     method, headers: { Authorization: `Bearer ${bearerOf(token)}`, ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10_000),
   });
-  const client = new WebrtcClient(token, origin, m => console.error(m));
+  const client = new WebrtcClient(token, origin, m => console.error(m), versionFields(rechromeVersion()));
   await client.connect();
   try {
     const res = await client.request(method, `/${path}`, body ? JSON.stringify(body) : undefined, body ? "application/json" : undefined);
@@ -4883,6 +5052,14 @@ async function connectShare(url: string, parts: { token: string; origin: string 
   const saved = new URL(parts.origin);
   if (profiles.length === 1) saved.searchParams.set("profile", profiles[0]);
   saved.hash = `${token}${webrtc ? `&via=${WEBRTC}` : ""}`;
+  // The host's rechrome, if it says another than this one: once, as later commands would.
+  const hostVersion = peerVersionOf(ping);
+  if (hostVersion.version && versionOrder(hostVersion, rechromeVersion())) {
+    const { host, port } = parseUrl(saved.toString());
+    const key = webrtc ? `webrtc:${roomOf(token)}` : `${host}:${port}`;
+    const where = webrtc ? `of this share (WebRTC via ${new URL(parts.origin).host})` : `at ${host}:${port}`;
+    sayOnce(`${key} ${hostVersion.version} ${rechromeVersion()}`, daemonVersionNotice(hostVersion, rechromeVersion(), { local: false, where }));
+  }
   const sessions = Array.isArray(ping?.sessions) ? ping.sessions as { name: string; device: string }[] : [];
   await connect(saved.toString(), opts, { share, device, profiles, webrtc, sessions });
 }
@@ -4949,16 +5126,16 @@ async function bridgeCommand(): Promise<void> {
   const token = process.env.RECH_BRIDGE_TOKEN, signal = process.env.RECH_BRIDGE_SIGNAL;
   if (!token || !signal) throw new Error("rech bridge is started by rech itself for WebRTC links.");
   delete process.env.RECH_BRIDGE_TOKEN;
-  await runBridge(token, signal, { log: m => console.error(m), onStop: () => process.exit(0) });
+  await runBridge(token, signal, { log: m => console.error(m), onStop: () => process.exit(0), me: versionFields(rechromeVersion()) });
 }
 
 async function clientDaemonCommand(): Promise<void> {
-  await runClientDaemon({ log: m => console.error(m), onStop: () => process.exit(0) });
+  await runClientDaemon({ log: m => console.error(m), onStop: () => process.exit(0), me: versionFields(rechromeVersion()) });
 }
 
 // ---- sessions (client view) -----------------------------------------------------------------
 
-type SessionRow = { session: string; profile?: string; client?: string; owner?: string; lastUsed: number; live: boolean };
+type SessionRow = { session: string; profile?: string; client?: string; owner?: string; lastUsed: number; live: boolean; version?: string };
 
 async function fetchSessions(url: string): Promise<{ res: Response; body: { sessions?: SessionRow[]; stderr?: string } | null }> {
   const res = await fetch(serviceUrl(url, "sessions"), { headers: { Authorization: `Bearer ${parseUrl(url).key}` }, signal: AbortSignal.timeout(10_000) });
@@ -4988,15 +5165,18 @@ async function sessionCommand(action: string, name?: string): Promise<void> {
   const { res, body } = await fetchSessions(url);
   if (!res.ok || !body?.sessions) throw new Error(body?.stderr?.trim() || `The host does not list sessions (HTTP ${res.status}); it may run an older rech.`);
   if (!body.sessions.length) { console.log("No sessions yet (since the host's daemon started)."); return; }
-  const rows = [["SESSION", "PROFILE", "CLIENT", "LAST USED", "STATE"]];
-  for (const s of body.sessions) rows.push([s.session, s.profile ?? "-", s.client ?? "-", fmtDate(s.lastUsed), s.live ? "open" : "closed"]);
+  const rows = [["SESSION", "PROFILE", "CLIENT", "RECHROME", "LAST USED", "STATE"]];
+  for (const s of body.sessions) rows.push([s.session, s.profile ?? "-", s.client ?? "-", versionCell(s.version), fmtDate(s.lastUsed), s.live ? "open" : "closed"]);
   printTable(rows);
   console.log(`\nUse one: rech -s=<session> open https://example.com (an ${NAMED_ISO_PREFIX}<name> session: rech --isolate=<name> …) · close it: rech session close <session>`);
 }
 
-async function signalServe(opts: { host?: string; port?: number }): Promise<void> {
-  const server = startSignalRelay({ host: opts.host ?? "127.0.0.1", port: opts.port ?? 8787, log });
+async function signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void> {
+  const minVersion = (opts.minVersion ?? process.env.RECH_SIGNAL_MIN_VERSION)?.trim() || undefined;
+  if (minVersion && compareVersions(minVersion, minVersion) === null) throw new Error(`--min-version takes a release version such as 1.60.0 (got "${minVersion}")`);
+  const server = startSignalRelay({ host: opts.host ?? "127.0.0.1", port: opts.port ?? 8787, log, minVersion });
   console.log(`rech signal server (rech-signal-1) on http://${server.hostname}:${server.port}/`);
+  if (minVersion) console.log(`Refusing rechrome older than ${minVersion}, and rechrome that doesn't say its version.`);
   console.log(`Put HTTPS in front of it, then share through it: rech share <profile> --webrtc=https://<your-host>/`);
 }
 
@@ -5028,7 +5208,7 @@ async function status(): Promise<void> {
     ? await fetch(serviceUrl(url, "ping"), { headers: { Authorization: `Bearer ${parsed.key}` }, signal: authProbeTimeout }).catch(() => null)
     : null;
   const pingBody = pingResponse?.ok || pingResponse?.status === 403
-    ? await pingResponse.json().catch(() => null) as { windowsSession?: WindowsDesktopSession; windowsSessionHint?: string; windowsSessionError?: string; bind?: string; listener?: string; profiles?: string[] | "*"; degraded?: boolean; consecutiveTimeouts?: number; chromeAccessProblem?: string; share?: string; kind?: string; device?: { id: string; name: string; approved: boolean }; expiresAt?: number; error?: string } | null
+    ? await pingResponse.json().catch(() => null) as { windowsSession?: WindowsDesktopSession; windowsSessionHint?: string; windowsSessionError?: string; bind?: string; listener?: string; profiles?: string[] | "*"; degraded?: boolean; consecutiveTimeouts?: number; chromeAccessProblem?: string; share?: string; kind?: string; device?: { id: string; name: string; approved: boolean }; expiresAt?: number; error?: string; version?: string; protocol?: number } | null
     : null;
   // Show the URL this client connects to; through a proxy, the daemon's bind is on another port.
   const details = [pingBody?.listener && `listener ${pingBody.listener}`, pingBody?.bind && `bind ${pingBody.bind}`].filter(Boolean).join(", ");
@@ -5045,6 +5225,7 @@ async function status(): Promise<void> {
   } else {
     console.log(`serve:    ✗ ${serviceUrl(url)} answers HTTP ${pingResponse.status}, not a rechrome daemon — this link's listener was likely removed or moved; ask its host for a fresh link (\`rech share <profile>\`), then \`rech connect '<url>'\``);
   }
+  if (pingResponse?.ok && pingBody) console.log(`version:  ${await statusVersionLine(url, peerVersionOf(pingBody))}`);
   if (rechromeUrlSource) console.log(`config:   ${rechromeUrlSource === "environment" ? "RECHROME_URL from the environment" : rechromeUrlSource}${rechromeUrlSource === GLOBAL_ENV_FILE ? "  (machine-wide)" : ""}`);
   if (rechromeUrlSource && rechromeUrlSource !== "environment")
     for (const w of await secretFileWarnings(rechromeUrlSource).catch(() => [])) console.log(`secret:   ⚠ ${w}`);
@@ -5104,6 +5285,16 @@ async function status(): Promise<void> {
   }
 }
 
+
+/** `rech status`'s version line: which rechrome the daemon and this rech run, and what to do when
+ *  they differ. A daemon that doesn't say predates saying it. */
+async function statusVersionLine(url: string, daemon: PeerVersion): Promise<string> {
+  const ours = rechromeVersion();
+  if (!daemon.version) return `this rech ${ours}; the daemon doesn't say its version, so it is older than this rech`;
+  const notice = versionOrder(daemon, ours) ? daemonVersionNotice(daemon, ours, (await daemonPlace(url)).place) : null;
+  if (notice) return `⚠ ${notice.replace(/^\[rech\] /, "")}`;
+  return daemon.version === ours ? `rechrome ${ours} (the daemon and this rech)` : `the daemon runs rechrome ${daemon.version}, this rech ${ours}`;
+}
 
 /** The settings app (ui/src-tauri): RECH_UI_BIN, a build in this checkout, or one on PATH. */
 function findSettingsApp(): string | undefined {
@@ -5259,15 +5450,16 @@ export type RechHandlers = {
   shareDevices(name: string, remove?: string): Promise<void>;
   shareEdit(action: string, name: string, args: string[], opts?: { expires?: string }): Promise<void>;
   session(action: string, name?: string): Promise<void>;
-  signalServe(opts: { host?: string; port?: number }): Promise<void>;
+  signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void>;
   bridge(): Promise<void>;
   clientDaemon(): Promise<void>;
+  upgrade(opts: { check: boolean; to?: string }): Promise<void>;
 };
 
 const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
-export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin"]);
+export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade"]);
 
 const portOption = { type: "number", requiresArg: true, describe: "Listener port (1-65535)" } as const;
 
@@ -5315,6 +5507,7 @@ Environment:
   RECH_IDENTITY     session key: worktree (default) | branch | cwd
   RECH_TOKEN        extension token for \`rech setup\` (same as --token)
   RECH_SETUP_AGENT  setup hints: codex | claude | none (auto-detected)
+  RECHROME_UPDATES  auto (default): a global install updates itself | notify | off
 
 Examples:
   rech setup --profile you@example.com         set up Chrome on this machine
@@ -5429,15 +5622,26 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
         }
         return handlers.printProfileUri(profiles[0], a.listener, a.all ? { local: a.local, save: a.save, all: true } : { local: a.local, save: a.save });
       })
-    .command("connect <url>", "Use a URL from another machine (checks it first; asks: this project or every project)", y => y
-      .positional("url", { type: "string", demandOption: true, describe: "The link from `rech share` on the machine with Chrome (or a bare rech1_ token). Quote it: it contains #" })
+    .command("connect [url]", "Use a URL from another machine (checks it first; asks: this project or every project)", y => y
+      .positional("url", { type: "string", describe: "The link from `rech share` on the machine with Chrome (or a bare rech1_ token). It holds a secret, so prefer --file or - (stdin) to keep it out of ps/shell history. Pass - to read it from stdin; quote a literal link, it contains #" })
+      .option("file", { type: "string", requiresArg: true, describe: "Read the link from this file instead of the command line (keeps the secret out of ps and shell history); use this or - by default" })
       .option("project", { type: "boolean", describe: "Save it for this project only (.rechrome/.env.local); the default without a terminal" })
       .option("global", { type: "boolean", describe: "Save it for every project on this machine without its own link (~/.rechrome/.env.local)" })
       .conflicts("project", "global")
-      .example("rech connect 'https://host.example.ts.net/rechrome/?profile=you%40example.com#key=…'", "")
-      .example("rech connect 'https://rechrome.pages.dev/share/#rech1_invite_…'", "An invite: registers this device, then saves its own link")
-      .example("rech connect --global '<url>'", "An agent machine: one link for every folder, /tmp included"),
-      a => a.global || a.project ? handlers.connect(a.url, { global: a.global, project: a.project }) : handlers.connect(a.url))
+      .option("from-env", { type: "boolean", describe: "Read the link (or rech1_ token) from RECH_CONNECT_URL, else RECHROME_URL, in the shell environment; also the default with no url/--file" })
+      .epilogue("With no link, --file or env var: a terminal is asked for the link (hidden input); without a terminal, pipe it to `rech connect -`.")
+      .conflicts("url", "file")
+      .conflicts("from-env", "file")
+      .example("printf %s \"$LINK\" | rech connect -", "Preferred: the link stays off argv (never in ps / shell history)")
+      .example("rech connect --file ./link.txt", "Preferred: read the link from a 0600 file")
+      .example("rech connect", "In a terminal: asks \"Paste the share link\" (input hidden), then this project or every project")
+      .example("RECH_CONNECT_URL=\"$LINK\" rech connect", "Preferred: read the link from the environment (also RECHROME_URL; --from-env to require it)")
+      .example("rech connect 'https://rechrome.pages.dev/share/#rech1_invite_…'", "An invite inline (visible in ps): registers this device, then saves its own link")
+      .example("rech connect --global -", "An agent machine: one link for every folder, /tmp included"),
+      a => (async () => {
+        const link = await resolveConnectLink(a.url, a.file, undefined, { fromEnv: a.fromEnv as boolean | undefined });
+        return a.global || a.project ? handlers.connect(link, { global: a.global, project: a.project }) : handlers.connect(link);
+      })())
     .command(["listener", "listeners"], "Control who can connect: listeners, allowed profiles, keys, public URLs", y => y
       .command(["ls", "list", "$0"], "List listeners (keys hidden)", {}, () => handlers.listListeners())
       .command("add <name>", "Expose registered profiles on an address (local for a proxy, lan, tailscale, IP), or add a WebRTC signal server (--webrtc)", y => y
@@ -5491,8 +5695,9 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     .command("signal [action]", "Run a WebRTC signal server for your own shares (see docs/signal-selfhost.md)", y => y
       .positional("action", { type: "string", choices: ["serve"], default: "serve" })
       .option("host", { type: "string", requiresArg: true, describe: "Address to bind (default 127.0.0.1; put HTTPS in front)" })
-      .option("port", { ...portOption, describe: "Port (default 8787)" }),
-      a => handlers.signalServe({ host: a.host, port: a.port }))
+      .option("port", { ...portOption, describe: "Port (default 8787)" })
+      .option("min-version", { type: "string", requiresArg: true, describe: "Refuse rechrome older than this, and rechrome that doesn't say (default RECH_SIGNAL_MIN_VERSION; unset: everyone, as before)" }),
+      a => handlers.signalServe({ host: a.host, port: a.port, minVersion: a.minVersion }))
     .command("bridge", false, {}, () => handlers.bridge())
     .command("client-daemon", false, {}, () => handlers.clientDaemon())
     // Daemon and extras
@@ -5516,6 +5721,10 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     .command("serve [action]", "Run in the foreground, or install/start with the process manager", y => y
       .positional("action", { type: "string", choices: ["daemon"] }),
       a => a.action ? handlers.serve(a.action as "daemon") : handlers.serve())
+    .command("upgrade", "Update rechrome with the package manager that installed it", y => y
+      .option("check", { type: "boolean", default: false, describe: "Only say whether a newer version is out" })
+      .option("to", { type: "string", requiresArg: true, describe: "Version or dist-tag to install (default: latest)" }),
+      a => handlers.upgrade({ check: a.check, to: a.to }))
     .demandCommand(1)
     .strict()
     .help()
@@ -5533,6 +5742,13 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
 
 export async function runRechromeCli(args = process.argv.slice(2)) {
   const cmd = args[0]?.toLowerCase();
+
+  const usage = pasteHelp(args);
+  if (usage) {
+    console.log(usage);
+    envWatcher?.close();
+    return;
+  }
 
   const handlers: RechHandlers = {
     serve: async (action) => {
@@ -5587,6 +5803,11 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
     signalServe: async opts => { await signalServe(opts); await new Promise(() => {}); },
     bridge: async () => { await bridgeCommand(); await new Promise(() => {}); },
     clientDaemon: async () => { await clientDaemonCommand(); await new Promise(() => {}); },
+    upgrade: async ({ check, to }) => {
+      const root = packageRoot(import.meta.url, "rechrome");
+      const args = [...(check ? ["--check"] : []), ...(to === undefined ? [] : ["--to", to])];
+      process.exitCode = await upgrade({ pkg: "rechrome", tool: "rechrome", current: (root && versionAt(root)) ?? rechromeVersion(), root, args });
+    },
   };
 
   if (cmd && RECH_COMMANDS.has(cmd)) {

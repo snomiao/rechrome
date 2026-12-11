@@ -120,16 +120,18 @@ jobs:
     with:
       smoke: rech --version
       smoke-extra: |
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
-        [native:linux,darwin] [handback:win32] rech --version => .
-        [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
-        [native:linux,darwin] [handback:win32] [1] rechrome pw --help => not connected to a rechrome daemon
+        [native] rech --version => .
+        [native] [1] rech snapshot => not connected to a rechrome daemon
+        [native] [1] rechrome pw --help => not connected to a rechrome daemon
         [handback] rech help => rechrome (rech)
       smoke-no-binary: |
         rech --version
         rechrome --help => rechrome (rech)
       smoke-node-only: |
         rech --version
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
         [handback] [127] rech snapshot => requires Bun
       smoke-bun-only: |
@@ -186,16 +188,18 @@ jobs:
     with:
       smoke: rech --version
       smoke-extra: |
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
-        [native:linux,darwin] [handback:win32] rech --version => .
-        [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
-        [native:linux,darwin] [handback:win32] [1] rechrome pw --help => not connected to a rechrome daemon
+        [native] rech --version => .
+        [native] [1] rech snapshot => not connected to a rechrome daemon
+        [native] [1] rechrome pw --help => not connected to a rechrome daemon
         [handback] rech help => rechrome (rech)
       smoke-no-binary: |
         rech --version
         rechrome --help => rechrome (rech)
       smoke-node-only: |
         rech --version
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
         [handback] [127] rech snapshot => requires Bun
       smoke-bun-only: |

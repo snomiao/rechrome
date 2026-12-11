@@ -14,7 +14,7 @@ fingerprints ends up with keys that don't match, and the connection fails closed
 | A hostile signal server can | It cannot |
 |---|---|
 | refuse or drop connections | read or change browser traffic |
-| see which IPs meet in which room, and when | learn the secret, or join a share |
+| see which IPs meet in which room, and when, and which rechrome version each runs | learn the secret, or join a share |
 
 Self-hosting is about **availability**, **metadata** and **policy** (a network that only allows its
 own hosts), not about who can read your browser.
@@ -156,7 +156,7 @@ JSON text frames:
 
 | Direction | Frame | The server |
 |---|---|---|
-| peer → server, first | `{type:"hello", role:"host"\|"client", auth}` | The first host opens the room and fixes `auth`; later peers must match it. A client with no host gets close **4404**. |
+| peer → server, first | `{type:"hello", role:"host"\|"client", auth, version?, protocol?, page?}` | The first host opens the room and fixes `auth`; later peers must match it. A client with no host gets close **4404**. `version` (the rechrome version), `protocol` (an integer) and `page` (the share or settings page) are optional; a server that has no minimum version ignores them. |
 | server → peer | `{type:"welcome", peer, hostPresent}` | the host's id is `"host"`, clients get a random id |
 | server → host | `{type:"peer-join"\|"peer-leave", peer}` | on client join and leave |
 | server → clients | `{type:"host-leave"}` | when the host disconnects |
@@ -165,7 +165,23 @@ JSON text frames:
 | any | `{"type":"ping"}` (exact bytes) | answers `{"type":"pong"}` (on Cloudflare via `setWebSocketAutoResponse`, so pings don't wake the object) |
 
 Close codes: **1008** `expected hello` / `forbidden` (never echo the auth) · **1013** `room full`
-(32 clients) · **4404** `host offline` · **1000** `replaced by a newer host connection`.
+(32 clients) · **4404** `host offline` · **1000** `replaced by a newer host connection` ·
+**4426** too old for this server's minimum version (the reason says the version and `rech upgrade`).
+
+### A minimum version
+
+A server may refuse peers older than a minimum rechrome version, for example after a fix for a
+security hole: `rech signal serve --min-version 1.62.0` (or `RECH_SIGNAL_MIN_VERSION`), or the
+`MIN_VERSION` variable of the Cloudflare Worker (`npx wrangler deploy --var MIN_VERSION:1.62.0`).
+**Unset, every peer is admitted as before.** Set, a hello whose `version` is older, or that has
+none, is closed with **4426** and a reason such as `rechrome 1.61.0 is older than this signal
+server allows (1.62.0); update it: rech upgrade`. Two kinds are let through without a release
+version: the share and settings pages (`page` set; the site serves them, so they are current)
+and a checkout's development build (`0.0.0-…`). A refused daemon says so in its log and tries
+again every 30 s; a refused `rech` says so and stops. Raise the minimum after the release with
+the fix is out (and the vulnerable range is deprecated on npm): members on older versions are
+refused until they update. Like a version check anywhere, it keeps out copies that are out of
+date, not attackers, who can claim any version; the room's auth still decides who gets in.
 
 Room state lives only while someone is connected; a restarted relay loses nothing that matters.
 Forward SDP and candidates unchanged, and never log them (they contain candidate IPs).

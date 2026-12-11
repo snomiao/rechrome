@@ -79,6 +79,8 @@ bun i -g rechrome          # or run once with: bunx rechrome <command>
 
 This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
 
+A global install keeps itself up to date in the background; [Updates](#updates) says how, and how to turn it off.
+
 ### 1. Set up Chrome on this machine
 
 ```bash
@@ -154,6 +156,24 @@ On the other machine, inside the project that should use it:
 rech connect 'https://rechrome.pages.dev/share/#rech1_invite_…'
 rech open https://example.com
 ```
+
+The link (or a bare `rech1_…` token) is a secret, and an argument shows up in `ps` and shell
+history. To keep it off the command line:
+
+```bash
+printf %s "$LINK" | rech connect -      # from stdin (whitespace trimmed)
+rech connect --file ./link.txt          # from a 0600 file
+RECH_CONNECT_URL="$LINK" rech connect   # from the environment (RECHROME_URL also works)
+rech connect --from-env                 # same, but fail if neither variable is set
+rech connect                            # in a terminal: asks "Paste the share link" (hidden input)
+```
+
+With no link, file or variable, `rech connect` in a terminal asks for the link without echoing
+it, checks it, then asks whether to save it for this project or every project. Without a
+terminal it never prompts: pipe the link to `rech connect -`.
+
+Only variables set in the shell count: a `RECHROME_URL` saved in `.env.local` is never re-read as
+a new link.
 
 How WebRTC invites work:
 
@@ -353,9 +373,10 @@ rech upload --name shot.png < ./shot.png   # read bytes from stdin (--content-ty
 rech upload --host /Users/you/shots/a.png  # opt-in host file inside --host-upload-dir
 ```
 
-- **Allowed types and cap**: PNG, JPEG, GIF, WebP, and SVG up to **10 MiB** (validated by magic bytes on both client and host, or UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`; the host never renders SVGs).
+- **Allowed image types** include PNG, JPEG, GIF, WebP, and SVG stream over HTTP or WebRTC. The host validates magic bytes or UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`; the host never renders SVGs.
 - **Defaults & audit**: uploads are on for every listener (`--no-uploads` disables); each attempt writes an `upload:` JSON audit record (listener, profile, filename, size, SHA-256, mode, origin, result — never file bytes or URL paths/queries). Temporary files (`0700` dir, `0600` file) are deleted immediately after upload.
-- Listeners can narrow `uploads` in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"], "hostDirs": ["/path"] }` (cannot exceed 10 MiB or add other MIME types).
+- For a native chooser or file input, the host keeps a private copy while the browser session is live so the form can read it later. Disconnected sessions’ copies are eligible for cleanup after an hour. Paste and drop stream the file into browser-owned storage.
+- Listeners can narrow `uploads` in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"], "hostDirs": ["/path"] }` to set a per-file byte limit and allowed types.
 
 ### Downloading files
 
@@ -421,6 +442,32 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 
 > **Managed QA profiles (experimental):** `rech provision-profile <name> --experimental [--headed]` creates an isolated Chrome-for-Testing profile (`npx playwright install chromium` first) with the extension auto-loaded and token pre-seeded — no GUI or TTY needed, and no existing Chrome logins. Afterward, `rech --profile <name> open https://example.com` launches it automatically.
 
+## Updates
+
+rechrome updates itself. Other machines and agents drive your signed-in Chrome through it, so an old copy with a known hole puts every machine you share with at risk, and fixes ship often.
+
+- **A global install** (`bun i -g`, `npm i -g`, `pnpm add -g`) asks the npm registry for a newer version at most once a day, in the background, and installs it with the package manager that installed it. The new version runs from the next start. It only installs where you can write; anywhere else it tells you the command instead.
+- **What you see:** once per check, after a command's own output, on stderr and only at a terminal: `rechrome 1.62.0 is available (this is 1.61.0). Update: bun add -g rechrome@latest`, or `rechrome 1.62.0 is installed; it runs from the next start (this is 1.61.0).`
+- **The daemon** (`rech serve`) checks the same way and writes each notice once to its log (`~/.rechrome/logs/`). It goes on running its version, and your sessions, until it is restarted (`oxmgr restart rechrome`, which leaves Chrome alone).
+- **A project's own copy** (a dependency in its `package.json`, `npx`, `bunx`, a checkout) is never touched and says nothing: the project's lockfile decides.
+
+```bash
+rech upgrade               # install the latest version now, with the package manager that installed rech
+rech upgrade --check       # only say whether a newer version is out
+rech upgrade --to 1.62.0   # a version or a dist-tag
+```
+
+`RECHROME_UPDATES=notify` only tells you, `RECHROME_UPDATES=off` stops checking too; `auto` is the default. `RECHROME_NO_UPDATE_NOTIFIER=1` and `NO_UPDATE_NOTIFIER=1` also turn it off, and it is always off in CI (`CI` set), with `NODE_ENV=test` and under `sudo`. The design: [update levels](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
+
+### Versions between machines
+
+Each rech, daemon and bridge says which rechrome it runs and which protocol it speaks in the first message of every connection: a command's request and the daemon's answer, `/ping`, the WebRTC hello and the encrypted channel's first frame, the settings API. The share and settings pages say their protocol only (the site serves them; they have no release version). A side from before this says nothing and works as before.
+
+- **A command whose daemon runs another version** says so once, on stderr, with what to do. Right after an update that is usually `[rech] this machine's rech daemon runs rechrome 1.61.0, older than this rech (1.62.0). Restart it to run the version installed here: oxmgr restart rechrome (Chrome is not touched).` A host on another machine: `Ask its owner to update it`; a daemon newer than this rech: `Update this rech: rech upgrade`. What was said is kept in `~/.rechrome/version-notices.txt`. The daemon's log says it too, once, when a newer rech talks to it.
+- **Where peers are listed**, each one's version is shown, marked `(older)` when older than this rech: `rech status` (the daemon), `rech session ls` (the rech that drove each session), `rech share devices <share>` (each device's last), and in the settings window and page (Sessions, a share's devices, and the page's Machines list, against your newest machine).
+- **A background helper that speaks another protocol** (one started by another rech version) is not used: a WebRTC bridge is started anew, commands skip the client daemon and go direct, and the old helper exits once idle.
+- **A signal server can refuse old rechrome:** `rech signal serve --min-version 1.62.0` (or `RECH_SIGNAL_MIN_VERSION`), or the `MIN_VERSION` variable of the Cloudflare Worker. Unset, it admits everyone as before. Set, it closes a hello from an older rechrome, or one that doesn't say, with code 4426 and how to update. The share and settings pages (served by the site, with no release version of their own) and a checkout's `0.0.0-…` build are let through. A version check guards against copies that are out of date, not against attackers: it never replaces the share's secret. See [docs/signal-selfhost.md](docs/signal-selfhost.md#protocol-rech-signal-1).
+
 ## Session namespacing
 
 - Default key (`RECH_IDENTITY=worktree`): realpath of the git worktree root (submodules roll up to the outermost superproject; non-git directories use cwd). `git checkout` keeps the same session; two worktrees get two sessions.
@@ -436,7 +483,7 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 | Path | Contents |
 |---|---|
 | `<project>/.rechrome/` | Project `.env.local` (`RECHROME_URL`, mode `0600`) and `output/` (screenshots, snapshots, downloads, recordings). Git-ignores itself. |
-| `~/.rechrome/` | `profiles.yaml` (auto-migrates `profiles.json`), `listeners.json` (`0600`), `shares.json` (`0600`), `admin.json` (`0600`), `saved-links.json`, `.env.local` (written by `rech connect --global`), `extension/`, `profiles/` (managed QA profiles), `bridges/`, `webrtc/`, `logs/`, `audit.jsonl` (the [audit trail](#audit)) |
+| `~/.rechrome/` | `profiles.yaml` (auto-migrates `profiles.json`), `listeners.json` (`0600`), `shares.json` (`0600`), `admin.json` (`0600`), `saved-links.json`, `.env.local` (written by `rech connect --global`), `extension/`, `profiles/` (managed QA profiles), `bridges/`, `webrtc/`, `logs/`, `audit.jsonl` (the [audit trail](#audit)), `version-notices.txt` ([versions](#versions-between-machines) already named) |
 
 ### `RECHROME_URL` lookup and syntax
 
@@ -472,10 +519,12 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `RECH_IDENTITY` | Session bucket mode: `worktree` \| `branch` \| `cwd` | `worktree` |
 | `RECH_TOKEN` | Extension auth token for `rech setup` (`--token` overrides) | Auto-read from Chrome |
 | `RECH_SETUP_AGENT` | Setup guidance hint: `codex` \| `claude` \| `none` | Auto-detected |
+| `RECHROME_UPDATES` | [Updates](#updates): `auto` installs them for a global install \| `notify` only tells \| `off` | `auto` |
 | `RECH_REDACT` | Set to `0` to disable automatic gitleaks/secret output redaction | Enabled |
 | `RECH_HOST` | Legacy bind address before `listeners.json` exists | `127.0.0.1` |
 | `RECH_TLS_CERT`, `RECH_TLS_KEY` | PEM cert/key paths enabling TLS in `rech serve` (auto-renews via `TAILSCALE_BIN` if < 7 days left) | — |
 | `RECH_SIGNAL` | Default WebRTC signal URL for bare `--webrtc` (`--signal` overrides) | `https://rechrome.pages.dev/` |
+| `RECH_SIGNAL_MIN_VERSION` | `rech signal serve`: refuse older rechrome ([versions](#versions-between-machines); `--min-version` overrides) | — (admit all) |
 | `RECH_ICE_SERVERS` | JSON array of STUN/TURN servers replacing the built-in public STUN servers | Built-in public STUN |
 | `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN` | Host Cloudflare TURN credentials for short-lived ICE servers | — |
 | `RECH_BRIDGE_IDLE_MS` | Detached WebRTC bridge idle exit timeout (ms) | `900000` (15 min) |
@@ -533,3 +582,9 @@ Additional guides:
 ## License
 
 MIT (the bundled Playwright Chrome extension is Apache-2.0; see [docs/extension-release.md](docs/extension-release.md)).
+
+### Type and paste in an editor
+
+`rech type "- Markdown bullet"` types a literal leading dash. Use `--` for text that looks exactly like an option, for example `rech type -- "--release"`.
+
+Focus a field or rich editor, then use `rech paste "text"` or `rech paste --markdown < article.md`. Paste delivers a browser paste event with plain text and, when requested, Markdown. If the editor leaves the event unhandled, Chrome inserts the text at the caret. This works through the page on macOS, Windows, and Linux and leaves the system clipboard alone.

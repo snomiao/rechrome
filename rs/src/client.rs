@@ -26,8 +26,14 @@
 //! (`write_new`). A stdout or stderr open for reading only goes back before
 //! anything runs (gate.rs).
 //!
-//! On Linux and macOS (see `DAEMON_NATIVE`); on Windows a command with a
-//! RECHROME_URL goes back to the JavaScript before anything is sent.
+//! On Linux, macOS and Windows (see `DAEMON_NATIVE`). On Windows the paths
+//! it prints are path.win32's (winpath.rs), git is found as bun finds it
+//! (identity.rs), and a failed system call is named by bun's table for
+//! Windows errors (`errno_code`).
+//!
+//! The request carries this rech's version and protocol, and a daemon that
+//! answers with another version is named once, with what to do (peer.rs), as
+//! rechrome.ts does.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,7 +47,8 @@ use crate::http::{self, Fetch, Request};
 use crate::identity::{self, basename, Identity};
 use crate::js_fallback::{self, HandBack};
 use crate::json::{self, JsStr, Value};
-use crate::jsstr::{js_units, lossy, quote_str, trim, trim_str, units};
+use crate::jsstr::{js_units, lossy, quote, quote_str, trim, trim_str, units};
+use crate::peer;
 use crate::redact;
 use crate::url::RechUrl;
 
@@ -49,10 +56,10 @@ pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot s
 
 /// Arguments that send rech down a path of its own (stdin, a pipe-only
 /// stdout, secrets, recordings, audio): handed back wherever they appear.
-const SPECIAL: [&str; 9] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "network", "fill-secret", "upload", "record"];
+const SPECIAL: [&str; 10] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "network", "fill-secret", "upload", "record", "paste"];
 
-/// Whether a browser command with a RECHROME_URL is answered here: on Linux
-/// and macOS. Every situation the binary does not take is handed back before
+/// Whether a browser command with a RECHROME_URL is answered here: on Linux,
+/// macOS and Windows. Every situation the binary does not take is handed back before
 /// anything is sent (or a git command is run, or anything is printed); from
 /// the POST /run on, the binary answers whatever comes back. Where the
 /// daemon's HTTP answer is malformed or unusual (a framing, a coding or a
@@ -70,7 +77,7 @@ const SPECIAL: [&str; 9] = ["audio", "read-cookie", "read-storage", "read-secret
 /// the connection fails after the request, rechrome.ts words it as its
 /// client daemon does, the binary as bun's fetch does: the accepted
 /// deviation above.
-const DAEMON_NATIVE: bool = cfg!(unix);
+const DAEMON_NATIVE: bool = cfg!(any(unix, windows));
 
 pub const NOT_CONNECTED: &str = "rech: not connected to a rechrome daemon (RECHROME_URL is not set).\n  On the machine with Chrome:   rech setup\n  On another machine:           rech connect '<URL printed by `rech share` on that machine>'";
 
@@ -104,6 +111,11 @@ pub struct Client {
     warned: bool,
     committed: bool,
     held: Vec<u8>,
+    /// rechromeVersion(), which every request carries.
+    ours: Vec<u16>,
+    home: String,
+    /// The version notices said in this run (sayOnce's noticesSaid).
+    noticed: Vec<String>,
 }
 
 impl Client {
@@ -217,7 +229,10 @@ impl Client {
         }
         body.push_str("},\"env\":{");
         body.push_str(&self.request_env(profile).iter().map(|(k, v)| format!("{}:{}", quote_str(k), quote_str(v))).collect::<Vec<_>>().join(","));
-        body.push_str("}}");
+        // ...versionFields(rechromeVersion())
+        body.push_str("},\"version\":");
+        body.push_str(&quote(&self.ours));
+        body.push_str(&format!(",\"protocol\":{}}}", peer::PROTOCOL));
         // Checked in browser_command before anything ran.
         let Some((service, target)) = self.url.service_url("run") else { return Err(self.decline()) };
         let host_port = self.url.host_port();
@@ -292,7 +307,10 @@ impl Client {
         let Some(body) = http::decode_body(&headers, &body) else { return Err(self.decline()) };
         let text = decode_text(&body);
         match json::parse(&text) {
-            Some(value) => Ok(value),
+            Some(value) => {
+                self.note_daemon_version(&value);
+                Ok(value)
+            }
             None => {
                 let (service, _) = self.url.service_url("run").ok_or(Stop::Exit(1))?;
                 let all = units(&text);
@@ -305,6 +323,32 @@ impl Client {
                 Err(Stop::Exit(1))
             }
         }
+    }
+
+    /// noteDaemonVersion(url, answer): a daemon that runs another rechrome is
+    /// named once (sayOnce), with how to bring the two in line. The binary's
+    /// daemon is always another machine's.
+    fn note_daemon_version(&mut self, answer: &Value) {
+        let daemon = peer::peer_version_of(answer);
+        let ours = lossy(&self.ours);
+        let Some(theirs) = daemon.version.clone() else { return };
+        if peer::version_order(&daemon, &ours) == 0 {
+            return;
+        }
+        let host_port = format!("{}:{}", self.url.host, self.url.port_number());
+        let key = format!("{host_port} {theirs} {ours}");
+        let Some(notice) = peer::daemon_version_notice(&daemon, &ours, &format!("at {host_port}")) else { return };
+        if self.noticed.contains(&key) {
+            return;
+        }
+        self.noticed.push(key.clone());
+        let file = Path::new(&self.home).join(".rechrome").join("version-notices.txt");
+        let notices = peer::Notices::read(&file);
+        if notices.said(&key) {
+            return;
+        }
+        self.error_line(&notice);
+        notices.remember(&file, &key);
     }
 
     /// fetch() rejected (its 70 s signal fired, the connection was refused
@@ -361,7 +405,7 @@ impl Client {
 
     /// run(url, args, overrideEnv, opts).
     pub fn run(&mut self, run_args: Vec<String>, verbatim: bool, bridge_retried: bool) -> Step<i32> {
-        let run_args = args::normalize_command_args(&run_args);
+        let run_args = args::editor_wire(&args::normalize_command_args(&run_args)).map_err(|_| self.decline())?;
         let profile = self.effective_profile();
         let pending = match identity::prepare(&self.env, &self.cwd) {
             Ok(pending) => pending,
@@ -483,7 +527,7 @@ impl Client {
                 // download.
                 let mut out = std::io::stdout();
                 if let Err(e) = out.write_all(lossy(stdout).as_bytes()).and_then(|()| out.flush()) {
-                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe && errno_code(&e) != Some("EPIPE") {
                         let Some(code) = errno_code(&e) else { return Err(self.decline()) };
                         self.error_line(&format!("[rech] cannot write to stdout: {code}"));
                         return Err(Stop::Exit(1));
@@ -788,14 +832,51 @@ fn errno_code(e: &std::io::Error) -> Option<&'static str> {
         ];
         NAMES.iter().find(|(code, _)| *code == n).map(|(_, name)| *name)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        if e.raw_os_error().is_none() && e.kind() == std::io::ErrorKind::IsADirectory {
+            return Some("EISDIR");
+        }
+        win_errno(e.raw_os_error()?)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = e;
         None
     }
 }
 
-/// `path.basename(p)` (POSIX) of any string.
+/// The code bun gives a Windows error (its Win32 error to errno table,
+/// libuv's): the errors a write, an open or a mkdir can end with. None for
+/// one not named here.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn win_errno(n: i32) -> Option<&'static str> {
+    Some(match n {
+        1 => "EISDIR",                          // ERROR_INVALID_FUNCTION
+        2 | 3 | 15 | 123 | 161 => "ENOENT",     // FILE_NOT_FOUND, PATH_NOT_FOUND, INVALID_DRIVE, INVALID_NAME, BAD_PATHNAME
+        4 => "EMFILE",                          // TOO_MANY_OPEN_FILES
+        5 | 1314 => "EPERM",                    // ACCESS_DENIED, PRIVILEGE_NOT_HELD
+        6 => "EBADF",                           // INVALID_HANDLE
+        8 | 14 => "ENOMEM",                     // NOT_ENOUGH_MEMORY, OUTOFMEMORY
+        17 => "EXDEV",                          // NOT_SAME_DEVICE
+        19 => "EROFS",                          // WRITE_PROTECT
+        31 | 1117 => "EIO",                     // GEN_FAILURE, IO_DEVICE
+        32 | 33 | 303 => "EBUSY",               // SHARING_VIOLATION, LOCK_VIOLATION, DELETE_PENDING
+        39 | 82 | 112 => "ENOSPC",              // HANDLE_DISK_FULL, CANNOT_MAKE, DISK_FULL
+        50 => "ENOTSUP",                        // NOT_SUPPORTED
+        80 | 183 => "EEXIST",                   // FILE_EXISTS, ALREADY_EXISTS
+        87 => "EINVAL",                         // INVALID_PARAMETER
+        109 | 230 | 232 | 233 => "EPIPE",       // BROKEN_PIPE, BAD_PIPE, NO_DATA, PIPE_NOT_CONNECTED
+        145 => "ENOTEMPTY",                     // DIR_NOT_EMPTY
+        206 => "ENAMETOOLONG",                  // FILENAME_EXCED_RANGE
+        267 => "ENOTDIR",                       // DIRECTORY
+        740 | 998 | 1920 => "EACCES",           // ELEVATION_REQUIRED, NOACCESS, CANT_ACCESS_FILE
+        1921 => "ELOOP",                        // CANT_RESOLVE_FILENAME
+        _ => return None,
+    })
+}
+
+/// `path.basename(p)` of any string (path.win32's on Windows).
 fn basename_js(p: &str) -> &str {
     basename(p)
 }
@@ -814,6 +895,7 @@ fn decode_text(body: &[u8]) -> String {
 /// waiting; where it would wait (EAGAIN) bun closes it, opens it again the
 /// same way, and writes all of the data from the start, waiting for the
 /// reader: so does this.
+#[cfg(not(windows))]
 fn write_new(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     let open = || {
         let mut options = std::fs::OpenOptions::new();
@@ -842,6 +924,30 @@ fn write_new(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     }
 }
 
+/// Bun.write on Windows: a directory there is EISDIR (bun's NtCreateFile
+/// names it; CreateFileW says ACCESS_DENIED); a hidden or a system file is
+/// not replaced (ACCESS_DENIED, EPERM; std's File::create would replace
+/// it); a device (`NUL`) is written to as it is, without the truncation
+/// std's File::create asks of it; a regular file is emptied, then written.
+#[cfg(windows)]
+fn write_new(path: &Path, data: &[u8], _mode: u32) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.is_dir() {
+            return Err(std::io::ErrorKind::IsADirectory.into());
+        }
+        // FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM.
+        if meta.is_file() && meta.file_attributes() & (0x2 | 0x4) != 0 {
+            return Err(std::io::Error::from_raw_os_error(5));
+        }
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).open(path)?;
+    if crate::win::is_disk(&file) {
+        file.set_len(0)?;
+    }
+    file.write_all(data)
+}
+
 /// Clears O_NONBLOCK on an open file.
 #[cfg(unix)]
 fn set_blocking(file: &std::fs::File) -> std::io::Result<()> {
@@ -855,13 +961,19 @@ fn set_blocking(file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn set_blocking(_file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `path.resolve(dirname(path), target)` for an absolute `path`.
+/// `path.resolve(dirname(path), target)` for an absolute `path` (on
+/// Windows path.win32's; a link to another drive's working directory,
+/// which the binary does not look up, is the target as it is).
 fn resolve_link(path: &str, target: &str) -> String {
+    if cfg!(windows) {
+        let dir = crate::winpath::dirname(path);
+        return crate::winpath::resolve(dir, target).unwrap_or_else(|| target.to_string());
+    }
     let base = match path.rfind('/') {
         Some(0) => "/".to_string(),
         Some(i) => path[..i].to_string(),
@@ -928,7 +1040,13 @@ fn random_hex16() -> String {
 /// A browser command: rechrome.ts's dispatch from `process.env[ENV_KEY]` on.
 pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> Step<i32> {
     let env = crate::env::load(cwd, home)?;
-    if env.vars.keys().any(|k| gate::proxy_variable(k)) || env.from_files.iter().any(|k| gate::bun_variable(k) || k == "FORCE_COLOR") || std::env::var_os("PATH").is_none() {
+    if env.vars.keys().any(|k| gate::proxy_variable(k)) || env.from_files.iter().any(|k| gate::bun_variable(k) || k == "FORCE_COLOR" || (cfg!(windows) && k.eq_ignore_ascii_case("FORCE_COLOR"))) || std::env::var_os("PATH").is_none() {
+        return Err(Stop::HandBack);
+    }
+    // Paste help is local, even on a machine with no configured daemon.
+    let mut options = argv.iter().map(String::as_str).take_while(|&arg| arg != "--");
+    if options.find(|arg| !arg.starts_with("-s=")) == Some("paste")
+        && options.any(|arg| matches!(arg, "--help" | "-h")) {
         return Err(Stop::HandBack);
     }
     let Some(raw) = env.truthy("RECHROME_URL").map(String::from) else {
@@ -961,6 +1079,12 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
         return Err(Stop::HandBack);
     }
     let bun = redact::find_bun().ok_or(Stop::HandBack)?;
+    // On Windows, a bun that is a batch file (`npm i -g bun`'s bun.cmd)
+    // would get the redaction's arguments through cmd.exe.
+    if cfg!(windows) && !bun.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+        return Err(Stop::HandBack);
+    }
+    let ours = crate::version::own(root)?;
 
     let mut rest: Vec<String> = argv.to_vec();
     let separator = args::separator_index(&rest);
@@ -980,7 +1104,7 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
     let mut run_args = forwarded;
     run_args.extend(rest);
 
-    let mut client = Client { env, url, root: root.to_path_buf(), bun, cwd: cwd.to_string(), override_profile, warned: false, committed: false, held: Vec::new() };
+    let mut client = Client { env, url, root: root.to_path_buf(), bun, cwd: cwd.to_string(), override_profile, warned: false, committed: false, held: Vec::new(), ours, home: home.to_string(), noticed: Vec::new() };
     client.run(run_args, separator.is_some(), false)
 }
 
@@ -990,8 +1114,15 @@ mod tests {
 
     #[test]
     fn links_and_codes() {
-        assert_eq!(resolve_link("/a/b/.gitignore", "../c/x"), "/a/c/x");
-        assert_eq!(resolve_link("/a/b", "/z/./y"), "/z/y");
+        if cfg!(windows) {
+            assert_eq!(resolve_link("C:\\a\\b\\.gitignore", "..\\c\\x"), "C:\\a\\c\\x");
+            assert_eq!(resolve_link("C:\\a\\b", "D:\\z\\.\\y"), "D:\\z\\y");
+            assert_eq!(win_errno(5), Some("EPERM"));
+            assert_eq!(win_errno(183), Some("EEXIST"));
+        } else {
+            assert_eq!(resolve_link("/a/b/.gitignore", "../c/x"), "/a/c/x");
+            assert_eq!(resolve_link("/a/b", "/z/./y"), "/z/y");
+        }
         let num = |n: f64| js_exit(Some(&Value::Num(n)));
         let text = |t: &str| js_exit(Some(&Value::Str(JsStr::plain(t))));
         assert_eq!(js_exit(None), Some(0));
@@ -1019,6 +1150,20 @@ mod tests {
         assert_eq!(basename_js("a/"), "a");
         assert_eq!(basename_js("/"), "");
         assert_eq!(decode_text(b"\xEF\xBB\xBF{}"), "{}");
+    }
+
+    /// A download replaces a file that was there, and a directory there is
+    /// EISDIR.
+    #[test]
+    fn downloads_replace_a_file() {
+        let dir = std::env::temp_dir().join(format!("rechrome-replace-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("d")).unwrap();
+        let file = dir.join("a.png");
+        write_new(&file, b"long text", 0o664).unwrap();
+        write_new(&file, b"BB", 0o664).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"BB");
+        assert_eq!(errno_code(&write_new(&dir.join("d"), b"x", 0o664).unwrap_err()), Some("EISDIR"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A download into a FIFO nothing reads fails at once with ENXIO, as

@@ -5,6 +5,7 @@
 // your own changes availability and who sees connection metadata, not who can read the browser.
 // signal/cloudflare/worker.ts is the same protocol on Cloudflare Workers.
 import type { Server, ServerWebSocket } from "bun";
+import { UPGRADE_REQUIRED, belowMinimum } from "./peer-version.ts";
 
 export const SIGNAL_PROTO = "rech-signal-1";
 const MAX_CLIENTS = 32;
@@ -22,8 +23,9 @@ const LANDING = `<!doctype html><meta charset=utf-8><meta name=viewport content=
 "Connect from a terminal: bunx rechrome connect '"+location.href+"'";}</script>`;
 
 /** `fallback` answers everything that isn't /ping or a room (default: a short landing page), e.g.
- *  the share page, so one origin is both, as rechrome.pages.dev is. */
-export function startSignalRelay(opts: { host?: string; port?: number; log?: (m: string) => void; fallback?: (req: Request) => Response | Promise<Response> } = {}): Server<Peer> {
+ *  the share page, so one origin is both, as rechrome.pages.dev is. `minVersion` (unset: off)
+ *  refuses a hello from an older rechrome, or one that doesn't say (peer-version.ts belowMinimum). */
+export function startSignalRelay(opts: { host?: string; port?: number; log?: (m: string) => void; fallback?: (req: Request) => Response | Promise<Response>; minVersion?: string } = {}): Server<Peer> {
   const rooms = new Map<string, Room>();
   const log = opts.log ?? (() => {});
   const send = (ws: ServerWebSocket<Peer> | undefined, obj: unknown) => ws?.send(JSON.stringify(obj));
@@ -56,6 +58,8 @@ export function startSignalRelay(opts: { host?: string; port?: number; log?: (m:
         const self = ws.data;
         if (!self.authed) {
           if (msg.type !== "hello" || typeof msg.auth !== "string" || !msg.auth) return ws.close(1008, "expected hello");
+          const tooOld = belowMinimum(msg, opts.minVersion);
+          if (tooOld) return ws.close(UPGRADE_REQUIRED, tooOld);
           const role = msg.role === "host" ? "host" : "client";
           let room = rooms.get(self.room);
           if (!room) {

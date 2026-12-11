@@ -7,12 +7,18 @@
 //! entry, which runs rechrome.ts under bun and answers `--version` and the
 //! help itself under node.
 //!
-//! Native, on Linux and macOS: `rech --version`, the "not connected"
-//! message, and browser commands sent to a daemon over plain HTTP at an IPv4
-//! address this machine does not run (see client.rs for what goes back).
+//! Native, on Linux, macOS and Windows: `rech --version`, the "not
+//! connected" message, and browser commands sent to a daemon over plain
+//! HTTP at an IPv4 address this machine does not run (see client.rs for what
+//! goes back).
 //! Where bun is not on PATH, the hand-back runs rechrome-cli.mjs under node,
 //! which says that the command needs bun: only `--version` is answered here
 //! then, as rechrome-cli.mjs answers it.
+//!
+//! Updates (README "Updates"): every invocation but `rech upgrade` first
+//! starts a check in the background when one is due (update_check.rs).
+//! `rech upgrade`, which checks for itself, goes to updates.mjs from here, on
+//! Linux and macOS.
 
 mod args;
 mod client;
@@ -26,12 +32,20 @@ mod identity;
 mod js_fallback;
 mod json;
 mod jsstr;
+mod peer;
 mod redact;
 mod redact_gen;
 mod token;
 mod unicode_gen;
+// The updates template as it is: its `poll` is for long-running processes,
+// which this binary is not, and `TEMPLATE` names the version it is.
+#[allow(dead_code)]
+mod update_check;
 mod url;
 mod version;
+#[cfg(windows)]
+mod win;
+mod winpath;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -51,8 +65,13 @@ fn native() -> bool {
 
 /// HOME as `os.homedir()` gives it, where the binary takes it as it is: an
 /// absolute path that `path.join` leaves as the system reads it (no `.` or
-/// `..` part, no `//`).
+/// `..` part, no `//`). On Windows that is USERPROFILE (libuv's
+/// uv_os_homedir reads it first), a drive's path in backslashes.
 fn home() -> Result<String, HandBack> {
+    if cfg!(windows) {
+        let home = std::env::var("USERPROFILE").map_err(|_| HandBack)?;
+        return if winpath::is_plain_absolute(&home) { Ok(home) } else { Err(HandBack) };
+    }
     let home = std::env::var("HOME").map_err(|_| HandBack)?;
     if home.is_empty() || !home.starts_with('/') || home.contains("//") || home.split('/').any(|part| part == "." || part == "..") {
         return Err(HandBack);
@@ -72,11 +91,17 @@ fn answer(argv: &[String]) -> Result<i32, Stop> {
     };
     let root: PathBuf = js_fallback::package_root().ok_or(Stop::HandBack)?;
     let root_text = root.to_str().ok_or(Stop::HandBack)?;
-    if root_text.contains('?') || root_text.contains('\\') {
+    // A backslash is the separator on Windows, and nowhere else.
+    if root_text.contains('?') || (!cfg!(windows) && root_text.contains('\\')) {
         return Err(Stop::HandBack);
     }
     let cwd = std::env::current_dir().map_err(|_| Stop::HandBack)?;
     let cwd = cwd.to_str().ok_or(Stop::HandBack)?.to_string();
+    // On Windows a drive's path (not a UNC share, not \\?\): the env files
+    // are looked for in each directory above it, as rechrome.ts walks up.
+    if cfg!(windows) && !winpath::is_plain_absolute(&cwd) {
+        return Err(Stop::HandBack);
+    }
     let home = home()?;
     gate::startup(Path::new(&cwd), Path::new(&home), &root)?;
     if redact::find_bun().is_none() {
@@ -147,11 +172,38 @@ impl Drop for FileSizeSignal {
     }
 }
 
+/// `rech upgrade [--check] [--to <version>]`: the arguments after `upgrade`,
+/// for update_check.rs, before anything else reads them. Its `--help` is the
+/// JavaScript's.
+fn upgrade_args(args: &[String]) -> Option<&[String]> {
+    let (first, rest) = args.split_first()?;
+    let help = rest.iter().any(|arg| arg == "--help" || arg == "-h");
+    (client::lowered(first) == "upgrade" && !help).then_some(rest)
+}
+
 fn main() {
     // Arguments that are not valid UTF-8 are for the JavaScript to deal with.
     let args: Option<Vec<String>> = std::env::args_os().skip(1).map(|arg| arg.into_string().ok()).collect();
-    // Windows: every invocation goes back in this release.
-    if let Some(args) = args.filter(|_| native() && cfg!(unix)) {
+    let config = update_check::Config {
+        tool: "rechrome",
+        package: "rechrome",
+        current: env!("CARGO_PKG_VERSION"),
+        root: js_fallback::package_root(),
+        level: update_check::Level::Auto,
+        interval: update_check::DAY,
+    };
+    // `rech upgrade` checks for itself, and its install must not meet the one
+    // a background check would start at level auto: no `start` for it, as
+    // rechrome-cli.mjs calls no `onStart` for it. `is_upgrade` reads it as
+    // bun does, a leading `--` dropped.
+    let line: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let updates = (!update_check::is_upgrade(&line)).then(|| update_check::start(&config));
+    if let Some(args) = args.filter(|_| native()) {
+        // `rech upgrade` goes to updates.mjs from here on Linux and macOS; on
+        // Windows it goes back to the JavaScript (one of rech's own commands).
+        if let Some(rest) = upgrade_args(&args).filter(|_| cfg!(unix)) {
+            std::process::exit(update_check::upgrade(&config, rest));
+        }
         let file_size = FileSizeSignal::ignore();
         let outcome = js_fallback::attempt(|| match answer(&args) {
             Ok(code) => Ok(code),
@@ -161,6 +213,9 @@ fn main() {
         if let Some(code) = outcome {
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
+            if let Some(updates) = updates {
+                updates.finish();
+            }
             std::process::exit(code);
         }
         drop(file_size);

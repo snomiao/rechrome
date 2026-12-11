@@ -51,22 +51,22 @@ jobs:
       # What `npm publish` runs today: vendors the playwright CLI, builds the
       # .js twins and checks that every shipped import is in the tarball.
       js-build: bun install && bun run prepublishOnly
-      # Both commands are the same binary. On Linux and macOS it answers
-      # --version, the "not connected" message and browser commands sent to
-      # a daemon at an IPv4 address this machine does not run; rech's own
-      # commands, what rs/src/client.rs hands back, and everything on Windows
-      # in this release go to rechrome-cli.mjs, the package's entry
-      # (rs/src/main.rs). No smoke line
+      # Both commands are the same binary. On Linux, macOS and Windows it
+      # answers --version, the "not connected" message and browser commands
+      # sent to a daemon at an IPv4 address this machine does not run; rech's
+      # own commands and what rs/src/client.rs hands back go to
+      # rechrome-cli.mjs, the package's entry (rs/src/main.rs). No smoke line
       # runs a browser command natively: the smoke step has no way to start
       # a stand-in daemon, and a RECHROME_URL in smoke-env would reach every
       # line (and a port nothing listens on is handed back, before anything
       # is sent). The parity job proves them, behind rs/parity/with-stub.mjs.
       smoke: rech --version
       smoke-extra: |
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
-        [native:linux,darwin] [handback:win32] rech --version => .
-        [native:linux,darwin] [handback:win32] [1] rech snapshot => not connected to a rechrome daemon
-        [native:linux,darwin] [handback:win32] [1] rechrome pw --help => not connected to a rechrome daemon
+        [native] rech --version => .
+        [native] [1] rech snapshot => not connected to a rechrome daemon
+        [native] [1] rechrome pw --help => not connected to a rechrome daemon
         [handback] rech help => rechrome (rech)
       # The install without the platform package, and the installs on a
       # machine with node and no bun and one with bun and no node. Without
@@ -80,6 +80,7 @@ jobs:
         rechrome --help => rechrome (rech)
       smoke-node-only: |
         rech --version
+        [handback] rech paste --help => Usage: rech paste
         [handback] rechrome --help => rechrome (rech)
         [handback] [127] rech snapshot => requires Bun
       smoke-bun-only: |
@@ -88,23 +89,24 @@ jobs:
         [1] rech snapshot => not connected to a rechrome daemon
       # rs/parity.json against the package's entry (rechrome-cli.mjs, which
       # runs rechrome.ts under bun) behind a stand-in daemon on a free
-      # 127.0.0.1 port (rs/parity/with-stub.mjs; on Linux and macOS the cases
-      # of malformed or unusual HTTP answers are skipped, an accepted
-      # deviation, see rs/parity/cases.mjs), then which cases the binary
-      # answers itself (--handback), then the same cases with stdout and
-      # stderr a terminal, where everything goes back (not on Windows, which
-      # has no terminal for the runner). First, where the binary answers
-      # natively, the tables it carries are checked against this bun and these
-      # sources: bun's Unicode answers, the redaction keywords, the cases file,
+      # 127.0.0.1 port (rs/parity/with-stub.mjs; the cases of malformed or
+      # unusual HTTP answers are skipped, an accepted deviation, see
+      # rs/parity/cases.mjs), then which cases the binary answers itself
+      # (--handback), then the same cases with stdout and stderr a terminal,
+      # where everything goes back (not on Windows, which has no terminal for
+      # the runner). First the cases file is checked, and on Linux and macOS
+      # the tables the binary carries (the same on every system) against this
+      # bun and these sources: bun's Unicode answers, the redaction keywords
       # and the corpus of rechrome.ts's own functions (rs/gen/corpus.json);
-      # then `cargo test` compares the Rust with that corpus (rs/src/corpus.rs)
-      # and runs the Rust's unit tests. The parity job gates every publish, so
-      # a change to one of those functions in rechrome.ts that the Rust does not
-      # follow stops the release here.
+      # then, on every system, `cargo test` compares the Rust with that corpus
+      # (rs/src/corpus.rs) and runs the Rust's unit tests. The parity job
+      # gates every publish, so a change to one of those functions in
+      # rechrome.ts that the Rust does not follow stops the release here.
       parity: >-
         bun install
+        && bun test resolve-cli.test.ts editor-input.test.ts
         && node rs/parity/cases.mjs --check
-        && case "$RUSTIFY_PLATFORM" in win32*) true ;; *)
+        && case "$RUSTIFY_PLATFORM" in win32*) cargo test --locked --manifest-path rs/Cargo.toml ;; *)
         bun rs/gen/unicode.mjs --check
         && bun rs/gen/redact-gate.ts --check
         && (corpus_home="$(mktemp -d)" && cd "$corpus_home" && HOME="$corpus_home" bun "$GITHUB_WORKSPACE/rs/gen/corpus.ts" --check)

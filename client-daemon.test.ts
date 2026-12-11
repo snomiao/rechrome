@@ -7,8 +7,12 @@ import {
   isIdempotentCommand,
   runClientDaemon,
   forwardViaClientDaemon,
+  liveClientDaemon,
+  spawnClientDaemon,
+  ClientDaemonMismatch,
   PersistentTransportPool,
 } from "./client-daemon.ts";
+import { PROTOCOL } from "./peer-version.ts";
 
 test("isIdempotentCommand classifies read-only vs mutating commands strictly", () => {
   expect(isIdempotentCommand(["tab-list"])).toBe(true);
@@ -127,6 +131,34 @@ test("runClientDaemon forwards over Unix socket and isolates auth", async () => 
   } finally {
     daemon.stop();
     targetServer.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the client daemon says its version; one on another protocol is not used, one that doesn't say still is", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rech-cd-version-"));
+  const infoPath = join(dir, "client-daemon.json");
+  // Nothing spawns here: a live daemon is found first, or refused.
+  const noSpawn = [process.execPath, "-e", "process.exit(3)"];
+  try {
+    const current = await runClientDaemon({ dir, me: { version: "1.60.0", protocol: PROTOCOL } });
+    expect((await liveClientDaemon(infoPath))?.peer).toEqual({ version: "1.60.0", protocol: PROTOCOL });
+    expect((await spawnClientDaemon(noSpawn, infoPath)).pid).toBe(current.info.pid);
+    current.stop();
+
+    // From before client daemons said their version: used as always.
+    const old = await runClientDaemon({ dir });
+    expect((await liveClientDaemon(infoPath))?.peer).toEqual({});
+    expect((await spawnClientDaemon(noSpawn, infoPath)).key).toBe(old.info.key);
+    old.stop();
+
+    // Another rech's, speaking another protocol: the caller sends directly instead.
+    const other = await runClientDaemon({ dir, me: { version: "9.0.0", protocol: PROTOCOL + 1 } });
+    const refused = await spawnClientDaemon(noSpawn, infoPath).catch(e => e);
+    expect(refused).toBeInstanceOf(ClientDaemonMismatch);
+    expect(refused.peer).toEqual({ version: "9.0.0", protocol: PROTOCOL + 1 });
+    other.stop();
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -5,7 +5,7 @@ import { createHash } from "crypto";
 import { join } from "path";
 
 const ROOT = join(import.meta.dir, "..");
-export const SOURCES = ["share-page-ui.ts", "share-page.ts", "share-client.ts", "invite-page.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "ui/src/refs.ts"];
+export const SOURCES = ["share-page-ui.ts", "share-page.ts", "share-client.ts", "invite-page.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "peer-version.ts", "ui/src/refs.ts"];
 export const BUNDLE = join(ROOT, "public", "share", "app.js");
 
 export async function sourceHash(): Promise<string> {

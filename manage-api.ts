@@ -18,11 +18,13 @@ import {
   ADMIN_PAGE, ADMIN_EXPIRES, ADMIN_INVITE_TTL,
 } from "./admin.ts";
 import { readAudit, parseAuditQuery, AUDIT_FILE, type Actor, type AuditMeta } from "./audit.ts";
+import { PROTOCOL } from "./peer-version.ts";
 
 export type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
 export type ChromeProfile = { user_name?: string; name?: string };
 export type ListenChoice = { kind: "local" | "lan" | "tailscale" | "other"; address: string; label: string };
-export type SessionRow = { id: string; name: string; profile?: string; client: string; owner: string; lastUsed: number; live: boolean };
+/** `version`: the rechrome of the client that last drove the session, when it said. */
+export type SessionRow = { id: string; name: string; profile?: string; client: string; owner: string; lastUsed: number; live: boolean; version?: string };
 export type RunResult = { status: number; stdout: string; stderr: string; files?: string[] };
 
 export type ManageCtx = {
@@ -135,7 +137,7 @@ function shareView(s: Share, config: ListenerConfig | null, now: number) {
     id: s.id, label: s.label, profiles: s.profiles, via: s.via, createdAt: s.createdAt, expiresAt: s.expiresAt ?? null,
     maxDevices: s.maxDevices, approve: s.approve, reusable: !!s.reusable, redeemed: s.redeemed ?? 0, revokedAt: s.revokedAt ?? null,
     invite: inviteState(s, now), status: shareStatus(s, now), active: !shareProblem(s, now),
-    devices: s.devices.map(d => ({ id: d.id, name: d.name, approved: d.approved, addedAt: d.addedAt, lastSeen: d.lastSeen ?? null })),
+    devices: s.devices.map(d => ({ id: d.id, name: d.name, approved: d.approved, addedAt: d.addedAt, lastSeen: d.lastSeen ?? null, version: d.version ?? null })),
     exposure: shareExposure(s, config),
   };
 }
@@ -160,6 +162,7 @@ export async function manageState(ctx: ManageCtx) {
   }));
   return {
     version: ctx.version,
+    protocol: PROTOCOL,
     host: ctx.hostname,
     machine: admin?.machine ?? null,
     caller: ctx.caller.kind,

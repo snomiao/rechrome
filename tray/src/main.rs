@@ -137,6 +137,17 @@ mod imp {
     mod tests {
         use super::*;
 
+        #[cfg(unix)]
+        #[test]
+        fn clipboard_retries_when_a_helper_starts_but_fails() {
+            let tools: &[&[&str]] = &[
+                &["sh", "-c", "cat >/dev/null; exit 1"],
+                &["sh", "-c", r#"test "$(cat)" = 'clipboard fixture'"#],
+            ];
+            assert!(copy_with_tools("clipboard fixture", tools));
+            assert!(!copy_with_tools("different text", tools));
+        }
+
         #[test]
         fn prefixed_urls_keep_path_without_credentials_or_query() {
             let p = parse_url("http://secret@localhost:13776/rechrome?profile=qa").unwrap();
@@ -280,20 +291,42 @@ mod imp {
         let _ = Command::new("open").arg(url).spawn();
         #[cfg(target_os = "windows")]
         let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = Command::new("xdg-open").arg(url).spawn();
     }
 
     fn copy_to_clipboard(text: &str) {
-        #[cfg(target_os = "macos")]
-        let mut cmd = Command::new("pbcopy");
-        #[cfg(target_os = "windows")]
-        let mut cmd = Command::new("clip");
-        cmd.stdin(std::process::Stdio::piped());
-        if let Ok(mut child) = cmd.spawn() {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
+        // Prefer a Wayland clipboard when available, then try the X11 tools.
+        let tools: &[&[&str]] = if cfg!(target_os = "macos") {
+            &[&["pbcopy"]]
+        } else if cfg!(target_os = "windows") {
+            &[&["clip"]]
+        } else {
+            &[&["wl-copy"], &["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]]
+        };
+        copy_with_tools(text, tools);
+    }
+
+    fn copy_with_tools(text: &str, tools: &[&[&str]]) -> bool {
+        for tool in tools {
+            if tool[0] == "wl-copy" && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                continue;
             }
-            let _ = child.wait();
+            let mut cmd = Command::new(tool[0]);
+            cmd.args(&tool[1..]).stdin(std::process::Stdio::piped());
+            if let Ok(mut child) = cmd.spawn() {
+                let written = child.stdin.take().is_some_and(|mut stdin| {
+                    stdin.write_all(text.as_bytes()).is_ok()
+                });
+                // Reap even after a broken pipe. A helper can also read everything
+                // and then fail to connect to the display.
+                let exited_ok = child.wait().is_ok_and(|status| status.success());
+                if written && exited_ok {
+                    return true;
+                }
+            }
         }
+        false
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

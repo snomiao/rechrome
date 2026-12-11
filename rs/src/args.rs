@@ -58,6 +58,11 @@ pub fn extract_global_profile(args: &[String]) -> Result<(Vec<String>, Option<St
 /// `applyIsolateArg(args)`, with `random` the 16 hex digits of a throwaway
 /// session.
 pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result<Vec<String>, String> {
+    if let Some(end) = args.iter().position(|s| s == "--").filter(|end| matches!(args[..*end].iter().find(|s| !s.starts_with('-')).map(String::as_str), Some("type" | "fill" | "paste"))) {
+        let mut prefix = apply_isolate(&args[..end], random)?;
+        prefix.extend_from_slice(&args[end..]);
+        return Ok(prefix);
+    }
     let Some(idx) = args.iter().position(|a| a == "--isolate" || a == "--isolated" || a.starts_with("--isolate=") || a.starts_with("--isolated=")) else {
         return Ok(args.to_vec());
     };
@@ -144,12 +149,59 @@ fn is_127(host: &str) -> bool {
     parts.len() == 4 && parts[0] == "127" && parts[1..].iter().all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// Parse editor arguments before forwarding. An explicit -- protects option-shaped data all the
+/// way to the browser. Unrelated browser commands retain their original argv.
+pub fn editor_wire(argv: &[String]) -> Result<Vec<String>, ()> {
+    use clap::{Arg, ArgAction, Command};
+    let mut args = Vec::new();
+    let mut sessions = Vec::new();
+    let mut literal = false;
+    for item in argv {
+        if item == "--" { literal = true; }
+        if !literal && item.strip_prefix("-s=").is_some_and(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
+            sessions.push(item.clone());
+        } else {
+            args.push(item.clone());
+        }
+    }
+    let Some(cmd) = args.first().map(String::as_str) else { return Ok(argv.to_vec()) };
+    if !matches!(cmd, "type" | "fill" | "paste") { return Ok(argv.to_vec()); }
+    let mut protected = false;
+    let input = args.iter().skip(1).map(|a| {
+        if a == "--" { protected = true; }
+        // Use an internal prefix for literal leading-dash Markdown, just as the TS parser does.
+        if a.starts_with('\u{1}') || (!protected && (a == "-" || a.strip_prefix('-').is_some_and(|v| v.starts_with(char::is_whitespace)))) {
+            format!("\u{1}{a}")
+        } else { a.clone() }
+    });
+    let flag = if cmd == "paste" { "markdown" } else { "submit" };
+    let matches = Command::new("editor").no_binary_name(true).disable_help_flag(true).disable_version_flag(true)
+        .arg(Arg::new(flag).long(flag).action(ArgAction::SetTrue))
+        .arg(Arg::new("values").required(true).num_args(if cmd == "fill" { 2 } else { 1 }))
+        .try_get_matches_from(input).map_err(|_| ())?;
+    let values: Vec<String> = matches.get_many::<String>("values").ok_or(())?
+        .map(|s| s.strip_prefix('\u{1}').unwrap_or(s).to_string()).collect();
+    sessions.push(cmd.to_string());
+    if matches.get_flag(flag) { sessions.push(format!("--{flag}")); }
+    if values.iter().any(|s| s.starts_with('-')) { sessions.push("--".into()); }
+    sessions.extend(values);
+    Ok(sessions)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn v(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn editor_preserves_options_and_literal_text() {
+        assert_eq!(editor_wire(&v(&["-s=qa","type","- Markdown"])), Ok(v(&["-s=qa","type","--","- Markdown"])));
+        assert_eq!(editor_wire(&v(&["fill","ref","--","-s=literal"])), Ok(v(&["fill","--","ref","-s=literal"])));
+        assert!(editor_wire(&v(&["type","--wrong","text"])).is_err());
+        assert_eq!(editor_wire(&v(&["paste","--markdown","42"])), Ok(v(&["paste","--markdown","42"])));
     }
 
     #[test]

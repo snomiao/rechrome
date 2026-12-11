@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { playwrightCliIsUsable, resolvePlaywrightCli } from "./rechrome.ts";
+import { playwrightCliArgv, playwrightCliIsUsable, resolvePlaywrightCli } from "./rechrome.ts";
 
 let root: string;
 const savedCli = process.env.PLAYWRIGHT_CLI;
@@ -51,4 +51,22 @@ test("no usable candidate falls back to the bare PATH binary", () => {
   fakeCli("lib/playwright-cli", false);
   fakeCli("vendor/playwright-cli", false);
   expect(resolvePlaywrightCli(root)).toBe("playwright-cli-multi-tab");
+});
+
+test("spawn a packaged 0644 wrapper with Node, including existing managed paths", () => {
+  const install = join(root, "package with spaces");
+  const entry = fakeCli(join("package with spaces", "vendor/playwright-cli"), true);
+  writeFileSync(entry, 'console.log(process.release.name, process.argv[2]);');
+  chmodSync(entry, 0o644);
+  const argv = playwrightCliArgv(resolvePlaywrightCli(install));
+  expect(argv).toEqual(["node", entry]);
+  const result = Bun.spawnSync([...argv, "two words"]);
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString().trim()).toBe("node two words");
+  for (const saved of [entry, `node ${entry}`, `node "${entry}"`]) {
+    process.env.PLAYWRIGHT_CLI = saved;
+    expect(playwrightCliArgv()).toEqual(argv);
+  }
+  process.env.PLAYWRIGHT_CLI = `"${process.execPath}" --flag "${entry}"`;
+  expect(playwrightCliArgv()).toEqual([process.execPath, "--flag", entry]);
 });
