@@ -12,8 +12,16 @@ use crate::js_fallback::HandBack;
 use crate::json::{self, Value};
 
 /// The variables bun, its allocator, its Unicode library or yargs read for
-/// themselves.
+/// themselves (on Windows, where a name is matched in any letters, in any
+/// letters).
 pub fn bun_variable(name: &str) -> bool {
+    let upper;
+    let name = if cfg!(windows) {
+        upper = name.to_ascii_uppercase();
+        upper.as_str()
+    } else {
+        name
+    };
     (name.starts_with("BUN_") && !name.starts_with("BUN_INSTALL")) || ["NODE_", "MIMALLOC_", "ICU_", "SIMDUTF_", "YARGS_"].iter().any(|p| name.starts_with(p))
 }
 
@@ -27,6 +35,12 @@ pub fn proxy_variable(name: &str) -> bool {
 pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
     // Stdout or stderr a terminal: bun colours console.error there.
     if std::io::stdout().is_terminal() || std::io::stderr().is_terminal() {
+        return Err(HandBack);
+    }
+    // On Windows, anything but a pipe or a regular file open for writing
+    // and for synchronous I/O (see win::plain_output).
+    #[cfg(windows)]
+    if !crate::win::plain_output(false) || !crate::win::plain_output(true) {
         return Err(HandBack);
     }
     // Stdout or stderr in non-blocking mode (a pipe a parent shares with
@@ -62,6 +76,13 @@ pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
     let mut bunfigs: Vec<PathBuf> = vec![home.join(".bunfig.toml")];
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
         bunfigs.push(Path::new(&xdg).join(".bunfig.toml"));
+    }
+    // bun looks in $XDG_CONFIG_HOME, then $HOME, which on Windows is not
+    // the home rechrome reads (USERPROFILE).
+    if cfg!(windows) {
+        if let Some(bun_home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            bunfigs.push(Path::new(&bun_home).join(".bunfig.toml"));
+        }
     }
     for file in bunfigs {
         if exists(&file)? {
