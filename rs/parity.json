@@ -20,10 +20,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: --VERSION",
@@ -35,10 +32,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: extra arguments are ignored",
@@ -52,10 +46,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: not connected does not matter",
@@ -67,10 +58,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with a version",
@@ -84,10 +72,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with no version",
@@ -101,10 +86,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with version null",
@@ -118,10 +100,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with version twice",
@@ -135,10 +114,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with broken JSON",
@@ -152,10 +128,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with an array",
@@ -169,10 +142,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with null",
@@ -186,10 +156,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with a byte order mark",
@@ -203,10 +170,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with a lone surrogate",
@@ -220,10 +184,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: package.json with non-ASCII",
@@ -237,10 +198,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "version: a number goes back",
@@ -280,10 +238,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "not connected: RECHROME_URL empty",
@@ -297,10 +252,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "not connected: a special command too",
@@ -313,10 +265,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "not connected: upper-case command",
@@ -328,10 +277,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "not connected: an empty .rechrome/.env.local",
@@ -346,10 +292,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "not connected: export prefix is part of the key",
@@ -364,10 +307,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "gate: .env in the directory",
@@ -581,10 +521,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "gate: stdout a terminal",
@@ -614,10 +551,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "gate: a plain package.json stays native",
@@ -632,10 +566,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "gate: .envrc stays native",
@@ -650,10 +581,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "env: RECHROME_URL from .rechrome/.env.local",
@@ -669,10 +597,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "env: quoted, with spaces and CRLF",
@@ -688,10 +613,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "env: the first file wins, inherited wins over files",
@@ -711,10 +633,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "env: a parent's .env.local, from a subdirectory",
@@ -735,10 +654,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "env: ~/.rechrome/.env.local comes last",
@@ -754,10 +670,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "env: RECH_REDACT=0 from a file",
@@ -774,10 +687,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "env: a .env.local that is a directory",
@@ -808,10 +718,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "env: a byte order mark",
@@ -871,10 +778,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: key after #?",
@@ -886,10 +790,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: no key at all",
@@ -901,10 +802,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: a path prefix",
@@ -916,10 +814,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: profile in the query",
@@ -932,10 +827,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: the fragment's profile wins",
@@ -948,10 +840,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: extension parameters, in their order",
@@ -963,10 +852,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: a rech1_ link",
@@ -978,10 +864,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: a damaged rech1_ link falls back to key",
@@ -993,10 +876,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: a damaged rech1_ link falls back to the user name",
@@ -1008,10 +888,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "url: https",
@@ -1120,10 +997,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: a repository with an https origin",
@@ -1140,10 +1014,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: an ssh origin, from a subdirectory",
@@ -1162,10 +1033,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: no origin",
@@ -1181,10 +1049,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: no commit yet",
@@ -1199,10 +1064,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: detached HEAD",
@@ -1226,10 +1088,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: a worktree",
@@ -1247,10 +1106,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: a nested submodule",
@@ -1268,10 +1124,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: RECH_IDENTITY=branch",
@@ -1289,10 +1142,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: RECH_IDENTITY=CWD",
@@ -1309,10 +1159,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: RECH_IDENTITY=branch without git",
@@ -1325,10 +1172,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "identity: GIT_DIR from .rechrome/.env.local",
@@ -1347,10 +1191,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: pw forwards verbatim",
@@ -1363,10 +1204,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: -- after --profile",
@@ -1382,10 +1220,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: playwright with flags after it",
@@ -1401,10 +1236,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: --profile without a value",
@@ -1416,10 +1248,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: --profile= empty",
@@ -1432,10 +1261,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: --profile followed by a flag",
@@ -1449,10 +1275,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: --profile picks the profile",
@@ -1467,10 +1290,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: the last --profile wins, the command's own stays",
@@ -1488,10 +1308,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: RECHROME_PROFILE, trimmed",
@@ -1504,10 +1321,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: RECHROME_PROFILE of blanks is none",
@@ -1520,10 +1334,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: --profile of blanks",
@@ -1537,10 +1348,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: --isolate=name",
@@ -1554,10 +1362,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: --isolate=name with -s=",
@@ -1571,10 +1376,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: --isolate= with a bad name",
@@ -1587,10 +1389,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: bare --isolate",
@@ -1609,10 +1408,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: open gets https",
@@ -1625,10 +1421,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: open localhost gets http",
@@ -1641,10 +1434,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: goto 127.0.0.1",
@@ -1657,10 +1447,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: tab-new with a boolean flag",
@@ -1674,10 +1461,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: open a file path",
@@ -1690,10 +1474,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: tabs and list",
@@ -1705,10 +1486,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: list",
@@ -1721,10 +1499,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: OPEN is not normalized",
@@ -1737,10 +1512,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: non-ASCII arguments",
@@ -1755,10 +1527,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: profile mismatch warns once",
@@ -1773,10 +1542,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: PLAYWRIGHT_MCP_PROFILE_DIRECTORY alone",
@@ -1789,10 +1555,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "args: help",
@@ -1995,10 +1758,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: status null",
@@ -2012,10 +1772,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: status -1",
@@ -2029,10 +1786,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: status 255",
@@ -2046,10 +1800,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: status 256",
@@ -2063,10 +1814,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: status 70000",
@@ -2080,10 +1828,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: status -2147483648",
@@ -2097,10 +1842,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: no stdout or stderr keys",
@@ -2114,10 +1856,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: null streams, null files",
@@ -2131,10 +1870,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: extra keys are ignored",
@@ -2148,10 +1884,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: chunked",
@@ -2164,10 +1897,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: a byte order mark before the JSON",
@@ -2180,10 +1910,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: a lone surrogate and non-ASCII",
@@ -2197,10 +1924,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: invalid UTF-8 in the body",
@@ -2214,10 +1938,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: existing session, open with a URL becomes goto",
@@ -2231,10 +1952,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: existing session without a URL",
@@ -2247,10 +1965,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: existing session on another command",
@@ -2263,10 +1978,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: an unknown command gets the hint",
@@ -2280,10 +1992,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: unknown command, status 256 exits 0",
@@ -2296,10 +2005,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: unknown command, no close match",
@@ -2312,10 +2018,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: unknown command in upper case",
@@ -2328,10 +2031,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: unknown command, non-ASCII",
@@ -2345,10 +2045,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: unknown command through pw keeps the output",
@@ -2362,10 +2059,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: missing session hint",
@@ -2382,10 +2076,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: missing session hint, odd names",
@@ -2402,10 +2093,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: missing session through pw",
@@ -2420,10 +2108,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: extension timeout on open retries once",
@@ -2437,10 +2122,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: extension timeout, then it works",
@@ -2455,10 +2137,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: extension timeout with a token",
@@ -2471,10 +2150,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: extension timeout, reload hint",
@@ -2487,10 +2163,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: downloads",
@@ -2507,10 +2180,7 @@
         "cat .rechrome/.gitignore .rechrome/README.md .rechrome/output/a.png",
         "find .rechrome -type f -perm -002 | sort",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: downloads a screenshot with a supplementary Unicode character in its name",
@@ -2525,10 +2195,7 @@
       "after": [
         "cat \".rechrome/output/chart-📈.png\"",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: downloads keep an existing .gitignore",
@@ -2546,10 +2213,7 @@
         "ls -A .rechrome .rechrome/output",
         "cat .rechrome/.gitignore",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: downloads into the repository's .rechrome",
@@ -2569,10 +2233,7 @@
       "after": [
         "ls -A .rechrome/output",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: not JSON, 502",
@@ -2585,10 +2246,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: not JSON, 200 and long",
@@ -2601,10 +2259,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: not JSON, empty 404",
@@ -2617,10 +2272,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: 401 after an extension retry",
@@ -2634,10 +2286,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: 401, as the daemon sends it",
@@ -2650,10 +2299,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: connection refused",
@@ -2680,10 +2326,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "redact: clean text goes through",
@@ -2696,10 +2339,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "redact: a one-time code",
@@ -2712,10 +2352,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "redact: a URL parameter",
@@ -2728,10 +2365,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "redact: keywords but nothing to redact",
@@ -2744,10 +2378,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "redact: RECH_REDACT=0",
@@ -2761,10 +2392,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "redact: a Kelvin sign",
@@ -2777,10 +2405,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "redact: lone surrogates with a keyword",
@@ -2794,10 +2419,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "redact: a long base64 run",
@@ -2810,10 +2432,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: no answer in 70 s",
@@ -2827,10 +2446,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a leading -- (bun takes it), then a typo",
@@ -2844,10 +2460,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a leading -- before --version",
@@ -2860,10 +2473,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a leading -- alone",
@@ -2890,10 +2500,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: HOME with a .. through a missing directory",
@@ -2980,10 +2587,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: an empty object answer",
@@ -2997,10 +2601,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a proxy's JSON error",
@@ -3014,10 +2615,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: the answer a JSON string",
@@ -3031,10 +2629,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: the answer an array",
@@ -3048,10 +2643,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: status as a string",
@@ -3065,10 +2657,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: status \" 0x10 \"",
@@ -3082,10 +2671,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: status \"0\" with a typo",
@@ -3098,10 +2684,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: status \"\" with a typo",
@@ -3114,10 +2697,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: status 2147483648",
@@ -3131,10 +2711,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: status -2147483649",
@@ -3148,10 +2725,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: status 1e0",
@@ -3165,10 +2739,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: the same key twice in the answer",
@@ -3182,10 +2753,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: existingSession 1 on open",
@@ -3199,10 +2767,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: existingSession \"\" (falsy)",
@@ -3215,10 +2780,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: existingSession {} (truthy)",
@@ -3231,10 +2793,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: stderr false",
@@ -3248,10 +2807,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: stdout false and a typo",
@@ -3264,10 +2820,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: stdout 0",
@@ -3281,10 +2834,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: files as a string",
@@ -3298,10 +2848,7 @@
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: files an empty string",
@@ -3315,10 +2862,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: files an empty array, existingSession false",
@@ -3332,10 +2876,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: files a number",
@@ -3349,10 +2890,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a file name that is a number, not found",
@@ -3366,10 +2904,7 @@
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a gzip-encoded answer (a compressing proxy)",
@@ -3382,10 +2917,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a deflate-encoded answer",
@@ -3398,10 +2930,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a raw deflate answer",
@@ -3414,10 +2943,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a br-encoded answer",
@@ -3430,10 +2956,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a zstd-encoded answer",
@@ -3446,10 +2969,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: gzip members one after another, then other bytes",
@@ -3462,10 +2982,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a coding bun does not know",
@@ -3478,10 +2995,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a Content-Encoding header that is empty",
@@ -3495,10 +3009,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: many response headers",
@@ -3512,10 +3023,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: more response headers than bun takes",
@@ -3529,10 +3037,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: Transfer-Encoding with two codings",
@@ -3546,10 +3051,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a Transfer-Encoding bun refuses",
@@ -3563,10 +3065,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: HTTP 300 with a JSON body",
@@ -3580,10 +3079,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: HTTP 304",
@@ -3597,10 +3093,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: HTTP 302 without a Location",
@@ -3614,10 +3107,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: the daemon closes the connection without an answer",
@@ -3630,10 +3120,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: the connection closes on the goto after open",
@@ -3647,10 +3134,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: the connection closes on the extension retry's close",
@@ -3664,10 +3148,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a file download answered with a redirect",
@@ -3682,10 +3163,7 @@
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/a.png 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a file download, gzip-encoded",
@@ -3699,10 +3177,7 @@
       "after": [
         "cat .rechrome/output/a.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a file with a tab in its name",
@@ -3717,10 +3192,7 @@
         "ls -A .rechrome/output | od -c | head",
         "cat .rechrome/output/* 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: an empty file",
@@ -3735,10 +3207,7 @@
         "ls -A .rechrome/output",
         "wc -c < .rechrome/output/e.png",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a file name with every punctuation mark",
@@ -3752,10 +3221,7 @@
       "after": [
         "ls -A .rechrome/output",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a profile with a quote and U+2028 in the extension hint",
@@ -3770,10 +3236,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: a remote with a trailing newline in the branch name",
@@ -3790,10 +3253,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: an empty first argument",
@@ -3805,10 +3265,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "v1: an empty Unknown command line then a real one",
@@ -3821,10 +3278,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "answer: a redirect",
@@ -3837,14 +3291,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: Content-Length empty (bun: InvalidContentLength)",
@@ -3858,14 +3310,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: Content-Length +N (bun: InvalidContentLength)",
@@ -3879,14 +3329,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: two different Content-Length (bun: InvalidContentLength)",
@@ -3900,14 +3348,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: Content-Length beyond 64 bits (bun: InvalidContentLength)",
@@ -3921,14 +3367,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a header name with a space (bun: Malformed_HTTP_Response)",
@@ -3942,14 +3386,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: an obs-fold header line (bun: Malformed_HTTP_Response)",
@@ -3963,14 +3405,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: lower-case http/1.1 (bun: Malformed_HTTP_Response)",
@@ -3984,14 +3424,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a control character in the reason phrase (bun: Malformed_HTTP_Response)",
@@ -4005,14 +3443,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: DEL in a header value (bun: Malformed_HTTP_Response)",
@@ -4026,14 +3462,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: 199 with a body before the answer (bun: Malformed_HTTP_Response)",
@@ -4047,14 +3481,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a malformed head on the goto after open (committed)",
@@ -4068,14 +3500,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: two spaces after HTTP/1.1 (bun reads it)",
@@ -4089,14 +3519,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: 204 with a Content-Length and a JSON body",
@@ -4110,14 +3538,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: 304 with a Content-Length and a JSON body",
@@ -4131,14 +3557,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: 205 with a JSON body",
@@ -4152,14 +3576,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: 205 without framing",
@@ -4173,14 +3595,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a chunk size with a trailing space",
@@ -4194,14 +3614,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a chunk size with a leading space",
@@ -4215,14 +3633,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a chunk size with a + sign",
@@ -4236,14 +3652,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a chunk size, a tab, then an extension",
@@ -4257,14 +3671,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: the retry's close answers with a broken gzip body",
@@ -4278,14 +3690,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: the retry's close answers with a truncated gzip body",
@@ -4299,14 +3709,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: stdout is /dev/full",
@@ -4321,9 +3729,6 @@
         "win32": "no /dev/full on Windows",
         "darwin": "no /dev/full on macOS"
       },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
       ]
@@ -4336,9 +3741,6 @@
       "skip": {
         "win32": "no /dev/full on Windows",
         "darwin": "no /dev/full on macOS"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -4362,14 +3764,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: the retry's close is redirected (302)",
@@ -4383,14 +3783,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a download redirected to a non-ASCII Location",
@@ -4408,10 +3806,8 @@
       ],
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       }
     },
     {
@@ -4425,14 +3821,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: stdout an array with a keyword, existing session on open (goto)",
@@ -4446,14 +3840,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: stderr an array with the extension timeout and a keyword (the retry)",
@@ -4467,14 +3859,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: stdout an array nested 1,000,000 deep",
@@ -4494,14 +3884,12 @@
       ],
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: stdout nested 1,000,000 deep, existing session on open (goto)",
@@ -4521,14 +3909,12 @@
       ],
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: a download answered 204 with a Content-Length",
@@ -4546,10 +3932,8 @@
       ],
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       }
     },
     {
@@ -4568,10 +3952,8 @@
       ],
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       }
     },
     {
@@ -4590,10 +3972,8 @@
       ],
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       }
     },
     {
@@ -4643,14 +4023,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: Transfer-Encoding: gzip with a Content-Length (bun reads the body as it is)",
@@ -4664,14 +4042,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: Transfer-Encoding: gzip without a length (bun reads to the end)",
@@ -4685,14 +4061,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: zstd with a skippable frame first",
@@ -4705,14 +4079,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2a: stdout nested 2,000 deep (String() would throw, nothing calls it), existing session on open (goto)",
@@ -4726,14 +4098,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2b: Transfer-Encoding: x, chunked",
@@ -4746,14 +4116,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2b: Transfer-Encoding: chunked, chunked",
@@ -4766,14 +4134,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2b: Transfer-Encoding: chunked given twice",
@@ -4786,14 +4152,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2b: Transfer-Encoding: deflate with a Content-Length",
@@ -4806,14 +4170,12 @@
       },
       "skip": {
         "linux": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
-        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
+        "darwin": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's",
+        "win32": "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2b: a 401 reaches the daemon once",
@@ -4826,10 +4188,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2b: --version with stdout /dev/full",
@@ -4846,10 +4205,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r2b: not connected with stdout /dev/full",
@@ -4866,10 +4222,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r3a: --version into a full non-blocking stdout pipe",
@@ -5114,9 +4467,6 @@
       "skip": {
         "win32": "no FIFO or /dev/zero on Windows"
       },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_STDOUT": "/dev/zero"
@@ -5139,10 +4489,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a command's answer",
@@ -5156,10 +4503,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: the command failed",
@@ -5173,10 +4517,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: the command timed out",
@@ -5189,10 +4530,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: bare open on a session with tabs",
@@ -5205,10 +4543,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: an admin key (403)",
@@ -5221,10 +4556,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a device waiting for approval (403)",
@@ -5237,10 +4569,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: an invite used as a key (403)",
@@ -5253,10 +4582,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a profile the share does not cover (403)",
@@ -5271,10 +4597,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: an unreadable request (400)",
@@ -5287,10 +4610,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a wrong path prefix (404 text)",
@@ -5303,10 +4623,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a key it does not know (401)",
@@ -5320,10 +4637,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a snapshot file to download",
@@ -5339,10 +4653,7 @@
         "ls -A .rechrome/output",
         "cat .rechrome/output/page.yml",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a browser download streamed once, one withheld, one gone",
@@ -5358,10 +4669,7 @@
         "ls -A .rechrome/output",
         "cat .rechrome/output/report.pdf",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a screenshot (a file with its length)",
@@ -5376,10 +4684,7 @@
         "ls -A .rechrome/output",
         "od -An -tx1 .rechrome/output/page-2026-12-08T10-00-00-000Z.png | head -2",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: a password masked in the answer, a code redacted here",
@@ -5392,10 +4697,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "daemon: an answer that takes 2 s",
@@ -5408,10 +4710,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: stdout's reader gone at once, with a download",
@@ -5423,17 +4722,11 @@
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}",
         "PARITY_STDOUT_GONE": "0"
       },
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)"
-      },
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/shot.png 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: stdout's reader gone at once, status 7, with a download",
@@ -5445,45 +4738,30 @@
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":7,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}",
         "PARITY_STDOUT_GONE": "0"
       },
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)"
-      },
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/shot.png 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: stdout's reader gone at once, without a download",
       "args": [
         "snapshot"
       ],
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)"
-      },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_STDOUT_GONE": "0"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: stdout's reader gone after 5 bytes of 300 KB, with a download",
       "args": [
         "screenshot"
       ],
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)"
-      },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_STDOUT_GONE": "5",
@@ -5499,10 +4777,7 @@
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/shot.png 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: a directory where the download goes",
@@ -5519,10 +4794,7 @@
       "after": [
         "ls -A .rechrome/output/a.png 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: a directory where the second download goes",
@@ -5539,10 +4811,7 @@
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: .rechrome is a file",
@@ -5559,10 +4828,7 @@
       "after": [
         "cat .rechrome",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: .rechrome/output is a file",
@@ -5580,10 +4846,7 @@
         "ls -A .rechrome",
         "cat .rechrome/output",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: .rechrome/.gitignore is a dangling link into a missing directory",
@@ -5595,7 +4858,7 @@
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
       },
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "needs a symbolic link, or a git that is a shell script, neither of which Windows has here"
       },
       "setup": [
         "mkdir -p .rechrome && ln -s missing/x .rechrome/.gitignore"
@@ -5603,10 +4866,7 @@
       "after": [
         "ls -A .rechrome",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: rech client-daemon --help",
@@ -5747,10 +5007,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: notReplayed false: the retry as before",
@@ -5764,10 +5021,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: git slower than the daemon's idle limit",
@@ -5775,7 +5029,7 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "needs a symbolic link, or a git that is a shell script, neither of which Windows has here"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -5784,10 +5038,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: git slower than the daemon's idle limit, in a repository",
@@ -5795,7 +5046,7 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "needs a symbolic link, or a git that is a shell script, neither of which Windows has here"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -5808,10 +5059,7 @@
       ],
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: through the client daemon: a command's answer",
@@ -5819,9 +5067,6 @@
         "click",
         "e3"
       ],
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
-      },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "RECH_NO_CLIENT_DAEMON": null,
@@ -5829,10 +5074,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: through the client daemon: the command failed",
@@ -5846,15 +5088,9 @@
         "RECH_CLIENT_DAEMON_IDLE_MS": "1",
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Ref e99 not found in the current page snapshot.\\n\"}}]}}"
       },
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
-      },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: through the client daemon: a download",
@@ -5871,13 +5107,7 @@
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/shot.png 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: through the client daemon: open on a session with tabs, then goto",
@@ -5891,15 +5121,9 @@
         "RECH_CLIENT_DAEMON_IDLE_MS": "1",
         "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"existingSession\":true}}],\"goto\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"went\\n\",\"stderr\":\"\"}}]}}"
       },
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
-      },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: through the client daemon: the extension retry",
@@ -5913,15 +5137,9 @@
         "RECH_CLIENT_DAEMON_IDLE_MS": "1",
         "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Error: Extension connection timeout after 5000ms\\n\"}},{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"opened\\n\",\"stderr\":\"\"}}]}}"
       },
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
-      },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: through the client daemon: a key it does not know (401)",
@@ -5935,15 +5153,9 @@
         "RECH_CLIENT_DAEMON_IDLE_MS": "1",
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":401,\"raw\":\"Unauthorized\"}]}}"
       },
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
-      },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: through the client daemon: a wrong path prefix (404 text)",
@@ -5956,15 +5168,9 @@
         "RECH_CLIENT_DAEMON_IDLE_MS": "1",
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":404,\"raw\":\"rech server: nothing at this path\\n\"}]}}"
       },
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
-      },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: node only: --version",
@@ -5972,7 +5178,7 @@
         "--version"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "with-stub.mjs takes bun off PATH by POSIX names (bun, not bun.exe)"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -5980,10 +5186,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: node only: --VERSION",
@@ -5991,7 +5194,7 @@
         "--VERSION"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "with-stub.mjs takes bun off PATH by POSIX names (bun, not bun.exe)"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -5999,10 +5202,7 @@
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r5: node only: --version, package.json without a version",
@@ -6010,7 +5210,7 @@
         "--version"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "with-stub.mjs takes bun off PATH by POSIX names (bun, not bun.exe)"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6029,7 +5229,7 @@
         "--version"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "with-stub.mjs takes bun off PATH by POSIX names (bun, not bun.exe)"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6046,7 +5246,7 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "with-stub.mjs takes bun off PATH by POSIX names (bun, not bun.exe)"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6063,7 +5263,7 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "with-stub.mjs takes bun off PATH by POSIX names (bun, not bun.exe)"
       },
       "env": {
         "PARITY_URL": null,
@@ -6080,7 +5280,7 @@
         "--help"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
+        "win32": "with-stub.mjs takes bun off PATH by POSIX names (bun, not bun.exe)"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6097,10 +5297,7 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6117,10 +5314,7 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6140,10 +5334,7 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "files": {
         "ro.txt": "before\n"
@@ -6167,7 +5358,7 @@
         "screenshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "handback": "a stdout or stderr open for reading only goes back to the JavaScript (gate.rs)",
       "env": {
@@ -6188,7 +5379,7 @@
         "snapshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6199,10 +5390,7 @@
       "after": [
         "wc -c < out.txt | tr -d ' '",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r6: stdout a file, over the file-size limit, with a download",
@@ -6210,7 +5398,7 @@
         "screenshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6223,10 +5411,7 @@
         "ls -A .rechrome 2>&1 || true",
         "ls -A .rechrome/output 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r6: a download over the file-size limit",
@@ -6234,7 +5419,7 @@
         "screenshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6246,10 +5431,7 @@
         "ls -A .rechrome/output 2>&1 || true",
         "wc -c < .rechrome/output/a.png | tr -d ' '",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r6: the daemon's stderr into a file, over the file-size limit, with a download",
@@ -6257,7 +5439,7 @@
         "screenshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
@@ -6271,10 +5453,7 @@
         "ls -A .rechrome 2>&1 || true",
         "ls -A .rechrome/output 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r6: the download's target a FIFO nothing reads",
@@ -6282,7 +5461,7 @@
         "screenshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "setup": [
         "mkdir -p .rechrome/output && mkfifo .rechrome/output/a.png"
@@ -6295,10 +5474,7 @@
         "ls -A .rechrome 2>&1 || true",
         "ls -A .rechrome/output 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r6: the second download's target a FIFO nothing reads",
@@ -6306,7 +5482,7 @@
         "screenshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "setup": [
         "mkdir -p .rechrome/output && mkfifo .rechrome/output/b.png"
@@ -6320,10 +5496,7 @@
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/a.png; echo",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r6: the download's target a socket",
@@ -6331,7 +5504,7 @@
         "screenshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "setup": [
         "mkdir -p .rechrome/output && python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).bind(\".rechrome/output/a.png\")'"
@@ -6344,10 +5517,7 @@
         "ls -A .rechrome 2>&1 || true",
         "ls -A .rechrome/output 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r6: the download's target a FIFO with a reader",
@@ -6355,7 +5525,7 @@
         "screenshot"
       ],
       "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits"
+        "win32": "these cases need POSIX files, FIFOs or rlimits"
       },
       "setup": [
         "mkdir -p .rechrome/output && mkfifo .rechrome/output/a.png",
@@ -6372,10 +5542,7 @@
         "ls -A .rechrome 2>&1 || true",
         "ls -A .rechrome/output 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: an older daemon is named, with what to do",
@@ -6390,10 +5557,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a newer daemon is named, with what to do",
@@ -6409,10 +5573,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a daemon on another protocol",
@@ -6427,10 +5588,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a pre-release daemon",
@@ -6445,10 +5603,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: the same version says nothing",
@@ -6463,10 +5618,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a daemon that doesn't say says nothing",
@@ -6481,10 +5633,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a checkout's rech says nothing",
@@ -6499,10 +5648,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: an unknown version says nothing",
@@ -6517,10 +5663,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a version that is not a string, and a fractional protocol",
@@ -6535,10 +5678,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: named once over two requests (open, then goto)",
@@ -6554,10 +5694,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: named once over the extension retry",
@@ -6573,10 +5710,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: an error answer names it too",
@@ -6592,10 +5726,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: said before, so not again",
@@ -6614,10 +5745,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: said for another pair, so said again",
@@ -6636,10 +5764,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: the notices file keeps the last 32",
@@ -6657,10 +5782,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a notices file that is a directory: said, not remembered",
@@ -6679,9 +5801,6 @@
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1}}]}}"
-      },
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
       }
     },
     {
@@ -6697,10 +5816,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a version with a quote in package.json",
@@ -6715,10 +5831,7 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
-      ],
-      "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+      ]
     },
     {
       "name": "r7: a version that is not a string in package.json",
@@ -6739,9 +5852,6 @@
       "args": [
         "snapshot"
       ],
-      "skip": {
-        "win32": "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX"
-      },
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
@@ -6752,10 +5862,143 @@
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
         "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a download named with a backslash",
+      "args": [
+        "screenshot"
       ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"dir\\\\shot.png\"]}}]},\"files\":{\"dir\\\\shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a download named with a drive",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"C:shot.png\"]}}]},\"files\":{\"C:shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a download named with a trailing dot",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png.\"]}}]},\"files\":{\"shot.png.\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a download named with a question mark",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"a?b.png\"]}}]},\"files\":{\"a?b.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a download named with a colon",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"dir/a:b.png\"]}}]},\"files\":{\"dir/a:b.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: identity in a directory whose name has spaces and non-ASCII",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_CD": "my dir é"
+      },
+      "setup": [
+        "mkdir -p 'my dir é'"
+      ],
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: rechrome_url in small letters",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": null,
+        "rechrome_url": "http://127.0.0.1:9/#key=k1234567890abcdef"
+      },
       "handback": {
-        "win32": "every command goes back to the JavaScript on Windows in this release"
-      }
+        "win32": "a variable rech reads, named in other letters: Windows takes it for the same variable, and what bun makes of that is not reproduced"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: Rech_Identity in mixed letters",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "Rech_Identity": "cwd"
+      },
+      "handback": {
+        "win32": "a variable rech reads, named in other letters: Windows takes it for the same variable, and what bun makes of that is not reproduced"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a git.cmd in the working directory",
+      "args": [
+        "snapshot"
+      ],
+      "files": {
+        "git.cmd": "@echo off\r\necho C:/fake\r\n"
+      },
+      "handback": {
+        "win32": "bun starts a git.cmd it finds in the working directory through cmd.exe: handed back before anything runs"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
     }
   ]
 }

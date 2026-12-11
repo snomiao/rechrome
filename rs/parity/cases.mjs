@@ -19,7 +19,6 @@ const KEY = "k1234567890abcdef";
 const URL = `http://127.0.0.1:{port}/#key=${KEY}`;
 const LOG = "cat <ROOT>/requests.log 2>/dev/null || true";
 const LOG_U = "sort -u <ROOT>/requests.log 2>/dev/null || true";
-const WIN = { win32: "every command goes back to the JavaScript on Windows in this release" };
 const TOKEN = "rech1_1NmYDJfwYj6ttvjUabHmAs1eFBfU";
 const DAMAGED = "rech1_device_1NmYDJfwYj6ttvjUabHmAs1eFBfU";
 
@@ -30,14 +29,14 @@ const ok = (stdout = "ok\n", stderr = "", status = 0, more = {}) => reply({ stat
 const cases = [];
 /** Cases whose output has bytes a pipe would show as U+FFFD: compared byte for byte. */
 const BYTES = { capture: "files" };
-/** A case the binary answers itself (on Linux and macOS). */
+/** A case the binary answers itself (on Linux, macOS and Windows). */
 function local(name, args, opts = {}) {
-  cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG], handback: opts.handback ?? WIN });
+  cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG] });
 }
-/** A browser command sent to a daemon: answered by the binary on Linux and macOS
- * (DAEMON_NATIVE in client.rs), handed back on Windows. */
+/** A browser command sent to a daemon: answered by the binary on Linux, macOS and
+ * Windows (DAEMON_NATIVE in client.rs). */
 function native(name, args, opts = {}) {
-  cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG], handback: opts.handback ?? WIN });
+  cases.push({ name, args, ...opts, env: { PARITY_URL: URL, ...(opts.env ?? {}) }, after: [...(opts.after ?? []), LOG] });
 }
 /** A case meant to reach the JavaScript everywhere. */
 function back(name, why, args, opts = {}) {
@@ -358,14 +357,13 @@ native("v1: an empty first argument", [""]);
 native("v1: an empty Unknown command line then a real one", ["clik"], withStub({ "*": [ok("", "Unknown command: \nUnknown command: clik\n  click <ref>  x\n", 1)] }));
 
 // ---- Round 2 of verification (a): what bun's fetch and stdout make of odd answers.
-// Most are ACCEPTED DEVIATIONS (see `deviation` below): not run on Linux and macOS,
-// where the binary answers them in its own words; on Windows they go back and are
-// compared with rechrome.ts as before.
+// Most are ACCEPTED DEVIATIONS (see `deviation` below): not run where the binary
+// answers them in its own words.
 {
 const NO_DEV_FULL = { win32: "no /dev/full on Windows", darwin: "no /dev/full on macOS" };
 // --handback cannot see these two go back: the stand-in's marker is written
 // to /dev/full. The same commands without it show the hand-back.
-const UNSEEN = WIN;
+const UNSEEN = undefined;
 // The owner's decision of 2026-12-07: where the daemon's HTTP answer is malformed or
 // unusual (bad or duplicate Content-Length, odd chunking or Transfer-Encoding,
 // Content-Encoding failures, zstd frames, redirects, 204/205/304 bodies, deep nesting
@@ -374,7 +372,7 @@ const UNSEEN = WIN;
 // of rechrome's own daemon produces stays byte for byte the TypeScript's (every other
 // case in this file), and every hand-back is still decided before anything is sent.
 const ACCEPTED = "accepted deviation (owner, 2026-12-07): a malformed or unusual HTTP answer, which the binary answers in its own words, not bun's";
-const deviation = (name, args, opts = {}) => native(name, args, { ...opts, skip: { linux: ACCEPTED, darwin: ACCEPTED, ...(opts.skip ?? {}) } });
+const deviation = (name, args, opts = {}) => native(name, args, { ...opts, skip: { linux: ACCEPTED, darwin: ACCEPTED, win32: ACCEPTED, ...(opts.skip ?? {}) } });
 deviation("answer: a redirect", ["snapshot"], withStub({ "*": [{ status: 302, raw: "", headers: { Location: "/elsewhere" } }] }));
 const raw = (text) => ({ socketBase64: Buffer.from(text, "latin1").toString("base64") });
 const head = (status, headers, body = BODY) => raw(`${status}\r\n${headers.map((h) => `${h}\r\n`).join("")}Connection: close\r\n\r\n${body}`);
@@ -497,7 +495,7 @@ local("r3a: --version, a 100 KB version on a non-blocking stdout pipe", ["--vers
 // the JavaScript, and nothing waits on a FIFO without one or reads /dev/zero forever.
 {
 const POSIX = { skip: { win32: "no FIFO or /dev/zero on Windows" } };
-const UNSEEN_DEVICE = WIN;
+const UNSEEN_DEVICE = undefined;
 const NOT_REGULAR = "not a regular file: handed back before it is opened";
 // On macOS these two timed out in CI at 291dfb8, where the JavaScript is started as the
 // package's entry rechrome-cli.mjs (both sides run it: the binary hands back without
@@ -570,18 +568,14 @@ native("daemon: an answer that takes 2 s", ["snapshot"], withStub({ "*": [{ ...d
 {
 const shotStub = (stdout = "saved\n", status = 0) => withStub({ "*": [ok(stdout, "", status, { files: ["shot.png"] })] }, { "shot.png": { status: 200, raw: "PNG" } });
 const OUT = ["ls -A .rechrome/output 2>&1 || true", "cat .rechrome/output/shot.png 2>&1 || true"];
-const POSIX = { win32: "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX" };
-// --handback cannot see these go back on Windows: the stand-in's marker goes to the
-// closed stdout. Linux and macOS answer them natively.
-const GONE = { win32: "every command goes back to the JavaScript on Windows in this release, unseen by --handback (stdout is closed)" };
+const POSIX = { win32: "needs a symbolic link, or a git that is a shell script, neither of which Windows has here" };
 // 1. stdout's reader goes away and the answer lists a download: run() takes EPIPE as
 // no error, and bun's report of it (an 'error' event nothing listened to, printed
 // while the download ran) is kept quiet in rechrome.ts now.
-native("r5: stdout's reader gone at once, with a download", ["screenshot"], { ...shotStub(), skip: GONE, env: { ...shotStub().env, PARITY_STDOUT_GONE: "0" }, after: OUT });
-native("r5: stdout's reader gone at once, status 7, with a download", ["screenshot"], { ...shotStub("saved\n", 7), skip: GONE, env: { ...shotStub("saved\n", 7).env, PARITY_STDOUT_GONE: "0" }, after: OUT });
-native("r5: stdout's reader gone at once, without a download", ["snapshot"], { skip: GONE, env: { PARITY_STDOUT_GONE: "0" } });
+native("r5: stdout's reader gone at once, with a download", ["screenshot"], { ...shotStub(), env: { ...shotStub().env, PARITY_STDOUT_GONE: "0" }, after: OUT });
+native("r5: stdout's reader gone at once, status 7, with a download", ["screenshot"], { ...shotStub("saved\n", 7), env: { ...shotStub("saved\n", 7).env, PARITY_STDOUT_GONE: "0" }, after: OUT });
+native("r5: stdout's reader gone at once, without a download", ["snapshot"], { env: { PARITY_STDOUT_GONE: "0" } });
 native("r5: stdout's reader gone after 5 bytes of 300 KB, with a download", ["screenshot"], {
-  skip: GONE,
   env: { PARITY_STDOUT_GONE: "5", PARITY_STUB: "@<ROOT>/big-stub.json" },
   files: { "gen-big.mjs": 'process.stdout.write(JSON.stringify({ run: { "*": [{ status: 200, json: { status: 0, stdout: "row\\n".repeat(75000), stderr: "", files: ["shot.png"] } }] }, files: { "shot.png": { status: 200, raw: "PNG" } } }));\n' },
   setup: ["node gen-big.mjs > <ROOT>/big-stub.json"],
@@ -620,7 +614,7 @@ native("r5: git slower than the daemon's idle limit, in a repository", ["snapsho
 // 7. Through the JavaScript's persistent client daemon (rechrome.ts's default; every
 // other case sets RECH_NO_CLIENT_DAEMON=1, so that no case leaves a daemon behind): a
 // well-formed answer comes out the same. The binary sends the request itself.
-const CD = { skip: POSIX, env: { RECH_NO_CLIENT_DAEMON: null, RECH_CLIENT_DAEMON_IDLE_MS: "1" } };
+const CD = { env: { RECH_NO_CLIENT_DAEMON: null, RECH_CLIENT_DAEMON_IDLE_MS: "1" } };
 const viaDaemon = (name, args, opts = {}) => native(`r5: through the client daemon: ${name}`, args, { ...opts, skip: CD.skip, env: { ...CD.env, ...(opts.env ?? {}) } });
 viaDaemon("a command's answer", ["click", "e3"]);
 viaDaemon("the command failed", ["click", "e99"], withStub({ "*": [ok("", "Error: Ref e99 not found in the current page snapshot.\n", 1)] }));
@@ -631,7 +625,7 @@ viaDaemon("a key it does not know (401)", ["click", "e1"], withStub({ "*": [{ st
 viaDaemon("a wrong path prefix (404 text)", ["snapshot"], withStub({ "*": [{ status: 404, raw: "rech server: nothing at this path\n" }] }));
 // 8. A machine with node and no bun: the entry says under node that the command needs
 // bun; the binary answers --version alone and hands the rest back.
-const NODE = { skip: POSIX, env: { PARITY_NO_BUN: "1" } };
+const NODE = { skip: { win32: "with-stub.mjs takes bun off PATH by POSIX names (bun, not bun.exe)" }, env: { PARITY_NO_BUN: "1" } };
 local("r5: node only: --version", ["--version"], NODE);
 local("r5: node only: --VERSION", ["--VERSION"], NODE);
 local("r5: node only: --version, package.json without a version", ["--version"], { ...NODE, handback: "node prints undefined where rechrome.ts says unknown", env: { ...NODE.env, PARITY_PACKAGE_JSON: '{"name":"rechrome","engines":{"node":">=20"}}' } });
@@ -643,7 +637,7 @@ back("r5: node only: help", "the entry serves the help under node", ["--help"], 
 
 // ---- Round 6: what this machine does to the output, settled or handed back.
 {
-const POSIX6 = { win32: "every command goes back to the JavaScript on Windows in this release, and these cases need POSIX files, FIFOs or rlimits" };
+const POSIX6 = { win32: "these cases need POSIX files, FIFOs or rlimits" };
 const OUT6 = ["ls -A .rechrome 2>&1 || true", "ls -A .rechrome/output 2>&1 || true"];
 // 1. A stdout or stderr open for reading only (`1</dev/null`): a write fails with
 // EBADF, which Rust's std::io::stdout() takes as success; rechrome.ts names it and
@@ -652,9 +646,9 @@ const OUT6 = ["ls -A .rechrome 2>&1 || true", "ls -A .rechrome/output 2>&1 || tr
 // written either): marked as /dev/full's cases are. The stderr one shows it.
 const READ_ONLY = "a stdout or stderr open for reading only goes back to the JavaScript (gate.rs)";
 const dl = (files = ["page-2026.png"]) => stub({ "*": [ok("ok\n", "", 0, { files })] }, Object.fromEntries(files.map((f) => [f, { status: 200, raw: "PNG" }])));
-native("r6: stdout /dev/null open for reading only", ["snapshot"], { skip: POSIX6, handback: WIN, env: { PARITY_STDOUT: "/dev/null", PARITY_STDOUT_MODE: "r" } });
-native("r6: stdout /dev/null open for reading only, with a download", ["snapshot"], { skip: POSIX6, handback: WIN, env: { PARITY_STDOUT: "/dev/null", PARITY_STDOUT_MODE: "r", PARITY_STUB: dl() }, after: OUT6 });
-native("r6: stdout a regular file open for reading only, with a download", ["snapshot"], { skip: POSIX6, handback: WIN, files: { "ro.txt": "before\n" }, env: { PARITY_STDOUT: "ro.txt", PARITY_STDOUT_MODE: "r", PARITY_STUB: dl() }, after: [...OUT6, "cat ro.txt"] });
+native("r6: stdout /dev/null open for reading only", ["snapshot"], { skip: POSIX6, env: { PARITY_STDOUT: "/dev/null", PARITY_STDOUT_MODE: "r" } });
+native("r6: stdout /dev/null open for reading only, with a download", ["snapshot"], { skip: POSIX6, env: { PARITY_STDOUT: "/dev/null", PARITY_STDOUT_MODE: "r", PARITY_STUB: dl() }, after: OUT6 });
+native("r6: stdout a regular file open for reading only, with a download", ["snapshot"], { skip: POSIX6, files: { "ro.txt": "before\n" }, env: { PARITY_STDOUT: "ro.txt", PARITY_STDOUT_MODE: "r", PARITY_STUB: dl() }, after: [...OUT6, "cat ro.txt"] });
 native("r6: stderr open for reading only, with a download", ["screenshot"], { skip: POSIX6, handback: READ_ONLY, env: { PARITY_STDERR: "/dev/null", PARITY_STDERR_MODE: "r", PARITY_STUB: dl() }, after: OUT6 });
 // 2. The file-size limit (`ulimit -f`): bun ignores SIGXFSZ, so a write past it fails
 // with EFBIG, which rechrome.ts names (stdout, a download) or ignores (stderr). The
@@ -720,9 +714,25 @@ native("r7: a lone surrogate in this rech's version goes in the request as an es
 native("r7: a version with a quote in package.json", ["snapshot"], versioned('1.3.0-"x', { "*": [ok("ok\n", "", 0, at("1.2.0"))] }));
 back("r7: a version that is not a string in package.json", "JSON.stringify writes it as it is: handed back before anything is sent", ["snapshot"], { env: { PARITY_PACKAGE_JSON: JSON.stringify({ name: "rechrome", version: 5 }) } });
 native("r7: through the client daemon", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }, {
-  skip: { win32: "every command goes back to the JavaScript on Windows in this release, and the stub's helpers are POSIX" },
   env: { RECH_NO_CLIENT_DAEMON: null, RECH_CLIENT_DAEMON_IDLE_MS: "1" },
 }));
+}
+
+// ---- Round 8: Windows. The binary answers there too (main.rs); what differs is what
+// path.win32 makes of a name, how bun finds git, and how Windows names a variable.
+// These run everywhere: where a name means nothing special, it is an ordinary name.
+{
+const shot = (name) => ({ ...withStub({ "*": [ok("saved\n", "", 0, { files: [name] })] }, { [name]: { status: 200, raw: "PNG" } }), after: ["ls -A .rechrome/output 2>&1 || true"] });
+native("r8: a download named with a backslash", ["screenshot"], shot("dir\\shot.png"));
+native("r8: a download named with a drive", ["screenshot"], shot("C:shot.png"));
+native("r8: a download named with a trailing dot", ["screenshot"], shot("shot.png."));
+native("r8: a download named with a question mark", ["screenshot"], shot("a?b.png"));
+native("r8: a download named with a colon", ["screenshot"], shot("dir/a:b.png"));
+native("r8: identity in a directory whose name has spaces and non-ASCII", ["snapshot"], { env: { PARITY_CD: "my dir \u00e9" }, setup: ["mkdir -p 'my dir \u00e9'"] });
+const SMALL = { win32: "a variable rech reads, named in other letters: Windows takes it for the same variable, and what bun makes of that is not reproduced" };
+local("r8: rechrome_url in small letters", ["snapshot"], { env: { PARITY_URL: null, rechrome_url: `http://127.0.0.1:9/#key=${KEY}` }, handback: SMALL });
+native("r8: Rech_Identity in mixed letters", ["snapshot"], { env: { Rech_Identity: "cwd" }, handback: SMALL });
+native("r8: a git.cmd in the working directory", ["snapshot"], { files: { "git.cmd": "@echo off\r\necho C:/fake\r\n" }, handback: { win32: "bun starts a git.cmd it finds in the working directory through cmd.exe: handed back before anything runs" } });
 }
 
 const file = {

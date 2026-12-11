@@ -78,10 +78,59 @@ fn read_env_file(path: &Path) -> Result<String, HandBack> {
     String::from_utf8(bytes).map_err(|_| HandBack)
 }
 
+/// The variables the binary reads from `process.env`. On Windows, where a
+/// variable's name is matched in any letters, a name that is one of these
+/// in other letters (`rechrome_url`) goes back to the JavaScript: what bun
+/// makes of it is not reproduced.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const READ_NAMES: [&str; 8] = ["RECHROME_URL", "RECH_IDENTITY", "RECH_REDACT", "RECHROME_PROFILE", "PLAYWRIGHT_MCP_PROFILE_DIRECTORY", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_SANDBOX", "RECH_NO_CLIENT_DAEMON"];
+
+/// On Windows, the names of the environment (inherited, then from files):
+/// handed back where two of them are one variable for Windows (they differ
+/// only in letter case), where one is not ASCII (Windows compares those by
+/// rules not reproduced here), or where one spells a name the binary reads
+/// in other letters. What is left reads the same in any letters.
+#[derive(Default)]
+struct Names {
+    #[cfg(windows)]
+    seen: std::collections::HashMap<String, String>,
+}
+
+impl Names {
+    #[cfg(windows)]
+    fn add(&mut self, name: &str) -> Result<(), HandBack> {
+        if !name.is_ascii() {
+            return Err(HandBack);
+        }
+        let upper = name.to_ascii_uppercase();
+        if upper != name && READ_NAMES.contains(&upper.as_str()) {
+            return Err(HandBack);
+        }
+        match self.seen.get(&upper) {
+            Some(earlier) if earlier != name => Err(HandBack),
+            _ => {
+                self.seen.insert(upper, name.to_string());
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn add(&mut self, _name: &str) -> Result<(), HandBack> {
+        Ok(())
+    }
+}
+
 pub fn load(cwd: &str, home: &str) -> Result<Env, HandBack> {
     let mut env = Env::default();
+    let mut names = Names::default();
     for (name, value) in std::env::vars_os() {
         let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) else { return Err(HandBack) };
+        // Windows' own per-drive working directories (`=C:`) are not variables.
+        if cfg!(windows) && name.starts_with('=') {
+            continue;
+        }
+        names.add(&name)?;
         env.vars.insert(name, value);
     }
     let mut files: Vec<String> = Vec::new();
@@ -104,6 +153,7 @@ pub fn load(cwd: &str, home: &str) -> Result<Env, HandBack> {
             if env.vars.contains_key(&key) {
                 continue;
             }
+            names.add(&key)?;
             let value = lossy(&unquote(&value));
             if key.contains('\0') || value.contains('\0') {
                 return Err(HandBack);
@@ -115,8 +165,12 @@ pub fn load(cwd: &str, home: &str) -> Result<Env, HandBack> {
     Ok(env)
 }
 
-/// `path.join(a, b)` for an absolute, normalized `a` and a plain name `b`.
+/// `path.join(a, b)` for an absolute, normalized `a` and a plain name `b`
+/// (on Windows `path.win32.join`, for any `a`).
 pub fn join(a: &str, b: &str) -> String {
+    if cfg!(windows) {
+        return crate::winpath::join(a, b);
+    }
     if a.ends_with('/') {
         format!("{a}{b}")
     } else {

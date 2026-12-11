@@ -25,7 +25,20 @@ pub struct Identity {
 /// (a GIT_DIR, a PATH) does not reach git (bun 1.4.5 on Linux; the case
 /// `identity: GIT_DIR from .rechrome/.env.local` shows it). So git gets the
 /// binary's own environment here, found on its own PATH.
+///
+/// On Windows bun looks `git` up itself, in the command's working directory
+/// first (`git_program`), and the binary starts the file it finds.
 fn git_output(args: &[&str], cwd: &str) -> Option<String> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        // Not found: Bun.spawn throws, and gitOutput says null.
+        let mut command = Command::new(git_program(cwd)?);
+        // windowsHide: no console window for git.
+        command.creation_flags(0x0800_0000);
+        command
+    };
+    #[cfg(not(windows))]
     let mut command = Command::new("git");
     command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let output = command.output().ok()?;
@@ -35,9 +48,35 @@ fn git_output(args: &[&str], cwd: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// `git`, as Bun.spawn looks it up on Windows for a command run in `cwd`
+/// (bun's which_for_spawn): `git.exe`, `git.cmd`, `git.bat` in `cwd`
+/// (unless NoDefaultCurrentDirectoryInExePath is set), then in each
+/// directory of PATH, then `git.com` in each directory of PATH, then in
+/// `cwd`.
+#[cfg(windows)]
+fn git_program(cwd: &str) -> Option<std::path::PathBuf> {
+    use std::path::Path;
+    let path = std::env::var("PATH").ok().filter(|p| !p.is_empty())?;
+    let in_cwd = !cwd.is_empty() && std::env::var_os("NoDefaultCurrentDirectoryInExePath").is_none();
+    let look = |dir: &str, extensions: &[&str]| extensions.iter().map(|ext| Path::new(dir).join(format!("git.{ext}"))).find(|file| crate::win::program_there(file));
+    let dirs: Vec<&str> = path.split(';').filter(|d| !d.is_empty()).collect();
+    let usual = ["exe", "cmd", "bat"];
+    (if in_cwd { look(cwd, &usual) } else { None })
+        .or_else(|| dirs.iter().find_map(|dir| look(dir, &usual)))
+        .or_else(|| dirs.iter().find_map(|dir| look(dir, &["com"])))
+        .or_else(|| if in_cwd { look(cwd, &["com"]) } else { None })
+}
+
 /// `realpathSafe(path)` before anything has run: a real path that is not
 /// UTF-8 is handed back.
 fn realpath_safe(path: &str) -> Result<String, HandBack> {
+    #[cfg(windows)]
+    return match crate::win::realpath(path) {
+        Some(Ok(real)) => Ok(real),
+        Some(Err(())) => Err(HandBack),
+        None => Ok(path.to_string()),
+    };
+    #[cfg(not(windows))]
     match std::fs::canonicalize(path) {
         Ok(real) => real.into_os_string().into_string().map_err(|_| HandBack),
         Err(_) => Ok(path.to_string()),
@@ -47,6 +86,13 @@ fn realpath_safe(path: &str) -> Result<String, HandBack> {
 /// `realpathSafe(path)` once git has run: decoded as node decodes a path
 /// that is not UTF-8, never handed back.
 fn realpath_lossy(path: &str) -> String {
+    #[cfg(windows)]
+    return match crate::win::realpath(path) {
+        Some(Ok(real)) => real,
+        Some(Err(())) => std::fs::canonicalize(path).map(|real| real.to_string_lossy().trim_start_matches("\\\\?\\").to_string()).unwrap_or_else(|_| path.to_string()),
+        None => path.to_string(),
+    };
+    #[cfg(not(windows))]
     match std::fs::canonicalize(path) {
         Ok(real) => real.to_string_lossy().into_owned(),
         Err(_) => path.to_string(),
@@ -55,6 +101,8 @@ fn realpath_lossy(path: &str) -> String {
 
 /// `os.hostname()`.
 pub fn hostname() -> Result<String, HandBack> {
+    #[cfg(windows)]
+    return crate::win::hostname().ok_or(HandBack);
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
@@ -66,7 +114,7 @@ pub fn hostname() -> Result<String, HandBack> {
         let end = buf.iter().position(|&b| b == 0).ok_or(HandBack)?;
         String::from_utf8(buf[..end].to_vec()).map_err(|_| HandBack)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         Err(HandBack)
     }
@@ -129,8 +177,12 @@ pub fn normalize_remote(remote: &str) -> String {
     out.strip_suffix(".git").unwrap_or(out).to_string()
 }
 
-/// `path.basename(p)` for an absolute path.
+/// `path.basename(p)` for an absolute path (on Windows `path.win32.basename`,
+/// for any path).
 pub fn basename(path: &str) -> &str {
+    if cfg!(windows) {
+        return crate::winpath::basename(path);
+    }
     let trimmed = path.trim_end_matches('/');
     match trimmed.rfind('/') {
         Some(i) => &trimmed[i + 1..],
@@ -184,7 +236,22 @@ pub struct Pending {
 }
 
 pub fn prepare(env: &Env, cwd: &str) -> Result<Pending, HandBack> {
-    Ok(Pending { cwd: realpath_safe(cwd)?, host: hostname()?, mode: mode(env) })
+    let real = realpath_safe(cwd)?;
+    // On Windows: a drive's path as path.win32.join keeps it (not a UNC
+    // share, which a junction can lead to), and a git that bun would start
+    // as the binary does (an .exe; none at all is git missing, as for bun).
+    #[cfg(windows)]
+    {
+        if !crate::winpath::is_plain_absolute(&real) {
+            return Err(HandBack);
+        }
+        if let Some(git) = git_program(&real) {
+            if !git.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+                return Err(HandBack);
+            }
+        }
+    }
+    Ok(Pending { cwd: real, host: hostname()?, mode: mode(env) })
 }
 
 impl Pending {
@@ -230,6 +297,7 @@ mod tests {
         assert_eq!(normalize_remote("https://a@/x"), "a@/x");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn identities() {
         let id = derive("worktree", "/w/sub", "h", Some("/w"), Some("g/o/r"), Some("main"));

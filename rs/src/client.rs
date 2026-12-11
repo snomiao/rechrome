@@ -26,8 +26,10 @@
 //! (`write_new`). A stdout or stderr open for reading only goes back before
 //! anything runs (gate.rs).
 //!
-//! On Linux and macOS (see `DAEMON_NATIVE`); on Windows a command with a
-//! RECHROME_URL goes back to the JavaScript before anything is sent.
+//! On Linux, macOS and Windows (see `DAEMON_NATIVE`). On Windows the paths
+//! it prints are path.win32's (winpath.rs), git is found as bun finds it
+//! (identity.rs), and a failed system call is named by bun's table for
+//! Windows errors (`errno_code`).
 //!
 //! The request carries this rech's version and protocol, and a daemon that
 //! answers with another version is named once, with what to do (peer.rs), as
@@ -56,8 +58,8 @@ pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot s
 /// stdout, secrets, recordings, audio): handed back wherever they appear.
 const SPECIAL: [&str; 10] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "network", "fill-secret", "upload", "record", "paste"];
 
-/// Whether a browser command with a RECHROME_URL is answered here: on Linux
-/// and macOS. Every situation the binary does not take is handed back before
+/// Whether a browser command with a RECHROME_URL is answered here: on Linux,
+/// macOS and Windows. Every situation the binary does not take is handed back before
 /// anything is sent (or a git command is run, or anything is printed); from
 /// the POST /run on, the binary answers whatever comes back. Where the
 /// daemon's HTTP answer is malformed or unusual (a framing, a coding or a
@@ -75,7 +77,7 @@ const SPECIAL: [&str; 10] = ["audio", "read-cookie", "read-storage", "read-secre
 /// the connection fails after the request, rechrome.ts words it as its
 /// client daemon does, the binary as bun's fetch does: the accepted
 /// deviation above.
-const DAEMON_NATIVE: bool = cfg!(unix);
+const DAEMON_NATIVE: bool = cfg!(any(unix, windows));
 
 pub const NOT_CONNECTED: &str = "rech: not connected to a rechrome daemon (RECHROME_URL is not set).\n  On the machine with Chrome:   rech setup\n  On another machine:           rech connect '<URL printed by `rech share` on that machine>'";
 
@@ -830,11 +832,45 @@ fn errno_code(e: &std::io::Error) -> Option<&'static str> {
         ];
         NAMES.iter().find(|(code, _)| *code == n).map(|(_, name)| *name)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        win_errno(e.raw_os_error()?)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = e;
         None
     }
+}
+
+/// The code bun gives a Windows error (its Win32 error to errno table,
+/// libuv's): the errors a write, an open or a mkdir can end with. None for
+/// one not named here.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn win_errno(n: i32) -> Option<&'static str> {
+    Some(match n {
+        1 => "EISDIR",                          // ERROR_INVALID_FUNCTION
+        2 | 3 | 15 | 123 | 161 => "ENOENT",     // FILE_NOT_FOUND, PATH_NOT_FOUND, INVALID_DRIVE, INVALID_NAME, BAD_PATHNAME
+        4 => "EMFILE",                          // TOO_MANY_OPEN_FILES
+        5 | 1314 => "EPERM",                    // ACCESS_DENIED, PRIVILEGE_NOT_HELD
+        6 => "EBADF",                           // INVALID_HANDLE
+        8 | 14 => "ENOMEM",                     // NOT_ENOUGH_MEMORY, OUTOFMEMORY
+        17 => "EXDEV",                          // NOT_SAME_DEVICE
+        19 => "EROFS",                          // WRITE_PROTECT
+        31 | 1117 => "EIO",                     // GEN_FAILURE, IO_DEVICE
+        32 | 33 | 303 => "EBUSY",               // SHARING_VIOLATION, LOCK_VIOLATION, DELETE_PENDING
+        39 | 82 | 112 => "ENOSPC",              // HANDLE_DISK_FULL, CANNOT_MAKE, DISK_FULL
+        50 => "ENOTSUP",                        // NOT_SUPPORTED
+        80 | 183 => "EEXIST",                   // FILE_EXISTS, ALREADY_EXISTS
+        87 => "EINVAL",                         // INVALID_PARAMETER
+        109 | 230 | 232 | 233 => "EPIPE",       // BROKEN_PIPE, BAD_PIPE, NO_DATA, PIPE_NOT_CONNECTED
+        145 => "ENOTEMPTY",                     // DIR_NOT_EMPTY
+        206 => "ENAMETOOLONG",                  // FILENAME_EXCED_RANGE
+        267 => "ENOTDIR",                       // DIRECTORY
+        740 | 998 | 1920 => "EACCES",           // ELEVATION_REQUIRED, NOACCESS, CANT_ACCESS_FILE
+        1921 => "ELOOP",                        // CANT_RESOLVE_FILENAME
+        _ => return None,
+    })
 }
 
 /// `path.basename(p)` (POSIX) of any string.
@@ -902,8 +938,14 @@ fn set_blocking(_file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `path.resolve(dirname(path), target)` for an absolute `path`.
+/// `path.resolve(dirname(path), target)` for an absolute `path` (on
+/// Windows path.win32's; a link to another drive's working directory,
+/// which the binary does not look up, is the target as it is).
 fn resolve_link(path: &str, target: &str) -> String {
+    if cfg!(windows) {
+        let dir = crate::winpath::dirname(path);
+        return crate::winpath::resolve(dir, target).unwrap_or_else(|| target.to_string());
+    }
     let base = match path.rfind('/') {
         Some(0) => "/".to_string(),
         Some(i) => path[..i].to_string(),
@@ -1009,6 +1051,11 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
         return Err(Stop::HandBack);
     }
     let bun = redact::find_bun().ok_or(Stop::HandBack)?;
+    // On Windows, a bun that is a batch file (`npm i -g bun`'s bun.cmd)
+    // would get the redaction's arguments through cmd.exe.
+    if cfg!(windows) && !bun.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+        return Err(Stop::HandBack);
+    }
     let ours = crate::version::own(root)?;
 
     let mut rest: Vec<String> = argv.to_vec();
@@ -1039,8 +1086,15 @@ mod tests {
 
     #[test]
     fn links_and_codes() {
-        assert_eq!(resolve_link("/a/b/.gitignore", "../c/x"), "/a/c/x");
-        assert_eq!(resolve_link("/a/b", "/z/./y"), "/z/y");
+        if cfg!(windows) {
+            assert_eq!(resolve_link("C:\\a\\b\\.gitignore", "..\\c\\x"), "C:\\a\\c\\x");
+            assert_eq!(resolve_link("C:\\a\\b", "D:\\z\\.\\y"), "D:\\z\\y");
+            assert_eq!(win_errno(5), Some("EPERM"));
+            assert_eq!(win_errno(183), Some("EEXIST"));
+        } else {
+            assert_eq!(resolve_link("/a/b/.gitignore", "../c/x"), "/a/c/x");
+            assert_eq!(resolve_link("/a/b", "/z/./y"), "/z/y");
+        }
         let num = |n: f64| js_exit(Some(&Value::Num(n)));
         let text = |t: &str| js_exit(Some(&Value::Str(JsStr::plain(t))));
         assert_eq!(js_exit(None), Some(0));
