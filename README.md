@@ -77,7 +77,9 @@ A 5-minute quick start on the machine running Chrome.
 bun i -g rechrome          # or run once with: bunx rechrome <command>
 ```
 
-This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
+This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. Leave install scripts enabled so the launcher can select Node.js. With `--ignore-scripts`, it still needs Bun. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
+
+With pnpm 10 or later, approve Rechrome’s install script. For a global install, use `pnpm approve-builds -g`. Inside a project, use `pnpm add rechrome --allow-build=rechrome` to approve just this package. On pnpm 11 and 12, a plain `pnpm add rechrome` can exit with `ERR_PNPM_IGNORED_BUILDS` even when Bun is installed.
 
 A global install keeps itself up to date in the background; [Updates](#updates) says how, and how to turn it off.
 
