@@ -85,34 +85,28 @@ fn read_env_file(path: &Path) -> Result<String, HandBack> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const READ_NAMES: [&str; 8] = ["RECHROME_URL", "RECH_IDENTITY", "RECH_REDACT", "RECHROME_PROFILE", "PLAYWRIGHT_MCP_PROFILE_DIRECTORY", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_SANDBOX", "RECH_NO_CLIENT_DAEMON"];
 
-/// On Windows, the names of the environment (inherited, then from files):
-/// handed back where two of them are one variable for Windows (they differ
-/// only in letter case), where one is not ASCII (Windows compares those by
-/// rules not reproduced here), or where one spells a name the binary reads
-/// in other letters. What is left reads the same in any letters.
+/// On Windows, the names of the environment (inherited, then from files),
+/// checked one by one: a name that Windows takes for one the binary reads
+/// (`READ_NAMES`) but that is spelt otherwise (`rechrome_url`, or with a
+/// dotless i or a long s, which Windows' upper case may make I and S) goes
+/// back to the JavaScript. Every other name means the same to both sides
+/// whatever its letters, so two that differ only in case (MSYS gives a
+/// program TMP and tmp) are left alone.
 #[derive(Default)]
-struct Names {
-    #[cfg(windows)]
-    seen: std::collections::HashMap<String, String>,
-}
+struct Names;
 
 impl Names {
     #[cfg(windows)]
     fn add(&mut self, name: &str) -> Result<(), HandBack> {
-        if !name.is_ascii() {
+        let folded: String = name.chars().map(|c| match c {
+            '\u{131}' => 'I',
+            '\u{17F}' => 'S',
+            c => c.to_ascii_uppercase(),
+        }).collect();
+        if folded != name && READ_NAMES.contains(&folded.as_str()) {
             return Err(HandBack);
         }
-        let upper = name.to_ascii_uppercase();
-        if upper != name && READ_NAMES.contains(&upper.as_str()) {
-            return Err(HandBack);
-        }
-        match self.seen.get(&upper) {
-            Some(earlier) if earlier != name => Err(HandBack),
-            _ => {
-                self.seen.insert(upper, name.to_string());
-                Ok(())
-            }
-        }
+        Ok(())
     }
 
     #[cfg(not(windows))]
