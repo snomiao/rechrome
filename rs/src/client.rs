@@ -895,6 +895,7 @@ fn decode_text(body: &[u8]) -> String {
 /// waiting; where it would wait (EAGAIN) bun closes it, opens it again the
 /// same way, and writes all of the data from the start, waiting for the
 /// reader: so does this.
+#[cfg(not(windows))]
 fn write_new(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     let open = || {
         let mut options = std::fs::OpenOptions::new();
@@ -908,15 +909,7 @@ fn write_new(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
         let _ = mode;
         options.open(path)
     };
-    let mut file = match open() {
-        Ok(file) => file,
-        // bun opens the file with NtCreateFile, which names a directory
-        // there (STATUS_FILE_IS_A_DIRECTORY, EISDIR); CreateFileW says
-        // ACCESS_DENIED.
-        #[cfg(windows)]
-        Err(e) if e.raw_os_error() == Some(5) && std::fs::metadata(path).is_ok_and(|m| m.is_dir()) => return Err(std::io::ErrorKind::IsADirectory.into()),
-        Err(e) => return Err(e),
-    };
+    let mut file = open()?;
     if file.metadata()?.is_file() {
         return file.write_all(data);
     }
@@ -929,6 +922,30 @@ fn write_new(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
         }
         other => other,
     }
+}
+
+/// Bun.write on Windows: a directory there is EISDIR (bun's NtCreateFile
+/// names it; CreateFileW says ACCESS_DENIED); a hidden or a system file is
+/// not replaced (ACCESS_DENIED, EPERM; std's File::create would replace
+/// it); a device (`NUL`) is written to as it is, without the truncation
+/// std's File::create asks of it; a regular file is emptied, then written.
+#[cfg(windows)]
+fn write_new(path: &Path, data: &[u8], _mode: u32) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.is_dir() {
+            return Err(std::io::ErrorKind::IsADirectory.into());
+        }
+        // FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM.
+        if meta.is_file() && meta.file_attributes() & (0x2 | 0x4) != 0 {
+            return Err(std::io::Error::from_raw_os_error(5));
+        }
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).open(path)?;
+    if crate::win::is_disk(&file) {
+        file.set_len(0)?;
+    }
+    file.write_all(data)
 }
 
 /// Clears O_NONBLOCK on an open file.
@@ -944,7 +961,7 @@ fn set_blocking(file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn set_blocking(_file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
@@ -1133,6 +1150,20 @@ mod tests {
         assert_eq!(basename_js("a/"), "a");
         assert_eq!(basename_js("/"), "");
         assert_eq!(decode_text(b"\xEF\xBB\xBF{}"), "{}");
+    }
+
+    /// A download replaces a file that was there, and a directory there is
+    /// EISDIR.
+    #[test]
+    fn downloads_replace_a_file() {
+        let dir = std::env::temp_dir().join(format!("rechrome-replace-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("d")).unwrap();
+        let file = dir.join("a.png");
+        write_new(&file, b"long text", 0o664).unwrap();
+        write_new(&file, b"BB", 0o664).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"BB");
+        assert_eq!(errno_code(&write_new(&dir.join("d"), b"x", 0o664).unwrap_err()), Some("EISDIR"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A download into a FIFO nothing reads fails at once with ENXIO, as

@@ -140,3 +140,11 @@ pub fn program_there(path: &Path) -> bool {
     }
     true
 }
+
+/// Whether an open file is one on a disk (not a device such as NUL or
+/// CON, nor a pipe).
+pub fn is_disk(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: a handle the file holds open.
+    unsafe { GetFileType(file.as_raw_handle().cast()) == FILE_TYPE_DISK }
+}

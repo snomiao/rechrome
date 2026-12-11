@@ -585,11 +585,15 @@ native("r5: stdout's reader gone after 5 bytes of 300 KB, with a download", ["sc
 // exits 1 (it crashed with bun's report before); the binary says the same.
 native("r5: a directory where the download goes", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "new" } }), setup: ["mkdir -p .rechrome/output/a.png"], after: ["ls -A .rechrome/output/a.png 2>&1 || true"] });
 native("r5: a directory where the second download goes", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 3, { files: ["a.png", "b.png"] })] }, { "a.png": { status: 200, raw: "A" }, "b.png": { status: 200, raw: "B" } }), setup: ["mkdir -p .rechrome/output/b.png"], after: ["ls -A .rechrome/output 2>&1 || true"] });
-// On Windows a file there that is hidden, or a system file: Windows may refuse to
-// replace it as asked (attrib is Windows'; elsewhere these are plain files).
-const marked = (flag) => ({ ...withStub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "new" } }), setup: ["mkdir -p .rechrome/output && printf old > .rechrome/output/a.png", `if command -v attrib.exe >/dev/null; then attrib.exe ${flag} '.rechrome\\output\\a.png'; fi`], after: ["cat .rechrome/output/a.png"] });
-native("r5: a hidden file where the download goes", ["screenshot"], marked("+h"));
-native("r5: a system file where the download goes", ["screenshot"], marked("+s"));
+// On Windows a file there that is hidden, a system file or a read-only one: bun
+// does not replace it (EPERM). attrib is Windows'; elsewhere these are plain files.
+const marked = (flag) => {
+  const attrib = (f) => `if command -v attrib.exe >/dev/null; then attrib.exe ${f} '.rechrome\\output\\a.png'; fi`;
+  return { ...withStub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "new" } }), setup: ["mkdir -p .rechrome/output && printf old > .rechrome/output/a.png", attrib(`+${flag}`)], after: ["cat .rechrome/output/a.png", attrib(`-${flag}`)] };
+};
+native("r5: a hidden file where the download goes", ["screenshot"], marked("h"));
+native("r5: a system file where the download goes", ["screenshot"], marked("s"));
+native("r5: a read-only file where the download goes", ["screenshot"], marked("r"));
 native("r5: .rechrome is a file", ["screenshot"], { ...shotStub(), files: { ".rechrome": "not a directory\n" }, after: ["cat .rechrome"] });
 native("r5: .rechrome/output is a file", ["screenshot"], { ...shotStub(), files: { ".rechrome/output": "not a directory\n" }, after: ["ls -A .rechrome", "cat .rechrome/output"] });
 native("r5: .rechrome/.gitignore is a dangling link into a missing directory", ["screenshot"], { ...shotStub(), skip: POSIX, setup: ["mkdir -p .rechrome && ln -s missing/x .rechrome/.gitignore"], after: ["ls -A .rechrome"] });

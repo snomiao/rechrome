@@ -4828,6 +4828,7 @@
       ],
       "after": [
         "cat .rechrome/output/a.png",
+        "if command -v attrib.exe >/dev/null; then attrib.exe -h '.rechrome\\output\\a.png'; fi",
         "cat <ROOT>/requests.log 2>/dev/null || true"
       ]
     },
@@ -4846,6 +4847,26 @@
       ],
       "after": [
         "cat .rechrome/output/a.png",
+        "if command -v attrib.exe >/dev/null; then attrib.exe -s '.rechrome\\output\\a.png'; fi",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r5: a read-only file where the download goes",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"status\":200,\"raw\":\"new\"}}}"
+      },
+      "setup": [
+        "mkdir -p .rechrome/output && printf old > .rechrome/output/a.png",
+        "if command -v attrib.exe >/dev/null; then attrib.exe +r '.rechrome\\output\\a.png'; fi"
+      ],
+      "after": [
+        "cat .rechrome/output/a.png",
+        "if command -v attrib.exe >/dev/null; then attrib.exe -r '.rechrome\\output\\a.png'; fi",
         "cat <ROOT>/requests.log 2>/dev/null || true"
       ]
     },
