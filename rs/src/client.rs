@@ -527,7 +527,7 @@ impl Client {
                 // download.
                 let mut out = std::io::stdout();
                 if let Err(e) = out.write_all(lossy(stdout).as_bytes()).and_then(|()| out.flush()) {
-                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe && errno_code(&e) != Some("EPIPE") {
                         let Some(code) = errno_code(&e) else { return Err(self.decline()) };
                         self.error_line(&format!("[rech] cannot write to stdout: {code}"));
                         return Err(Stop::Exit(1));
@@ -834,6 +834,9 @@ fn errno_code(e: &std::io::Error) -> Option<&'static str> {
     }
     #[cfg(windows)]
     {
+        if e.raw_os_error().is_none() && e.kind() == std::io::ErrorKind::IsADirectory {
+            return Some("EISDIR");
+        }
         win_errno(e.raw_os_error()?)
     }
     #[cfg(not(any(unix, windows)))]
@@ -873,7 +876,7 @@ fn win_errno(n: i32) -> Option<&'static str> {
     })
 }
 
-/// `path.basename(p)` (POSIX) of any string.
+/// `path.basename(p)` of any string (path.win32's on Windows).
 fn basename_js(p: &str) -> &str {
     basename(p)
 }
@@ -905,7 +908,15 @@ fn write_new(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
         let _ = mode;
         options.open(path)
     };
-    let mut file = open()?;
+    let mut file = match open() {
+        Ok(file) => file,
+        // bun opens the file with NtCreateFile, which names a directory
+        // there (STATUS_FILE_IS_A_DIRECTORY, EISDIR); CreateFileW says
+        // ACCESS_DENIED.
+        #[cfg(windows)]
+        Err(e) if e.raw_os_error() == Some(5) && std::fs::metadata(path).is_ok_and(|m| m.is_dir()) => return Err(std::io::ErrorKind::IsADirectory.into()),
+        Err(e) => return Err(e),
+    };
     if file.metadata()?.is_file() {
         return file.write_all(data);
     }
@@ -1012,7 +1023,7 @@ fn random_hex16() -> String {
 /// A browser command: rechrome.ts's dispatch from `process.env[ENV_KEY]` on.
 pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> Step<i32> {
     let env = crate::env::load(cwd, home)?;
-    if env.vars.keys().any(|k| gate::proxy_variable(k)) || env.from_files.iter().any(|k| gate::bun_variable(k) || k == "FORCE_COLOR") || std::env::var_os("PATH").is_none() {
+    if env.vars.keys().any(|k| gate::proxy_variable(k)) || env.from_files.iter().any(|k| gate::bun_variable(k) || k == "FORCE_COLOR" || (cfg!(windows) && k.eq_ignore_ascii_case("FORCE_COLOR"))) || std::env::var_os("PATH").is_none() {
         return Err(Stop::HandBack);
     }
     // Paste help is local, even on a machine with no configured daemon.

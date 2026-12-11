@@ -91,18 +91,17 @@ jobs:
       # runs rechrome.ts under bun) behind a stand-in daemon on a free
       # 127.0.0.1 port (rs/parity/with-stub.mjs; the cases of malformed or
       # unusual HTTP answers are skipped, an accepted deviation, see
-      # rs/parity/cases.mjs), then which cases the binary
-      # answers itself (--handback), then the same cases with stdout and
-      # stderr a terminal, where everything goes back (not on Windows, which
-      # has no terminal for the runner). First the cases file is checked, and
-      # on Linux and macOS the tables the binary carries (the same on every
-      # system) against this bun and these sources: bun's Unicode answers,
-      # the redaction keywords and the corpus of rechrome.ts's own functions
-      # (rs/gen/corpus.json); then, on every system, `cargo test` compares
-      # the Rust with that corpus (rs/src/corpus.rs) and runs the Rust's unit
-      # tests (on Windows also path.win32's and the Windows handles'). The parity job gates every publish, so
-      # a change to one of those functions in rechrome.ts that the Rust does not
-      # follow stops the release here.
+      # rs/parity/cases.mjs), then which cases the binary answers itself
+      # (--handback), then the same cases with stdout and stderr a terminal,
+      # where everything goes back (not on Windows, which has no terminal for
+      # the runner). First the cases file is checked, and on Linux and macOS
+      # the tables the binary carries (the same on every system) against this
+      # bun and these sources: bun's Unicode answers, the redaction keywords
+      # and the corpus of rechrome.ts's own functions (rs/gen/corpus.json);
+      # then, on every system, `cargo test` compares the Rust with that corpus
+      # (rs/src/corpus.rs) and runs the Rust's unit tests. The parity job
+      # gates every publish, so a change to one of those functions in
+      # rechrome.ts that the Rust does not follow stops the release here.
       parity: >-
         bun install
         && bun test resolve-cli.test.ts editor-input.test.ts

@@ -4814,6 +4814,42 @@
       ]
     },
     {
+      "name": "r5: a hidden file where the download goes",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"status\":200,\"raw\":\"new\"}}}"
+      },
+      "setup": [
+        "mkdir -p .rechrome/output && printf old > .rechrome/output/a.png",
+        "if command -v attrib.exe >/dev/null; then attrib.exe +h '.rechrome\\output\\a.png'; fi"
+      ],
+      "after": [
+        "cat .rechrome/output/a.png",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r5: a system file where the download goes",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"status\":200,\"raw\":\"new\"}}}"
+      },
+      "setup": [
+        "mkdir -p .rechrome/output && printf old > .rechrome/output/a.png",
+        "if command -v attrib.exe >/dev/null; then attrib.exe +s '.rechrome\\output\\a.png'; fi"
+      ],
+      "after": [
+        "cat .rechrome/output/a.png",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "r5: .rechrome is a file",
       "args": [
         "screenshot"
@@ -5928,6 +5964,48 @@
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"dir/a:b.png\"]}}]},\"files\":{\"dir/a:b.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a download named with a trailing space",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png \"]}}]},\"files\":{\"shot.png \":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a download named NUL",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"NUL\"]}}]},\"files\":{\"NUL\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: a download named con.png",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"con.png\"]}}]},\"files\":{\"con.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
       },
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
