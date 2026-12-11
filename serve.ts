@@ -924,6 +924,19 @@ export async function serve() {
         if (reqUrl.pathname === "/run") audit({ kind: "command", ...peerOf(), auth: "admin", admin: { id: adminCred.grant.id, label: adminCred.grant.label }, result: "refused", reason: "an admin key never drives a browser" });
         return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, error: message }, { status: 403 });
       }
+      if (Array.isArray(listener.profiles) && initialListener.host !== "webrtc") {
+        if (reqUrl.pathname === "/quick/request" || reqUrl.pathname === "/quick/status") {
+          const { quickHttp } = await import("./quick-share.ts");
+          return quickHttp(req, reqUrl.pathname, listener.name);
+        }
+        const asset = reqUrl.pathname === "/request/" ? "index.html" : reqUrl.pathname === "/request/app.js" ? "app.js" : reqUrl.pathname === "/request/style.css" ? "style.css" : null;
+        if (asset && req.method === "GET") {
+          return new Response(Bun.file(join(import.meta.dir, "public/request", asset)), { headers: {
+            "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss: ws:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          } });
+        }
+      }
       const cred = presented && !safeEqual(presented, listener.key) ? credentialForBearer(shares, presented) : null;
       if (cred) {
         const route = reqUrl.pathname === "/ping" ? "ping" : reqUrl.pathname === "/redeem" ? "redeem" : "use";

@@ -8,16 +8,22 @@ const ROOT = join(import.meta.dir, "..");
 export const SOURCES = ["share-page-ui.ts", "share-page.ts", "share-client.ts", "invite-page.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "peer-version.ts", "ui/src/refs.ts"];
 export const BUNDLE = join(ROOT, "public", "share", "app.js");
 
-export async function sourceHash(): Promise<string> {
+export const REQUEST_SOURCES = ["quick-share-page.ts", "quick-share-crypto.ts", "share-client.ts", "admin-client.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "peer-version.ts"];
+export async function sourceHash(sources = SOURCES): Promise<string> {
   const hash = createHash("sha256");
-  for (const name of SOURCES) hash.update(name).update("\0").update(await Bun.file(join(ROOT, name)).text()).update("\0");
+  for (const name of sources) hash.update(name).update("\0").update(await Bun.file(join(ROOT, name)).text()).update("\0");
   return hash.digest("hex");
 }
 
 if (import.meta.main) {
-  const built = await Bun.build({ entrypoints: [join(ROOT, "share-page-ui.ts")], target: "browser", format: "iife", minify: true });
-  if (!built.success) throw new AggregateError(built.logs, "share page build failed");
+  const request = process.argv.includes("--request");
+  const sources = request ? REQUEST_SOURCES : SOURCES;
+  const target = request ? join(ROOT, "public/request/app.js") : BUNDLE;
+  const entry = sources[0]!;
+  const built = await Bun.build({ entrypoints: [join(ROOT, entry)], target: "browser", format: "iife", minify: true });
+  if (!built.success) throw new AggregateError(built.logs, "page build failed");
   const code = await built.outputs[0]!.text();
-  await Bun.write(BUNDLE, `// Built from share-page-ui.ts by \`bun run build-share-page\`; don't edit. source-sha256: ${await sourceHash()}\n${code}`);
-  console.log(`public/share/app.js: ${code.length} bytes`);
+  const command = request ? "build-request-page" : "build-share-page";
+  await Bun.write(target, `// Built from ${entry} by \`bun run ${command}\`; don't edit. source-sha256: ${await sourceHash(sources)}\n${code}`);
+  console.log(`${target}: ${code.length} bytes`);
 }

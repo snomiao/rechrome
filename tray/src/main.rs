@@ -14,10 +14,13 @@
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod requests;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod quick_share;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod imp {
     use super::requests::Requests;
+    use super::quick_share::QuickShare;
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
     use std::process::Command;
@@ -295,7 +298,7 @@ mod imp {
         let _ = Command::new("xdg-open").arg(url).spawn();
     }
 
-    fn copy_to_clipboard(text: &str) {
+    fn copy_to_clipboard(text: &str) -> bool {
         // Prefer a Wayland clipboard when available, then try the X11 tools.
         let tools: &[&[&str]] = if cfg!(target_os = "macos") {
             &[&["pbcopy"]]
@@ -304,7 +307,7 @@ mod imp {
         } else {
             &[&["wl-copy"], &["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]]
         };
-        copy_with_tools(text, tools);
+        copy_with_tools(text, tools)
     }
 
     fn copy_with_tools(text: &str, tools: &[&[&str]]) -> bool {
@@ -425,10 +428,13 @@ mod imp {
         );
 
         let mut requests = Requests::new();
+        let mut quick = QuickShare::new();
         let menu = Menu::new();
         let _ = menu.append_items(&[
             &status_item,
+            &quick.menu,
             &requests.menu,
+            &quick.settings,
             &PredefinedMenuItem::separator(),
             &open_item,
             &restart_item,
@@ -466,7 +472,8 @@ mod imp {
             if Instant::now() >= next_poll {
                 current = read_rechrome_url().and_then(|u| parse_url(&u));
                 let health = current.as_ref().map(probe).unwrap_or(Health::Unconfigured);
-                let count = requests.refresh();
+                quick.refresh(copy_to_clipboard);
+                let count = requests.refresh(quick.requests());
                 phase = phase.next(count);
                 let status = status_text(&current, health);
                 status_item.set_text(&status);
@@ -504,7 +511,8 @@ mod imp {
                         copy_to_clipboard(&p.raw);
                     }
                 } else {
-                    requests.handle(&ev.id);
+                    quick.handle(&ev.id);
+                    requests.handle(&ev.id, &mut quick);
                 }
             }
         })

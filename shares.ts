@@ -35,6 +35,7 @@ export type Share = {
   approve: boolean;          // each new device waits for `rech share approve`
   reusable?: boolean;        // the invite is not used up by one device: many redeem it (up to maxDevices) until it expires or is rotated
   redeemed?: number;         // how many times the invite was redeemed (devices removed since still count)
+  quickGrant?: boolean;      // a Quick Share link stays spent when its device is removed
   deniedUses?: number;       // consumed slots from denied requests on a limited-use invite
   devices: Device[];
   revokedAt?: number;
@@ -231,7 +232,8 @@ export function inviteProblem(share: Share, now = Date.now()): string | null {
 }
 
 function inviteUses(share: Share): number {
-  return share.devices.length + (share.reusable ? 0 : share.deniedUses ?? 0);
+  const devices = share.quickGrant ? Math.max(share.devices.length, share.redeemed ?? 0) : share.devices.length;
+  return devices + (share.reusable ? 0 : share.deniedUses ?? 0);
 }
 
 /** Decide only the named pending request. Called inside updateShares' write lock. */
@@ -302,7 +304,7 @@ export function redeemInvite(config: ShareConfig, shareId: string, name: string,
     token, addedAt: now, approved: !share.approve,
   };
   share.devices.push(device);
-  if (share.reusable) share.redeemed = (share.redeemed ?? 0) + 1;
+  if (share.reusable || share.quickGrant) share.redeemed = (share.redeemed ?? 0) + 1;
   return device;
 }
 
