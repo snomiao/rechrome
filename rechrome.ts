@@ -63,14 +63,16 @@ export const LOG_DIR = join(RECH_DIR, "logs");
 export const LEGACY_RECH_DIR = join(import.meta.dir, ".rech");
 const TOKENS_FILE = join(RECH_DIR, "profiles.yaml");
 
-type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
+// `browser` is absent for Chrome (every entry written before Edge support), "msedge" for Edge.
+type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string; browser?: BrowserKind };
 
 function validateTokenRegistry(value: unknown): Record<string, TokenEntry> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid profile registry: expected a mapping");
   for (const entry of Object.values(value)) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
         !["extensionId", "token", "profileDir"].every(k => typeof entry[k] === "string" && entry[k].length > 0) ||
-        !["userDataDir", "loadExtension"].every(k => entry[k] === undefined || typeof entry[k] === "string"))
+        !["userDataDir", "loadExtension"].every(k => entry[k] === undefined || typeof entry[k] === "string") ||
+        !(entry.browser === undefined || entry.browser === "chrome" || entry.browser === "msedge"))
       throw new Error("Invalid profile registry entry");
   }
   return value as Record<string, TokenEntry>;
@@ -219,6 +221,9 @@ export const PASSTHROUGH_ENV_KEYS = [
   // Managed (provisioned) profiles aren't persistently installed in Secure Preferences,
   // so the relay must re-load the unpacked extension on every launch via --load-extension.
   "PLAYWRIGHT_MCP_LOAD_EXTENSION",
+  // The relay's launch channel: msedge for an Edge profile (unset = Chrome). serve fills it from
+  // its own registry for a registered profile; setup's bridge check sends it before registering.
+  "PLAYWRIGHT_MCP_BROWSER",
   "PWMCP_TEST_CONNECTION_TIMEOUT",
 ] as const;
 
@@ -236,18 +241,79 @@ function openInDefaultApp(target: string): void {
   try { Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore", windowsHide: true }); } catch {}
 }
 
-// Best-effort path to the Chrome executable for the current platform (used to open a
+/**
+ * The Chromium browsers rech drives through the extension. Chrome is the default: a registry
+ * entry without `browser` is Chrome. Edge keeps the same profile layout (Local State,
+ * <profile>/Local Storage, Preferences), so only paths, the binary and the internal pages
+ * differ. `channel` is the Playwright channel the relay launches (PLAYWRIGHT_MCP_BROWSER).
+ */
+export type BrowserKind = "chrome" | "msedge";
+export type BrowserInfo = {
+  kind: BrowserKind; name: string; extensionsPage: string; macApp: string;
+  /** Registry keys of this browser's profiles start with it, so Edge's "Default" or a work email
+   *  signed into both browsers never replaces the Chrome entry. */
+  keyPrefix: string;
+  userDataDirs: (home: string) => string[];
+  binaries: () => string[];
+};
+const programFiles = () => [process.env.PROGRAMFILES || "C:\\Program Files", process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)"];
+const localAppData = () => process.env.LOCALAPPDATA || join(HOME, "AppData/Local");
+export const BROWSERS: Record<BrowserKind, BrowserInfo> = {
+  chrome: {
+    kind: "chrome", name: "Chrome", extensionsPage: "chrome://extensions/", macApp: "Google Chrome", keyPrefix: "",
+    userDataDirs: home => [
+      join(home, "Library/Application Support/Google/Chrome"),
+      join(home, ".config/google-chrome"),
+      join(home, "AppData/Local/Google/Chrome/User Data"),
+    ],
+    binaries: () => process.platform === "darwin"
+      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+      : process.platform === "win32"
+        ? [...programFiles(), localAppData()].map(root => join(root, "Google/Chrome/Application/chrome.exe"))
+        : ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
+  },
+  msedge: {
+    kind: "msedge", name: "Edge", extensionsPage: "edge://extensions/", macApp: "Microsoft Edge", keyPrefix: "edge:",
+    userDataDirs: home => [
+      join(home, "Library/Application Support/Microsoft Edge"),
+      join(home, ".config/microsoft-edge"),
+      join(home, "AppData/Local/Microsoft/Edge/User Data"),
+    ],
+    binaries: () => process.platform === "darwin"
+      ? ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+      : process.platform === "win32"
+        ? [...programFiles().reverse(), localAppData()].map(root => join(root, "Microsoft/Edge/Application/msedge.exe"))
+        : ["microsoft-edge", "microsoft-edge-stable"],
+  },
+};
+
+/** `--browser` value → kind. Accepts the Playwright channel and the everyday names. */
+export function parseBrowserKind(value: string | undefined): BrowserKind {
+  const v = (value ?? "chrome").trim().toLowerCase();
+  if (["chrome", "google-chrome", "google chrome"].includes(v)) return "chrome";
+  if (["msedge", "edge", "microsoft-edge", "microsoft edge"].includes(v)) return "msedge";
+  throw new Error(`Unsupported browser "${value}": use chrome or edge`);
+}
+
+/**
+ * `rech setup [--browser b] [--profile p]` → which browser and which profile in it. A profile
+ * given as its registry key (`edge:me@example.com`, what `rech profile` lists) implies Edge.
+ */
+export function setupBrowserSelection(profile: string | undefined, browser: string | undefined): { profile?: string; browser: BrowserKind } {
+  const prefixed = Object.values(BROWSERS).find(b => b.keyPrefix && profile?.toLowerCase().startsWith(b.keyPrefix));
+  const kind = browser !== undefined ? parseBrowserKind(browser) : prefixed?.kind ?? "chrome";
+  if (prefixed && prefixed.kind !== kind)
+    throw new Error(`--profile ${JSON.stringify(profile)} is in ${prefixed.name}, but --browser ${browser} was given`);
+  return { profile: prefixed ? profile!.slice(prefixed.keyPrefix.length) : profile, browser: kind };
+}
+
+/** The browser a registry entry lives in (older entries have no field: Chrome). */
+export const browserOf = (entry: { browser?: BrowserKind } | undefined): BrowserInfo => BROWSERS[entry?.browser ?? "chrome"];
+
+// Best-effort path to the browser executable for the current platform (used to open a
 // specific profile at a chrome-extension:// URL). Returns null if not found.
-function findChromeBinary(): string | null {
-  const candidates = process.platform === "darwin"
-    ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
-    : process.platform === "win32"
-      ? [
-          join(process.env.PROGRAMFILES || "C:\\Program Files", "Google/Chrome/Application/chrome.exe"),
-          join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", "Google/Chrome/Application/chrome.exe"),
-          join(process.env.LOCALAPPDATA || join(HOME, "AppData/Local"), "Google/Chrome/Application/chrome.exe"),
-        ]
-      : ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
+function findChromeBinary(browser: BrowserInfo = BROWSERS.chrome): string | null {
+  const candidates = browser.binaries();
   for (const p of candidates) {
     if (p.includes("/") || p.includes("\\")) { if (existsSync(p)) return p; }
     else { const w = Bun.which(p); if (w) return w; }
@@ -260,8 +326,8 @@ function findChromeBinary(): string | null {
 // does NOT restart Chrome or touch the live session. Note: `--profile-directory` only opens
 // a tab; flags like `--load-extension` are ignored when Chrome is already running for that
 // user-data-dir. Returns true if Chrome was spawned, false if it fell back to the OS default.
-function openInChromeProfile(profileDir: string, target: string): boolean {
-  const chromeBin = findChromeBinary();
+function openInChromeProfile(profileDir: string, target: string, browser: BrowserInfo = BROWSERS.chrome): boolean {
+  const chromeBin = findChromeBinary(browser);
   if (!chromeBin) { openInDefaultApp(target); return false; }
   try {
     Bun.spawn(
@@ -282,12 +348,12 @@ function openInChromeProfile(profileDir: string, target: string): boolean {
  * up. A failed scan now just polls again, and the found window and tab are then addressed by
  * their ids, which stay valid when tabs around them change.
  */
-export const OPEN_EXTENSIONS_SCRIPT = `on run argv
+export const openExtensionsScript = (browser: BrowserInfo) => `on run argv
   set guide to item 1 of argv
   repeat 30 times
     set winId to missing value
     try
-      tell application "Google Chrome"
+      tell application "${browser.macApp}"
         repeat with w in windows
           repeat with t in tabs of w
             if URL of t is guide then
@@ -301,9 +367,9 @@ export const OPEN_EXTENSIONS_SCRIPT = `on run argv
       end tell
     end try
     if winId is not missing value then
-      tell application "Google Chrome"
+      tell application "${browser.macApp}"
         set w to window id winId
-        make new tab at end of tabs of w with properties {URL:"chrome://extensions/"}
+        make new tab at end of tabs of w with properties {URL:"${browser.extensionsPage}"}
         make new tab at end of tabs of w with properties {URL:guide}
         try
           close (tab id tabId of w)
@@ -317,29 +383,30 @@ export const OPEN_EXTENSIONS_SCRIPT = `on run argv
   end repeat
   return "guide not found"
 end run`;
+export const OPEN_EXTENSIONS_SCRIPT = openExtensionsScript(BROWSERS.chrome);
 
-export async function openSetupGuide(profileDir: string, setupHtmlPath: string): Promise<boolean> {
+export async function openSetupGuide(profileDir: string, setupHtmlPath: string, browser: BrowserInfo = BROWSERS.chrome): Promise<boolean> {
   // A unique URL identifies the window opened in the requested profile, even if
   // other profiles have an older copy of the setup guide open.
   const guideUrl = /^https?:\/\//.test(setupHtmlPath) ? new URL(setupHtmlPath) : pathToFileURL(setupHtmlPath);
   guideUrl.hash = `setup-${randomBytes(6).toString("hex")}`;
-  if (!openInChromeProfile(profileDir, guideUrl.toString())) return false;
+  if (!openInChromeProfile(profileDir, guideUrl.toString(), browser)) return false;
   if (process.platform !== "darwin") {
-    openInChromeProfile(profileDir, "chrome://extensions/");
-    return openInChromeProfile(profileDir, guideUrl.toString());
+    openInChromeProfile(profileDir, browser.extensionsPage, browser);
+    return openInChromeProfile(profileDir, guideUrl.toString(), browser);
   }
   // Chrome may discard chrome:// URLs passed on its command line. AppleScript
   // can create an internal-page tab in the specific window containing our guide.
   try {
-    const proc = Bun.spawn(["osascript", "-e", OPEN_EXTENSIONS_SCRIPT, guideUrl.toString()], { stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn(["osascript", "-e", openExtensionsScript(browser), guideUrl.toString()], { stdout: "pipe", stderr: "pipe" });
     const [output, error, code] = await Promise.all([
       new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
     ]);
     const opened = code === 0 && output.trim() === "opened";
-    if (!opened) console.error(`[rech] Could not open Chrome Extensions: ${error.trim() || output.trim() || `osascript exited ${code}`}`);
+    if (!opened) console.error(`[rech] Could not open ${browser.name} Extensions: ${error.trim() || output.trim() || `osascript exited ${code}`}`);
     return opened;
   } catch (error) {
-    console.error(`[rech] Could not open Chrome Extensions: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`[rech] Could not open ${browser.name} Extensions: ${error instanceof Error ? error.message : String(error)}`);
     return false;
   }
 }
@@ -858,6 +925,7 @@ async function getClientEnv(urlExtras?: { extensionId?: string; extensionToken?:
       if (!env["PLAYWRIGHT_MCP_EXTENSION_ID"]) env["PLAYWRIGHT_MCP_EXTENSION_ID"] = entry.extensionId;
       if (!env["PLAYWRIGHT_MCP_USER_DATA_DIR"] && entry.userDataDir) env["PLAYWRIGHT_MCP_USER_DATA_DIR"] = entry.userDataDir;
       if (!env["PLAYWRIGHT_MCP_LOAD_EXTENSION"] && entry.loadExtension) env["PLAYWRIGHT_MCP_LOAD_EXTENSION"] = entry.loadExtension;
+      if (entry.browser && entry.browser !== "chrome") env["PLAYWRIGHT_MCP_BROWSER"] = entry.browser;
       // The extension mints a fresh `auth-token` whenever its localStorage is cleared
       // (reinstall, "Load unpacked" from a new path, site-data wipe). A registry token
       // that predates that is silently rejected by connect.html ("Invalid token"), which
@@ -886,14 +954,8 @@ async function getClientEnv(urlExtras?: { extensionId?: string; extensionToken?:
   return env;
 }
 
-const CHROME_LOCAL_STATE_PATHS = () => {
-  const home = HOME || "~";
-  return [
-    join(home, "Library/Application Support/Google/Chrome/Local State"),
-    join(home, ".config/google-chrome/Local State"),
-    join(home, "AppData/Local/Google/Chrome/User Data/Local State"),
-  ];
-};
+const CHROME_LOCAL_STATE_PATHS = (browser: BrowserInfo = BROWSERS.chrome) =>
+  browser.userDataDirs(HOME || "~").map(dir => join(dir, "Local State"));
 
 type ChromeProfileInfo = { user_name?: string; name?: string };
 
@@ -915,10 +977,10 @@ export function chromeDataAccessHint(error: unknown, execPath = process.execPath
 /** Why the last readChromeProfileCache() returned null (undefined when it succeeded). */
 let profileCacheProblem: string | undefined;
 
-export async function readChromeProfileCache(): Promise<Record<string, ChromeProfileInfo> | null> {
+export async function readChromeProfileCache(browser: BrowserInfo = BROWSERS.chrome): Promise<Record<string, ChromeProfileInfo> | null> {
   profileCacheProblem = undefined;
   const problems: string[] = [];
-  for (const statePath of CHROME_LOCAL_STATE_PATHS()) {
+  for (const statePath of CHROME_LOCAL_STATE_PATHS(browser)) {
     const f = file(statePath);
     if (!(await f.exists())) continue;
     try {
@@ -930,7 +992,7 @@ export async function readChromeProfileCache(): Promise<Record<string, ChromePro
       problems.push(`${statePath} is unreadable (${error instanceof Error ? error.message : String(error)})${hint ? `. ${hint}` : ""}`);
     }
   }
-  profileCacheProblem = problems.join("; ") || "Chrome's Local State file was not found";
+  profileCacheProblem = problems.join("; ") || `${browser.name}'s Local State file was not found`;
   return null;
 }
 
@@ -1038,7 +1100,7 @@ export async function resolveGlobalProfile(
   if (!match) {
     // No exact match: accept a looser one only when it is unique, and say which profile it chose.
     const chromeIds = new Set(profiles.flatMap(([dir, info]) => [dir, info.user_name ?? ""]));
-    for (const [key, entry] of Object.entries(registry)) if (profiles.some(([dir]) => dir === entry.profileDir)) chromeIds.add(key);
+    for (const [key, entry] of Object.entries(registry)) if (browserOf(entry).kind === "chrome" && profiles.some(([dir]) => dir === entry.profileDir)) chromeIds.add(key);
     const candidates: ProfileCandidate[] = [
       ...profiles.map(([dir, info]) => ({
         id: `chrome:${dir}`,
@@ -1046,7 +1108,7 @@ export async function resolveGlobalProfile(
         fields: [info.user_name ?? "", info.name ?? "", dir].filter(Boolean),
         localPart: info.user_name?.split("@")[0],
       })),
-      // Registered profiles Chrome doesn't list (managed test profiles).
+      // Registered profiles Chrome doesn't list (managed test profiles, Edge profiles).
       ...Object.keys(registry).filter(k => !chromeIds.has(k)).map(k => ({ id: `registry:${k}`, label: k, fields: [k], localPart: k.includes("@") ? k.split("@")[0] : undefined })),
     ];
     const loose = matchProfileLoosely(value, candidates);
@@ -1081,8 +1143,8 @@ export async function resolveGlobalProfile(
   return { email, entry };
 }
 
-async function findChromeUserDataDir(): Promise<string | null> {
-  for (const statePath of CHROME_LOCAL_STATE_PATHS()) {
+async function findChromeUserDataDir(browser: BrowserInfo = BROWSERS.chrome): Promise<string | null> {
+  for (const statePath of CHROME_LOCAL_STATE_PATHS(browser)) {
     if (!(await file(statePath).exists())) continue;
     return dirname(statePath);
   }
@@ -1120,10 +1182,11 @@ async function ensureExtensionDistInstalled(): Promise<string> {
 
 async function findInstalledExtension(
   profileDir?: string,
+  browser: BrowserInfo = BROWSERS.chrome,
 ): Promise<{ id: string; profile: string } | null> {
-  const userDataDir = await findChromeUserDataDir();
+  const userDataDir = await findChromeUserDataDir(browser);
   if (!userDataDir) return null;
-  const cache = await readChromeProfileCache();
+  const cache = await readChromeProfileCache(browser);
   const profiles = profileDir ? [profileDir] : (cache ? Object.keys(cache) : []);
   // Resolve our known-good install paths up front for path-based fallback matching.
   // LEGACY_EXTENSION_DIST_DIR is intentionally excluded: it points at the pre-V2 multi-tab
@@ -1200,7 +1263,7 @@ export function buildProfileRows(cache: Record<string, ChromeProfileInfo> | null
   for (const [key, entry] of entries) {
     if (used.has(key)) continue;
     rows.push({ selector: key, name: key, email: "", dir: entry.profileDir,
-      kind: entry.loadExtension ? "Managed test" : "Registered", registered: true });
+      kind: entry.loadExtension ? "Managed test" : entry.browser === "msedge" ? "Edge" : "Registered", registered: true });
   }
   return rows;
 }
@@ -2628,7 +2691,7 @@ export async function probeBridgeOpen<T extends { status: number; stdout: string
 
 export type SetupPhase = "extension" | "token" | "bridge" | "error" | "save" | "ready";
 
-export function createSetupGuide(extDistDir: string, profileDisplay: string) {
+export function createSetupGuide(extDistDir: string, profileDisplay: string, browser: BrowserInfo = BROWSERS.chrome) {
   const route = `/setup/${randomBytes(24).toString("hex")}`;
   let state: { phase: SetupPhase; message: string; statusUrl?: string } = { phase: "extension", message: "Waiting for the extension in this profile…" };
   let manualToken: string | undefined;
@@ -2642,7 +2705,7 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
       const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
       if (url.host !== `127.0.0.1:${server.port}`) return new Response("Invalid host", { status: 403 });
       if (url.pathname === route && request.method === "GET")
-        return new Response(buildSetupHtml(extDistDir, profileDisplay, `${route}/status`), { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
+        return new Response(buildSetupHtml(extDistDir, profileDisplay, `${route}/status`, browser), { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
       if (url.pathname !== `${route}/status`) return new Response("Not found", { status: 404 });
       if (request.method === "POST") {
         if (request.headers.get("Origin") !== url.origin) return new Response("Invalid origin", { status: 403 });
@@ -2686,7 +2749,7 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
   };
 }
 
-export function buildSetupHtml(extDistDir: string, profileDisplay: string, checkUrl?: string): string {
+export function buildSetupHtml(extDistDir: string, profileDisplay: string, checkUrl?: string, browser: BrowserInfo = BROWSERS.chrome): string {
   const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[char]!);
@@ -2713,8 +2776,8 @@ export function buildSetupHtml(extDistDir: string, profileDisplay: string, check
 </head>
 <body>
 <h1>rechrome — Extension Setup</h1>
-<p>Chrome profile: <strong>${escapeHtml(profileDisplay)}</strong></p>
-<p>The previous tab is <strong>Chrome Extensions</strong>. Keep this guide open while you install.</p>
+<p>${browser.name} profile: <strong>${escapeHtml(profileDisplay)}</strong></p>
+<p>The previous tab is <strong>${browser.name} Extensions</strong>. Keep this guide open while you install.</p>
 ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" role="status" aria-live="polite">Connecting to setup…</p><ul id="verifiedChecks"><li>○ Extension detected — pending</li><li>○ Token detected — pending</li><li>○ Browser connection verified — pending</li><li>○ Profile registered — pending</li></ul></div>' : ''}
 
 <main id="start">
@@ -2732,7 +2795,7 @@ ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" rol
       <li>Paste the path into the folder picker and select the folder. On macOS, press <strong>⌘⇧G</strong>, paste, press <strong>Enter</strong>, then click <strong>Select</strong>. On Windows or Linux, use the location field.</li>
       <li>Return to this guide. Installation is detected automatically.</li>
     </ol>
-    <p class="note">If the Extensions tab did not open, type <code>chrome://extensions/</code> into a new tab’s address bar and press Enter.</p>
+    <p class="note">If the Extensions tab did not open, type <code>${browser.extensionsPage}</code> into a new tab’s address bar and press Enter.</p>
   </details>
 
   <details class="step" data-check="bridge" open>
@@ -2742,7 +2805,7 @@ ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" rol
     <p id="validationStatus" role="status" aria-live="polite"></p>
     <p class="note">After installation is detected, setup continues in the terminal to read the token and verify the browser connection.</p>
     <p><a id="extensionStatusLink" href="chrome-extension://${EXTENSION_ID}/status.html" target="_blank" rel="noopener">Open extension status ↗</a></p>
-    <p class="note">If Chrome blocks the link, copy this URL into the address bar of a new tab:</p>
+    <p class="note">If ${browser.name} blocks the link, copy this URL into the address bar of a new tab:</p>
     <div class="path"><code id="extensionStatusUrl">chrome-extension://${EXTENSION_ID}/status.html</code><button type="button" id="copyStatusUrl">Copy status URL</button></div>
     ${checkUrl ? `<details><summary>Token not detected? Paste it manually</summary><p>Open the extension status page above, copy its auth token, and paste it here.</p><input id="manualToken" type="password" autocomplete="off" aria-label="Extension auth token"><button type="button" id="submitToken">Use token</button></details>` : ''}
   </details>
@@ -4279,6 +4342,7 @@ export function localDaemonBase(saved: string, tls: boolean): { protocol: "http"
 
 async function setup(opts: SetupOptions = {}): Promise<void> {
   const prefix = normalizePrefix(opts.prefix);
+  const browser = BROWSERS[opts.browser ?? "chrome"];
   if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) throw new Error("--port must be between 1 and 65535");
   const agent = detectSetupAgent();
   if (agent) console.error(setupAgentGuidance(agent));
@@ -4379,9 +4443,9 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   const { port, protocol, key: serveKey } = parseUrl(url);
   console.log(`✓ [1/5] Local management daemon verified; requested profile access: ${desiredBind}`);
 
-  const cache = await readChromeProfileCache();
-  if (!cache) { console.error(`      Chrome profiles not found: ${profileCacheProblem ?? "Local State not read"}`); rl?.close(); process.exit(1); }
-  const userDataDir = await findChromeUserDataDir();
+  const cache = await readChromeProfileCache(browser);
+  if (!cache) { console.error(`      ${browser.name} profiles not found: ${profileCacheProblem ?? "Local State not read"}`); rl?.close(); process.exit(1); }
+  const userDataDir = await findChromeUserDataDir(browser);
 
   async function pickProfile(exclude: Set<string>): Promise<[string, ChromeProfileInfo] | null> {
     const available = Object.entries(cache!).filter(([dir]) => !exclude.has(dir));
@@ -4415,10 +4479,10 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   async function getExtAndToken(profileDir: string, profileDisplay: string, _profileKey: string, providedToken?: string): Promise<{ extId: string; token: string } | null> {
     await ensureExtensionDistInstalled();
     guide?.close();
-    guide = createSetupGuide(EXTENSION_DIST_DIR, profileDisplay);
+    guide = createSetupGuide(EXTENSION_DIST_DIR, profileDisplay, browser);
     console.log(`      Live setup guide: ${guide.url}`);
-    if (!await openSetupGuide(profileDir, guide.url))
-      console.log("      Open chrome://extensions/ in the selected profile if the tab did not open.");
+    if (!await openSetupGuide(profileDir, guide.url, browser))
+      console.log(`      Open ${browser.extensionsPage} in the selected profile if the tab did not open.`);
     const deadline = Date.now() + 15 * 60_000;
     let statusOpenedFor: string | undefined;
     let terminalToken: string | undefined;
@@ -4426,7 +4490,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     const promptAbort = new AbortController();
     try {
       while (Date.now() < deadline) {
-        const found = await findInstalledExtension(profileDir);
+        const found = await findInstalledExtension(profileDir, browser);
         if (!found) {
           guide.update("extension", "Waiting for the extension. Load it in the previous tab; this page updates automatically.");
           await Bun.sleep(1000);
@@ -4446,7 +4510,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
         guide.update("token", "Extension installed. Waiting for its auth token. Open the extension status page using the link below to initialize it, or paste a token manually.");
         if (statusOpenedFor !== extId) {
           statusOpenedFor = extId;
-          openInChromeProfile(profileDir, `chrome-extension://${extId}/status.html`);
+          openInChromeProfile(profileDir, `chrome-extension://${extId}/status.html`, browser);
           console.log("      Watching for the token automatically. You can also paste it in the live guide.");
         }
         if (rl && !manualPromptStarted) {
@@ -4464,7 +4528,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   }
 
   // [2/5] Primary profile
-  console.log("\n○ [2/5] Select Chrome profile:");
+  console.log(`\n○ [2/5] Select ${browser.name} profile:`);
   const picked = await pickProfile(new Set());
   if (!picked) { console.error("      Invalid selection"); rl?.close(); process.exit(1); }
   const [profileDir, profileInfoSel] = picked;
@@ -4473,11 +4537,12 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
 
   // [3/5] Extension + token for primary profile
   console.log("\n○ [3/5] Checking extension...");
-  const profileEmail = profileInfoSel.user_name || profileDir;
+  const profileEmail = browser.keyPrefix + (profileInfoSel.user_name || profileDir);
   const primary = await getExtAndToken(profileDir, profileDisplay, profileEmail, opts.token);
   if (!primary) { await Bun.sleep(1500); guide?.close(); rl?.close(); process.exit(1); }
   const { extId } = primary;
   let token = primary.token;
+  const browserField = browser.kind !== "chrome" ? { browser: browser.kind } : {};
   console.log("✓ [3/5] Extension and token detected");
 
   // Build RECHROME_URL, verify the selected profile can complete a real extension
@@ -4496,8 +4561,10 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   const probeEnv: Record<string, string> = {
     PLAYWRIGHT_MCP_EXTENSION_ID: extId,
     PLAYWRIGHT_MCP_EXTENSION_TOKEN: token,
-    PLAYWRIGHT_MCP_PROFILE_DIRECTORY: profileEmail,
+    // Not registered yet, so the daemon can't map a prefixed (edge:) key to the folder itself.
+    PLAYWRIGHT_MCP_PROFILE_DIRECTORY: browser.keyPrefix ? profileDir : profileEmail,
     ...(userDataDir ? { PLAYWRIGHT_MCP_USER_DATA_DIR: userDataDir } : {}),
+    ...(browser.kind !== "chrome" ? { PLAYWRIGHT_MCP_BROWSER: browser.kind } : {}),
   };
   let bridgeVerified = false;
   let bridgeError = "";
@@ -4544,7 +4611,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     return;
   }
   guide?.update("save", "Browser connection verified! Finish the configuration prompts in the terminal.");
-  await saveTokenEntry(profileEmail, { extensionId: extId, token, profileDir, userDataDir: userDataDir ?? undefined });
+  await saveTokenEntry(profileEmail, { extensionId: extId, token, profileDir, userDataDir: userDataDir ?? undefined, ...browserField });
   const existingPrefix = prefix !== "/" ? (await readListeners())?.listeners.find(l => l.host === desiredBind && l.profiles !== "*" && normalizePrefix(l.prefix) === prefix) : undefined;
   const exposurePort = opts.port ?? existingPrefix?.port ?? (prefix !== "/" ? port + 1 : port);
   const exposure = await exposeProfile(profileEmail, desiredBind, exposurePort, prefix);
@@ -4608,7 +4675,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   }
 
   // Save primary to token registry
-  await saveTokenEntry(profileEmail, { extensionId: extId, token, profileDir, userDataDir: userDataDir ?? undefined });
+  await saveTokenEntry(profileEmail, { extensionId: extId, token, profileDir, userDataDir: userDataDir ?? undefined, ...browserField });
 
   console.log("✓ [5/5] Profile registration saved");
   guide?.update("ready", "Success — extension installed, token detected, browser connected, and profile registered.");
@@ -4627,11 +4694,11 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     if (!extra) { console.log("      Skipped."); continue; }
     const [extraDir, extraInfo] = extra;
     const extraDisplay = extraInfo.user_name || extraInfo.name || extraDir;
-    const extraEmail = extraInfo.user_name || extraDir;
+    const extraEmail = browser.keyPrefix + (extraInfo.user_name || extraDir);
     console.log(`\n      Setting up: ${extraDisplay}`);
     const result = await getExtAndToken(extraDir, extraDisplay, extraEmail);
     if (!result) { guide?.close(); console.log("      Skipped."); continue; }
-    await saveTokenEntry(extraEmail, { extensionId: result.extId, token: result.token, profileDir: extraDir, userDataDir: userDataDir ?? undefined });
+    await saveTokenEntry(extraEmail, { extensionId: result.extId, token: result.token, profileDir: extraDir, userDataDir: userDataDir ?? undefined, ...browserField });
     configured.add(extraDir);
     guide?.update("bridge", "Token registered. Run setup for this profile to verify its browser connection.");
     guide?.markRegistered();
@@ -4646,7 +4713,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   if (bridgeVerified)
     console.log(`\nDone! Test with:\n  rech open github.com/snomiao`);
   else
-    console.error(`\nSetup was saved, but the selected profile did not pass the bridge check. Reload the extension at chrome://extensions and run \`rech setup --profile ${profileEmail}\` again.`);
+    console.error(`\nSetup was saved, but the selected profile did not pass the bridge check. Reload the extension at ${browser.extensionsPage} and run \`rech setup${browser.kind !== "chrome" ? " --browser edge" : ""} --profile ${profileEmail.slice(browser.keyPrefix.length)}\` again.`);
 }
 
 const SIGNAL_SELFHOST_DOC = "https://github.com/snomiao/rechrome/blob/main/docs/signal-selfhost.md";
@@ -5409,7 +5476,7 @@ async function adminEdit(action: "revoke" | "rm", name: string): Promise<void> {
   console.log(what);
 }
 
-export type SetupOptions = { profile?: string; token?: string; listen?: string; prefix?: string; port?: number; yes?: boolean; /** Called from `rech share`, which shares the profile itself. */ skipShare?: boolean };
+export type SetupOptions = { profile?: string; browser?: BrowserKind; token?: string; listen?: string; prefix?: string; port?: number; yes?: boolean; /** Called from `rech share`, which shares the profile itself. */ skipShare?: boolean };
 export type RechHandlers = {
   serve(action?: "daemon"): Promise<void> | void;
   ui(): Promise<void>;
@@ -5522,12 +5589,13 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("profile", { type: "string", requiresArg: true, describe: "Chrome profile: exact email, Chrome profile name, or folder (e.g. \"Profile 1\"); not menu numbers" })
       .check(a => a.name === undefined || a.profile === undefined || a.name === a.profile
         || `Two profiles given (${JSON.stringify(a.name)} and --profile ${JSON.stringify(a.profile)}); give one.`)
+      .option("browser", { type: "string", requiresArg: true, describe: "Which browser the profile is in: chrome (default) | edge" })
       .option("token", { type: "string", requiresArg: true, describe: "Extension token, for headless runs (default: read from the profile, or RECH_TOKEN)" })
       .option("listen", { type: "string", requiresArg: true, describe: "Who can reach this profile: local (default) | lan | tailscale | <detected IP>" })
       .option("prefix", { type: "string", requiresArg: true, describe: "URL path for a proxied listener, e.g. rechrome (port defaults to the management port + 1)" })
       .option("port", portOption)
       .option("yes", { alias: "y", type: "boolean", default: false, describe: "Approve installing a missing oxmgr without prompting" }),
-      a => handlers.setup({ profile: a.name ?? a.profile, token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
+      a => handlers.setup({ ...setupBrowserSelection(a.name ?? a.profile, a.browser), token: a.token ?? process.env.RECH_TOKEN, listen: a.listen, prefix: a.prefix, port: a.port, yes: a.yes }))
     .command("status", "Is it working? The URL in use, the daemon, and the current profile", {}, () => handlers.status())
     .command("ui", "Open rechrome settings in its own window: shares, transports, profiles, sessions, remote control", {}, () => handlers.ui())
     .command("admin [action] [target]", "Open these settings in a browser instead (rechrome.pages.dev/admin): `admin link` makes a single-use link; ls | revoke | rm <name>", y => y
@@ -5856,6 +5924,7 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
         };
         if (resolved.entry.userDataDir) overrideEnv.PLAYWRIGHT_MCP_USER_DATA_DIR = resolved.entry.userDataDir;
         if (resolved.entry.loadExtension) overrideEnv.PLAYWRIGHT_MCP_LOAD_EXTENSION = resolved.entry.loadExtension;
+        if (resolved.entry.browser && resolved.entry.browser !== "chrome") overrideEnv.PLAYWRIGHT_MCP_BROWSER = resolved.entry.browser;
       } catch (err) {
         console.error(err instanceof Error ? err.message : String(err));
         envWatcher?.close();

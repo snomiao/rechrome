@@ -115,6 +115,13 @@ How a profile gets its auth token and extension, and the platform constraints be
   install entry), and **branded Google Chrome 149+ rejects `--load-extension`** outright (stderr:
   `--load-extension is not allowed in Google Chrome, ignoring`). setup opens the install guide in the
   *correct* profile (`openInChromeProfile` via `--profile-directory`) — a new tab, never a restart.
+- **Microsoft Edge** (`rech setup --browser edge`): every browser difference lives in the
+  `BROWSERS` table in `rechrome.ts` (data dirs, binary, `edge://extensions`, macOS app name). The
+  profile layout, extension ID and token reader are shared with Chrome. An Edge registry entry
+  carries `browser: msedge` and an `edge:<email|folder>` key, so Edge's `Default` or a work email
+  signed into both browsers never overwrites the Chrome entry. serve sets
+  `PLAYWRIGHT_MCP_BROWSER=msedge` from **its own** registry (a remote client has none), and the
+  relay launches the `msedge` channel. No fork change is needed.
 - **`rech provision-profile <name> --experimental`** is the only fully-automated path: it runs on
   **Chromium / Chrome for Testing** (which still honors `--load-extension`), launches headless with
   `--load-extension`, seeds the token into `localStorage` over CDP (`provisionExtensionToken`), and

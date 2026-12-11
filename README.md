@@ -89,6 +89,8 @@ rech setup                 # or: rech setup you@example.com (same as --profile)
 
 Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. It then reads the extension token from the profile, checks the connection, and saves `RECHROME_URL`.
 
+Using Microsoft Edge? Run `rech setup --browser edge` and load the same extension at `edge://extensions`. An Edge profile is registered as `edge:<email or folder>` (for example `rech --profile edge:you@example.com open …`), so it never collides with a Chrome profile of the same email or folder.
+
 Check that everything is ready:
 
 ```bash
@@ -419,11 +421,13 @@ rech setup                                        # interactive setup
 rech setup you@example.com                        # positional profile selector (same as --profile)
 rech setup --listen lan --profile you@example.com --yes
 rech setup --profile you@example.com --listen local --prefix=rechrome --port 13776
+rech setup --browser edge you@example.com         # a Microsoft Edge profile
 ```
 
 ### Options and lifecycle
 
 - `--profile <selector>` / `[name]` — exact email, Chrome profile name, or folder (e.g. `"Profile 1"`), not menu numbers.
+- `--browser <chrome|edge>` — which browser the profile is in (default `chrome`). Edge profiles are registered under an `edge:` key, and the daemon launches them through Playwright's `msedge` channel. A selector already written as `edge:<…>` implies `--browser edge`.
 - `--token <tok>` (or `RECH_TOKEN`) — supply the extension token explicitly for headless setups instead of auto-reading Chrome storage.
 - `--listen <local|lan|tailscale|IP>` — choose profile exposure up front (`local` is default and removes the profile from remote allowlists; multiple LAN IPs require an explicit IP; LAN binds the selected IP, not `0.0.0.0`).
 - `--prefix <path>` / `--port <1-65535>` — path-mounted scoped listener for a reverse proxy (`--prefix` defaults `--port` to management port + 1, i.e. `13776`).

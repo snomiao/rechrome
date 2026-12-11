@@ -878,6 +878,7 @@ export async function serve() {
         PLAYWRIGHT_MCP_EXTENSION_TOKEN: entry.token,
         ...(entry.userDataDir ? { PLAYWRIGHT_MCP_USER_DATA_DIR: entry.userDataDir } : {}),
         ...(entry.loadExtension ? { PLAYWRIGHT_MCP_LOAD_EXTENSION: entry.loadExtension } : {}),
+        ...(entry.browser && entry.browser !== "chrome" ? { PLAYWRIGHT_MCP_BROWSER: entry.browser } : {}),
       };
       const res = await handle(new Request("http://127.0.0.1/run", {
         method: "POST",
@@ -1133,6 +1134,7 @@ export async function serve() {
             PLAYWRIGHT_MCP_EXTENSION_TOKEN: entry.token,
             PLAYWRIGHT_MCP_USER_DATA_DIR: entry.userDataDir || "",
             PLAYWRIGHT_MCP_LOAD_EXTENSION: entry.loadExtension || "",
+            ...(entry.browser && entry.browser !== "chrome" ? { PLAYWRIGHT_MCP_BROWSER: entry.browser } : {}),
           };
           // A share's devices never share browser state with each other or with legacy links.
           body.identity.key = cred?.kind === "device" ? `share:${cred.share.id}:${cred.device.id}:${body.identity.key}` : `scoped:${body.identity.key}`;
@@ -1414,6 +1416,15 @@ export async function serve() {
         if (process.env[key]) passthroughEnv[key] = process.env[key];
       }
       Object.assign(passthroughEnv, clientEnv, profileEnv);
+      // A registered profile's browser is this machine's fact, not the client's: a remote client
+      // has no registry, and an Edge profile launched as Chrome would open the wrong browser.
+      if (!scoped && passthroughEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY) {
+        const registered = (await readTokenRegistry().catch(() => ({})) as Record<string, { browser?: string }>)[passthroughEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY];
+        if (registered) {
+          if (registered.browser && registered.browser !== "chrome") passthroughEnv.PLAYWRIGHT_MCP_BROWSER = registered.browser;
+          else delete passthroughEnv.PLAYWRIGHT_MCP_BROWSER;
+        }
+      }
 
       // Resolve profile name/email → directory name
       if (!scoped && passthroughEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY) {
