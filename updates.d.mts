@@ -1,4 +1,4 @@
-// rustify updates template v3: types for updates.mjs. Copy beside it as
+// rustify updates template v4: types for updates.mjs. Copy beside it as
 // `updates.d.mts` when the package's TypeScript imports updates.mjs.
 
 export type Level = "off" | "notify" | "auto";
