@@ -9,6 +9,9 @@ const FLAG_INFO: { flag: keyof Flags; label: string; raises: boolean; detail: st
   { flag: "readSecrets", label: "Secrets & storage", raises: true, detail: "read-secret / read-storage: saved secrets and site storage can be taken." },
   { flag: "readCookies", label: "Cookies", raises: true, detail: "read-cookie: signed-in sessions can be taken and keep working after revoke." },
   { flag: "readHeaders", label: "Response headers", raises: true, detail: "read-headers: tokens in response headers can be taken." },
+  { flag: "fetch", label: "Fetch URLs", raises: true, detail: "rech fetch: the host fetches a URL with these profiles' cookies and sends the body; same-origin as an open tab unless 'any origin' is also on. The cookies themselves are never exposed." },
+  { flag: "fetchAnyOrigin", label: "Fetch any origin", raises: true, detail: "With Fetch on, also allow fetching URLs that are not the origin of any open tab." },
+  { flag: "pdf", label: "Print to PDF", raises: false, detail: "rech pdf: the host prints the current tab to PDF and sends it." },
 ];
 
 export function Transports({ state, refresh, notify }: ViewProps) {

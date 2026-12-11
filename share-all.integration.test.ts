@@ -36,6 +36,18 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
       require('fs').writeFileSync('.playwright-cli/victim.txt', 'host data');
       console.log('### Result\\n- Downloaded file victim.txt to ".playwright-cli/victim.txt"');
     }
+    if (process.argv.includes('fetch')) {
+      // Stand-in for the real browser_fetch tool: write the body and print the host marker + link.
+      const url = process.argv[process.argv.indexOf('fetch') + 1];
+      require('fs').mkdirSync('.playwright-cli', { recursive: true });
+      require('fs').writeFileSync('.playwright-cli/fetch-report.bin', 'FETCHED-BYTES');
+      console.log('### Result\\n- [Fetched file](.playwright-cli/fetch-report.bin)\\n- rech-fetch saved .playwright-cli/fetch-report.bin (13 bytes) from ' + url + (process.argv.includes('--any-origin') ? ' any-origin' : ''));
+    }
+    if (process.argv.includes('pdf')) {
+      require('fs').mkdirSync('.playwright-cli', { recursive: true });
+      require('fs').writeFileSync('.playwright-cli/page-print.pdf', '%PDF-1.4 fake');
+      console.log('### Result\\n- [Page as pdf](.playwright-cli/page-print.pdf)');
+    }
   `);
   const entry = (profileDir: string) => ({ profileDir, extensionId: "a".repeat(32), token: `token-${profileDir}` });
   const registryPath = join(root, ".rechrome", "profiles.json");
@@ -203,6 +215,36 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
     await Bun.sleep(300);
     expect(await Array.fromAsync(new Bun.Glob("**/victim.txt").scan({ cwd: client, dot: true }))).toEqual([]);
     expect((await Array.fromAsync(new Bun.Glob("**/victim.txt").scan({ cwd: join(root, ".rechrome"), dot: true }))).length).toBe(1);
+
+    // rech fetch: off by default on a scoped listener, with a host-fix hint (the grant is checked
+    // before anything else, so an ungranted caller learns nothing about the command's shape).
+    const fetchOff = await rech(["--profile", "qa", "fetch", "https://example.com/report.bin"], clientEnv, client);
+    expect(fetchOff.code).not.toBe(0);
+    expect(fetchOff.stdout + fetchOff.stderr).toContain(`fetch is off on listener "share-all". The host can turn it on: rech listener set share-all --fetch`);
+    // Turned on, the body is forwarded to the client and deleted on the host (like a download).
+    expect((await rech(["listener", "set", "share-all", "--fetch"], hostEnv)).stdout).toContain("share-all: fetch on");
+    await Bun.sleep(1500);
+    // Once granted, a non-http(s) URL is refused by the scoped gate.
+    const fetchBad = await rech(["--profile", "qa", "fetch", "file:///etc/passwd"], clientEnv, client);
+    expect(fetchBad.stdout + fetchBad.stderr).toContain("Scoped fetch requires an HTTP(S) URL");
+    const fetched = await rech(["--profile", "qa", "fetch", "https://example.com/report.bin"], clientEnv, client);
+    expect(fetched.code).toBe(0);
+    const savedFetch = await Array.fromAsync(new Bun.Glob("**/fetch-report.bin").scan({ cwd: client, dot: true }));
+    expect(savedFetch.length).toBe(1);
+    expect(await readFile(join(client, savedFetch[0]!), "utf8")).toBe("FETCHED-BYTES");
+    expect(await Array.fromAsync(new Bun.Glob("**/fetch-report.bin").scan({ cwd: join(root, ".rechrome"), dot: true }))).toEqual([]);
+
+    // rech pdf: off by default, then forwarded to the client and removed from the host.
+    const pdfOff = await rech(["--profile", "qa", "pdf"], clientEnv, client);
+    expect(pdfOff.code).not.toBe(0);
+    expect(pdfOff.stdout + pdfOff.stderr).toContain(`pdf is off on listener "share-all". The host can turn it on: rech listener set share-all --pdf`);
+    expect((await rech(["listener", "set", "share-all", "--pdf"], hostEnv)).stdout).toContain("share-all: pdf on");
+    await Bun.sleep(1500);
+    const printed = await rech(["--profile", "qa", "pdf"], clientEnv, client);
+    expect(printed.code).toBe(0);
+    const savedPdf = await Array.fromAsync(new Bun.Glob("**/page-print.pdf").scan({ cwd: client, dot: true }));
+    expect(savedPdf.length).toBe(1);
+    expect(await Array.fromAsync(new Bun.Glob("**/page-print.pdf").scan({ cwd: join(root, ".rechrome"), dot: true }))).toEqual([]);
 
     // A link saved with --save is remembered: removing its listener warns with the file and the fix,
     // and the next listener rech creates does not take the freed port (no other listener's answer).

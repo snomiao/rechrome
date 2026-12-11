@@ -179,3 +179,39 @@ test("eval grant must be a boolean", () => {
   for (const value of ["true", 1, null])
     expect(() => validateListeners({ version: 1, listeners: [{ ...listener, eval: value }] })).toThrow(/eval must be true or false/);
 });
+
+test("fetch is opt-in, http(s) only, and keeps every scoped escape-route check", () => {
+  const enabled: Listener = { ...listener, fetch: true };
+  // Off by default and when explicitly false.
+  for (const mode of [listener, { ...listener, fetch: false }])
+    expect(() => authorizeProfileRequest(mode, request(["fetch", "https://example.com/a.pdf"]))).toThrow(/fetch is off on listener/);
+  // On: an http(s) URL is accepted; its origin check happens later in the fetch tool.
+  expect(authorizeProfileRequest(enabled, request(["fetch", "https://example.com/a.pdf"]))).toBe("qa");
+  expect(authorizeProfileRequest(enabled, request(["-s=qa1", "fetch", "http://example.com/x"]))).toBe("qa");
+  // A non-http(s) URL or a missing URL is refused.
+  for (const args of [["fetch"], ["fetch", "file:///etc/passwd"], ["fetch", "ftp://h/x"], ["fetch", "about:blank"]])
+    expect(() => authorizeProfileRequest(enabled, request(args))).toThrow(/Scoped fetch requires an HTTP\(S\) URL/);
+  // The caller cannot slip in option overrides (e.g. --any-origin or --filename to escape the dir).
+  for (const args of [["fetch", "https://example.com/x", "--any-origin"], ["fetch", "https://example.com/x", "--filename=/tmp/escape"]])
+    expect(() => authorizeProfileRequest(enabled, request(args))).toThrow(/option overrides/);
+  expect(() => authorizeProfileRequest(enabled, { ...request(["fetch", "https://example.com/x"]), identity: { key: "/worktree", profile: "other" } })).toThrow(/Profile is not allowed/);
+});
+
+test("pdf is opt-in on scoped listeners", () => {
+  const enabled: Listener = { ...listener, pdf: true };
+  for (const mode of [listener, { ...listener, pdf: false }])
+    expect(() => authorizeProfileRequest(mode, request(["pdf"]))).toThrow(/pdf is off on listener/);
+  expect(authorizeProfileRequest(enabled, request(["pdf"]))).toBe("qa");
+  // Like every scoped command, pdf takes no option overrides (no caller-chosen output path); the
+  // forwarded file keeps a safe auto-name.
+  expect(() => authorizeProfileRequest(enabled, request(["pdf", "--filename=out.pdf"]))).toThrow(/option overrides/);
+  // Granting pdf does not open fetch (or vice versa).
+  expect(() => authorizeProfileRequest(enabled, request(["fetch", "https://example.com/x"]))).toThrow(/fetch is off/);
+  expect(() => authorizeProfileRequest({ ...listener, fetch: true }, request(["pdf"]))).toThrow(/pdf is off/);
+});
+
+test("fetch, fetchAnyOrigin and pdf grants must be booleans", () => {
+  for (const field of ["fetch", "fetchAnyOrigin", "pdf"] as const)
+    for (const value of ["true", 1, null])
+      expect(() => validateListeners({ version: 1, listeners: [{ ...listener, [field]: value }] })).toThrow(new RegExp(`${field} must be true or false`));
+});

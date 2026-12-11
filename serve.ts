@@ -177,6 +177,19 @@ export function reportedDownloads(output: string): { name: string; rel: string }
   }
   return out;
 }
+// `rech fetch` artifacts: the fetch tool's own `rech-fetch saved <rel> (<n> bytes) from <url>` line,
+// with the path in its output dir. Only the fetch tool emits this marker (fetched page content goes
+// into the file, never the Result text), so a page cannot forge it; the forwarding loop re-checks the
+// path and mtime before touching anything, exactly like reportedDownloads.
+const FETCHED_LINE = /^- rech-fetch saved (\S+) \((\d+) bytes\) from (\S+)$/gm;
+export function reportedFetches(output: string): { rel: string; size: number; url: string }[] {
+  const out: { rel: string; size: number; url: string }[] = [];
+  for (const [, rel, size, url] of output.matchAll(FETCHED_LINE)) {
+    const first = rel!.replaceAll("\\", "/").split("/")[0]!;
+    if (CLI_OUTPUT_DIRS.has(first)) out.push({ rel: rel!, size: Number(size), url: url! });
+  }
+  return out;
+}
 function noteSession(sess: string, now: number): void {
   recentSessions.set(sess, now);
   if (recentSessions.size > 64) {
@@ -1125,6 +1138,10 @@ export async function serve() {
           const authorized = authorizeProfileCommand(listener, body);
           scopedProfile = authorized.profile;
           body.args = authorized.args;
+          // The same-origin loosening is a host grant, never a client flag: inject it server-side
+          // only when the listener allows it (the gate already refused any client-supplied option).
+          if (authorized.args.find(a => !/^-s=/.test(a)) === "fetch" && listener.fetchAnyOrigin === true)
+            body.args = [...authorized.args, "--any-origin"];
           const entry = registry[scopedProfile];
           if (!entry?.token || !entry?.extensionId || !entry?.profileDir) throw new Error("Profile is not registered on this server");
           profileEnv = {
@@ -1690,6 +1707,46 @@ export async function serve() {
         clearTimeout(pendingDownloads.get(real));
         // Never fetched (the client went away): delete it anyway.
         pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch {} }, DOWNLOAD_PICKUP_MS));
+      }
+
+      // `rech fetch` artifacts: forwarded to the client and deleted on the host just like a browser
+      // download, whatever their type (a fetched .bin/.xlsx would otherwise never be forwarded or
+      // cleaned up). The body was already size-capped and same-origin-checked in the fetch tool.
+      for (const { rel, url } of reportedFetches(rawOutput)) {
+        if (!isUnderDir(runWorkDir, rel)) continue;
+        const path = resolve(runWorkDir, rel);
+        if (!existsSync(path)) continue;
+        const real = realpathSync(path);
+        if (!isUnderDir(realpathSync(runWorkDir), real) || !lstatSync(real).isFile()) continue;
+        if (statSync(real).mtimeMs < runStartedAt - 2000) continue;
+        const f = relative(runWorkDir, path).replaceAll("\\", "/");
+        if (!outputFiles.includes(f)) outputFiles.push(f);
+        const hash = createHash("sha256");
+        let size = 0;
+        for await (const chunk of file(real).stream()) { hash.update(chunk); size += chunk.byteLength; }
+        const keep = listener.keepDownloads === true;
+        log(`fetch: ${JSON.stringify({ listener: listener.name, url: maskTyped(url).slice(0, 512), size, sha256: hash.digest("hex"), kept: keep })}`);
+        if (keep) continue;
+        clearTimeout(pendingDownloads.get(real));
+        pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch {} }, DOWNLOAD_PICKUP_MS));
+      }
+
+      // `rech pdf` output is forwarded (its .pdf is already in outputFiles via the file pattern) and,
+      // unless the host keeps downloads, removed from the host afterwards — a print is handed over like
+      // a download, not left on the user's disk.
+      if (filteredArgs[0] === "pdf" && listener.keepDownloads !== true) {
+        for (const f of outputFiles) {
+          if (!/\.pdf$/i.test(f)) continue;
+          const path = resolve(runWorkDir, f);
+          let real: string;
+          try { real = realpathSync(path); } catch { continue; }
+          if (!isUnderDir(realpathSync(runWorkDir), real) || !lstatSync(real).isFile()) continue;
+          const st = statSync(real);
+          if (st.mtimeMs < runStartedAt - 2000) continue;
+          log(`pdf: ${JSON.stringify({ listener: listener.name, rel: f, size: st.size })}`);
+          clearTimeout(pendingDownloads.get(real));
+          pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch {} }, DOWNLOAD_PICKUP_MS));
+        }
       }
 
       // A file the command was told to write (`snapshot --filename=x.yml`) is its own artifact too.
