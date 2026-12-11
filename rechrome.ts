@@ -25,7 +25,7 @@ import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
 import { isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
-import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
+import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, decideConnection, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
@@ -3332,7 +3332,10 @@ async function startTray({ quiet = false }: { quiet?: boolean } = {}): Promise<v
       console.error("tray: binary not found. Build it with:  (cd tray && cargo build --release)");
     return;
   }
-  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore" });
+  const child = cpSpawn(bin, [], {
+    detached: true, stdio: "ignore",
+    env: { ...process.env, RECH_TRAY_RUNTIME: process.execPath, RECH_TRAY_CLI: import.meta.path },
+  });
   child.unref(); // outlive this CLI invocation
   if (child.pid) await Bun.write(TRAY_PID_FILE, String(child.pid));
   if (!quiet) console.log(`tray: started (pid ${child.pid}).`);
@@ -3350,8 +3353,12 @@ function stopTray(): void {
   console.log("tray: stopped. Run `rech tray show` to restore.");
 }
 
-async function trayCommand(sub?: string): Promise<void> {
+async function trayCommand(sub?: string, shareId?: string, deviceId?: string): Promise<void> {
   switch (sub) {
+    case "approve": case "deny":
+      if (!shareId || !deviceId) throw new Error(`Usage: rech tray ${sub} <share-id> <device-id>`);
+      await updateShares(config => decideConnection(config, shareId, deviceId, sub));
+      break;
     case "hide": case "stop": case "quit": stopTray(); break;
     case undefined: case "": case "show": case "start": await startTray(); break;
     default:
@@ -4925,7 +4932,7 @@ async function shareDevices(name: string, remove?: string): Promise<void> {
     return;
   }
   const share = findShare(await readShares(), name);
-  if (!share.devices.length) { console.log(`No device has used "${share.label}" yet.${inviteProblem(share) ? "" : " Its invite is still open."}`); return; }
+  if (!share.devices.length) { console.log(`No devices are registered on "${share.label}".${inviteProblem(share) ? "" : " Its invite is still open."}`); return; }
   const rows = [["DEVICE", "NAME", "APPROVED", "RECHROME", "ADDED", "LAST USED"]];
   for (const d of share.devices) rows.push([d.id, d.name, d.approved ? "yes" : "waiting", versionCell(d.version), fmtDate(d.addedAt), fmtDate(d.lastSeen)]);
   printTable(rows);
@@ -4948,6 +4955,7 @@ async function shareEdit(action: string, name: string, args: string[], opts: { e
       const s = findShare(config, name);
       s.invite = newToken(s.reusable ? "reusable" : "invite");
       s.inviteExpiresAt = s.inviteTtlMs ? Date.now() + s.inviteTtlMs : undefined;
+      delete s.deniedUses;
       if (!s.reusable && s.devices.length >= s.maxDevices) s.maxDevices = s.devices.length + 1;
       if (s.reusable) s.redeemed = 0;
       return s;
@@ -5311,7 +5319,10 @@ async function openUi(): Promise<void> {
   if (!management) throw new Error("No local rech daemon is configured on this machine. Set one up first: rech setup");
   const bin = findSettingsApp();
   if (!bin) throw new Error("The rechrome settings app isn't built in this install. In the repo: bun run ui:build && bun run ui:app:build (needs Rust), or point RECH_UI_BIN at the binary.");
-  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore" });
+  const child = cpSpawn(bin, [], {
+    detached: true, stdio: "ignore",
+    env: { ...process.env, RECH_TRAY_RUNTIME: process.execPath, RECH_TRAY_CLI: import.meta.path },
+  });
   child.unref();
   console.log("Opened rechrome settings.");
 }
@@ -5431,7 +5442,7 @@ export type RechHandlers = {
   rotateKey(name: string): Promise<void>;
   setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void>;
   setup(opts: SetupOptions): Promise<void>;
-  tray(action?: string): Promise<void>;
+  tray(action?: string, shareId?: string, deviceId?: string): Promise<void>;
   provisionProfile(name: string, opts: { headed: boolean; experimental: boolean }): Promise<void>;
   uninstall(): Promise<void>;
   shareNew(profiles: string[], opts: ShareNewOptions): Promise<void>;
@@ -5690,9 +5701,17 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     .command("bridge", false, {}, () => handlers.bridge())
     .command("client-daemon", false, {}, () => handlers.clientDaemon())
     // Daemon and extras
-    .command("tray [action]", "Menu-bar icon for the daemon (starts after setup)", y => y
-      .positional("action", { type: "string", choices: ["show", "start", "hide", "stop", "quit"] }),
-      a => handlers.tray(a.action))
+    .command("tray [action] [shareId] [deviceId]", "Menu-bar icon for the daemon (starts after setup)", y => y
+      .positional("action", { type: "string", choices: ["show", "start", "hide", "stop", "quit", "approve", "deny"] })
+      .positional("shareId", { type: "string" })
+      .positional("deviceId", { type: "string" })
+      .check(a => {
+        if (a.action === "approve" || a.action === "deny") {
+          if (!a.shareId || !a.deviceId) throw new Error(`Usage: rech tray ${a.action} <share-id> <device-id>`);
+        } else if (a.shareId || a.deviceId) throw new Error("Only approve and deny take share and device IDs.");
+        return true;
+      }, false),
+      a => a.shareId && a.deviceId ? handlers.tray(a.action, a.shareId, a.deviceId) : handlers.tray(a.action))
     .command("provision-profile <name>", "(experimental) Clean Chrome-for-Testing profile, fully automated; not your real Chrome", y => y
       .positional("name", { type: "string", demandOption: true })
       .option("experimental", { type: "boolean", default: false })

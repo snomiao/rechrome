@@ -434,6 +434,7 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 **Platform & daemon commands:**
 
 - `rech serve` runs the daemon in the foreground; `rech serve daemon` registers/starts it under `oxmgr` (or `pm2` fallback) while keeping any client `RECHROME_URL`.
+- On a share created with `--approve`, each new device waits for the host. While a request is pending, the tray icon alternates between blue and its usual health color. Open **Connection requests**, match the share, device name and ID, then choose **Approve** or **Deny**. Approval lasts for that device. Denying it invalidates its device link and keeps a spent single-use invite spent.
 - `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
 - **macOS Full Disk Access**: launchd/oxmgr daemons need Full Disk Access for their `bun` binary to read `~/Library/Application Support/Google/Chrome` (or keep `rech serve` under a Terminal session). See [Keeping `rech serve` running on macOS](docs/macos-daemon.md) and [oxmgr env leak troubleshooting](docs/oxmgr-env-leak.md).
 - **Windows interactive desktop**: Chrome's extension bridge must share Chrome's interactive Windows session, not session 0. See [Windows desktop sessions](docs/windows-sessions.md).
