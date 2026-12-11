@@ -46,7 +46,7 @@ fn normalize_string(path: &str, allow_above_root: bool) -> String {
                             }
                             Some(at) => {
                                 res.truncate(at);
-                                last_segment_length = (res.len() as isize - 1 - res.rfind('\\').map_or(-1isize, |p| p as isize)) as usize;
+                                last_segment_length = res.len() - res.rfind('\\').map_or(0, |index| index + 1);
                             }
                         }
                         last_slash = i as isize;
