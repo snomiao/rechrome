@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, lstatSync, readFileSync, rmSync, symlinkSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { playwrightCliEnv, tmpSocketRoot } from "./serve.ts";
+import { jobKillsBrowser, playwrightCliEnv, tmpSocketRoot, windowsJobLimitFlags } from "./serve.ts";
 
 const uid = process.getuid?.();
 const darwin = (env: NodeJS.ProcessEnv = {}, owner = uid) => ({ env, platform: "darwin" as const, uid: owner });
@@ -60,4 +60,18 @@ test("every CLI spawn uses the shared environment; bypassing any site fails", ()
     const mutant = source.replace(call, call.replace(/env:\s*playwrightCliEnv\([^)]*\)/, "env: process.env"));
     expect(allUseHelper(mutant)).toBe(false);
   }
+});
+
+test("only a job that kills its processes on close moves the browser launch outside it", () => {
+  expect(jobKillsBrowser(0x2000)).toBe(true); // oxmgr >= 0.6: KILL_ON_JOB_CLOSE
+  expect(jobKillsBrowser(0x2000 | 0x1000)).toBe(false); // children break away silently anyway
+  expect(jobKillsBrowser(0)).toBe(false); // e.g. a terminal's job
+  if (process.platform !== "win32") expect(windowsJobLimitFlags()).toBeUndefined();
+});
+
+test("the launch-outside-job flag is serve's own, never a client override", () => {
+  const runtime = { platform: "win32" as NodeJS.Platform, uid: undefined, env: { PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB: "1" } };
+  expect(playwrightCliEnv({}, runtime).PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB).toBe("1");
+  expect(playwrightCliEnv({ PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB: "0" }, runtime).PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB).toBe("1");
+  expect(playwrightCliEnv({ PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB: "1" }, { ...runtime, env: {} }).PLAYWRIGHT_MCP_LAUNCH_OUTSIDE_JOB).toBeUndefined();
 });
