@@ -8,6 +8,7 @@
 // pass on to the host.
 import { randomHex, transcriptHash } from "./e2e.ts";
 import { SealedChannel, SignalSocket, signalSocketUrl } from "./rtc-channel.ts";
+import { PROTOCOL } from "./peer-version.ts";
 import { base58, parseToken } from "./token.ts";
 
 async function hkdf(token: string, label: string, bytes: number): Promise<Uint8Array> {
@@ -158,7 +159,8 @@ export class ShareClient {
 
       d.signal = "opening";
       progress("signal");
-      sock = new SignalSocket(signalSocketUrl(this.signal, derived.room), { role: "client", auth: derived.auth }, m => {
+      // A page has no release version of its own (the site serves it): its protocol, and that it is a page.
+      sock = new SignalSocket(signalSocketUrl(this.signal, derived.room), { role: "client", auth: derived.auth, protocol: PROTOCOL, page: "share" }, m => {
         opening = false;
         if (m.type === "welcome") {
           if (m.hostPresent === false) return offline();
@@ -209,7 +211,7 @@ export class ShareClient {
           })();
           th.catch(() => noProof());
           pc.ondatachannel = (e: any) => {
-            const channel = new SealedChannel(e.channel, "client");
+            const channel = new SealedChannel(e.channel, "client", { protocol: PROTOCOL });
             this.channel = channel;
             channel.onFrame = f => this.onFrame(f);
             channel.onClose = () => {

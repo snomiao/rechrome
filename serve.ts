@@ -43,6 +43,7 @@ import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnS
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
+import { PROTOCOL, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -673,6 +674,9 @@ This link contains a secret key: anyone with it can use this browser profile, so
 }
 
 export async function serve() {
+  // The version this process runs, read once: after an update the package on disk is newer, but
+  // this daemon goes on running what it started with until it is restarted.
+  const ownVersion = rechromeVersion();
   let windowsSessionError: string | undefined;
   let windowsSession = await inspectWindowsSession().catch(error => {
     windowsSessionError = error.message;
@@ -756,7 +760,7 @@ export async function serve() {
   // Admin access (admin.ts, ~/.rechrome/admin.json): the hosted settings page's own tokens,
   // sockets and rooms. Reloaded with the shares below.
   let admin: AdminConfig = emptyAdmin();
-  const sessionOwners = new Map<string, { owner: string; label: string; profile?: string; name: string; lastUsed: number }>();
+  const sessionOwners = new Map<string, { owner: string; label: string; profile?: string; name: string; lastUsed: number; version?: string }>();
   const inputRoot = join(RECH_DIR, "browser-inputs");
   const inputSessionLive = async (session: string) => {
     const paths = new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)]);
@@ -802,6 +806,16 @@ export async function serve() {
     if (unknownKeys.size > 1024) for (const [k, v] of unknownKeys) if (now - v.at >= UNKNOWN_KEY_EVERY_MS) unknownKeys.delete(k);
     audit({ ...entry, ...(seen?.skipped ? { detail: `${seen.skipped} more like it from here since the last entry` } : {}) });
   };
+  // The rechrome a share device last ran, shown with the share's devices: written when it changes.
+  const deviceVersions = new Map<string, string>();
+  const noteDeviceVersion = (cred: Credential & { kind: "device" }, version: string) => {
+    if ((deviceVersions.get(cred.device.id) ?? cred.device.version) === version) return;
+    deviceVersions.set(cred.device.id, version);
+    void updateShares(config => {
+      const device = config.shares.find(s => s.id === cred.share.id)?.devices.find(d => d.id === cred.device.id);
+      if (device) device.version = version;
+    }).catch(error => log(`could not record a device's version: ${error}`));
+  };
   const noteDeviceUse = (cred: Credential & { kind: "device" }) => {
     const now = Date.now();
     if (now - (deviceSeen.get(cred.device.id) ?? cred.device.lastSeen ?? 0) < 10 * 60_000) return;
@@ -832,7 +846,7 @@ export async function serve() {
       const used = admin.transports.flatMap(t => t.kind === "http" ? [{ port: t.port }] : []);
       return freeListenerPort({ listeners: [...policies.values(), ...used] as Listener[] });
     },
-    version: rechromeVersion(),
+    version: ownVersion,
     readRegistry: () => readTokenRegistry(),
     writeRegistry: registry => writeTokenRegistry(registry),
     readChromeProfiles: () => readChromeProfileCache(),
@@ -844,7 +858,7 @@ export async function serve() {
     sessions: () => {
       const live = liveSessions();
       return [...sessionOwners.entries()]
-        .map(([id, o]) => ({ id, name: o.name, profile: o.profile, client: o.label, owner: o.owner, lastUsed: o.lastUsed, live: live.has(id) }))
+        .map(([id, o]) => ({ id, name: o.name, profile: o.profile, client: o.label, owner: o.owner, lastUsed: o.lastUsed, live: live.has(id), ...(o.version ? { version: o.version } : {}) }))
         .sort((a, b) => b.lastUsed - a.lastUsed);
     },
     closeSession: id => {
@@ -868,7 +882,7 @@ export async function serve() {
       const res = await handle(new Request("http://127.0.0.1/run", {
         method: "POST",
         headers: { authorization: `Bearer ${management.key}`, "content-type": "application/json" },
-        body: JSON.stringify({ args: [...args, `-s=${session}`], identity: { key: "rech-ui", label: "settings", profile }, env }),
+        body: JSON.stringify({ args: [...args, `-s=${session}`], identity: { key: "rech-ui", label: "settings", profile }, env, ...versionFields(ownVersion) }),
       }), management, () => "settings");
       return await res.json();
     },
@@ -969,9 +983,9 @@ export async function serve() {
         const all = listener.profiles === "*" && !cred;
         const rows = [...sessionOwners.entries()]
           .filter(([, o]) => all || o.owner === owner)
-          .map(([session, o]) => ({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: o.lastUsed, live: live.has(session) }))
+          .map(([session, o]) => ({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: o.lastUsed, live: live.has(session), ...(o.version ? { version: o.version } : {}) }))
           .sort((a, b) => b.lastUsed - a.lastUsed);
-        return Response.json({ sessions: rows });
+        return Response.json({ sessions: rows, ...versionFields(ownVersion) });
       }
 
       // Serve files from output dir
@@ -1022,7 +1036,7 @@ export async function serve() {
         const degraded = consecutiveTimeouts > 0;
         if (scoped || !reqUrl.searchParams.get("deep"))
           return Response.json({
-            ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem,
+            ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem, ...versionFields(ownVersion),
             ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError, adminApi: 1 } : {}),
             ...(cred ? {
               share: cred.share.label, kind: cred.kind, host: hostname().replace(/\.local$/, ""), ...(cred.kind === "device" ? { device: { id: cred.device.id, name: cred.device.name, approved: cred.device.approved } } : { invite: inviteState(cred.share) }), expiresAt: cred.share.expiresAt,
@@ -1033,7 +1047,7 @@ export async function serve() {
         // most-recently-used session — never a fresh one, which could spawn a browser window.
         const target = [...recentSessions.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
         if (!target)
-          return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem });
+          return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem, ...versionFields(ownVersion) });
         const [pbin, ...pbinArgs] = playwrightCliArgv();
         const probe = Bun.spawn([pbin, ...pbinArgs, "tab-list", `-s=${target}`], {
           cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore",
@@ -1047,7 +1061,7 @@ export async function serve() {
         const healthy = probeStatus !== -1;
         return Response.json({
           ok: healthy, bind: listenHost, relay: healthy ? "healthy" : "degraded",
-          consecutiveTimeouts, degraded: degraded || !healthy, chromeAccessProblem,
+          consecutiveTimeouts, degraded: degraded || !healthy, chromeAccessProblem, ...versionFields(ownVersion),
         });
       }
       // A browser opening a shared URL gets copyable connect instructions. The key stays in the
@@ -1077,7 +1091,7 @@ export async function serve() {
       // Typed text never reaches the log or the audit trail, even inside an error message.
       const maskTyped = (text: string) => typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text);
       try {
-      const res = await (async () => {
+      const res = await versioned(await (async () => {
 
       let body: any;
       try { body = await readRequestJson(req); }
@@ -1188,7 +1202,10 @@ export async function serve() {
       rec.client ??= clientName || undefined;
       // Track --isolate sessions so the idle-TTL reaper can close them later.
       const nowMs = Date.now();
-      sessionOwners.set(namespacedSession, { owner, label: cred ? `${cred.share.label}/${(cred as any).device?.name ?? ""}` : clientName, profile: scopedProfile ?? (body as any)?.identity?.profile, name: clientSession || "default", lastUsed: nowMs });
+      const client = Array.isArray(body) ? {} : peerVersionOf(body);
+      sessionOwners.set(namespacedSession, { owner, label: cred ? `${cred.share.label}/${(cred as any).device?.name ?? ""}` : clientName, profile: scopedProfile ?? (body as any)?.identity?.profile, name: clientSession || "default", lastUsed: nowMs, ...(client.version ? { version: client.version } : {}) });
+      noteClientVersion(client, !cred && canManage(listener));
+      if (cred?.kind === "device" && client.version) noteDeviceVersion(cred, client.version);
       if (sessionOwners.size > 512) sessionOwners.delete(sessionOwners.keys().next().value!);
       if (isIsoSession(namespacedSession)) isoLastUsed.set(namespacedSession, nowMs);
       else noteSession(namespacedSession, nowMs); // for the deep health probe to target
@@ -1713,13 +1730,35 @@ export async function serve() {
         // a cross-OS daemon↔client (e.g. Windows daemon serving a Linux container client).
         files: outputFiles.map((p) => (outputPrefix + p).replaceAll("\\", "/")),
       });
-      })();
+      })());
       await recordRun(rec, res, started, maskTyped);
       return res;
       } catch (error) {
         audit({ ...rec, result: "error", reason: maskTyped(error instanceof Error ? error.message : String(error)).split("\n")[0], ms: Date.now() - started });
         throw error;
       } finally { runsInFlight.delete(running); runDone(); }
+  };
+  // Every /run answer says which rechrome answered it (peer-version.ts), so a CLI of another
+  // version can say how to bring the two in line.
+  const versioned = async (res: Response): Promise<Response> => {
+    if (!(res.headers.get("content-type") ?? "").includes("application/json")) return res;
+    const body = await res.clone().json().catch(() => undefined);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return res;
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    return Response.json({ ...body, ...versionFields(ownVersion) }, { status: res.status, headers });
+  };
+  // A client newer than this daemon: on this machine, rechrome was updated and the daemon not yet
+  // restarted; from elsewhere, this machine's rechrome is behind. Said once per version in the log.
+  const newerClients = new Set<string>();
+  const noteClientVersion = (client: { version?: string; protocol?: number }, local: boolean) => {
+    const key = `${local}:${client.version}`;
+    if (!client.version || newerClients.has(key) || versionOrder(client, ownVersion) <= 0) return;
+    newerClients.add(key);
+    const protocols = client.protocol !== undefined && client.protocol !== PROTOCOL ? `, protocol ${PROTOCOL} against its ${client.protocol}` : "";
+    log(local
+      ? `a rech on this machine runs rechrome ${client.version}, newer than this daemon (${ownVersion}${protocols}): restart the daemon to run the version installed here (Chrome is not touched)`
+      : `a client runs rechrome ${client.version}, newer than this daemon (${ownVersion}${protocols}): update rechrome here (rech upgrade), then restart the daemon (Chrome is not touched)`);
   };
   /** Write a command's audit entry from its answer: ok, error (with the first line of why) or refused. */
   const recordRun = async (rec: NewAuditEntry, res: Response, started: number, maskTyped: (text: string) => string) => {
@@ -1749,7 +1788,7 @@ export async function serve() {
     const headers = new Headers(req.headers);
     headers.set("Authorization", `Bearer ${bearerOf(token)}`);
     return handle(new Request(req, { headers }), webrtcListener(listenerName), () => "webrtc");
-  }, log);
+  }, log, versionFields(ownVersion));
 
   // ---- admin access (admin.ts): the hosted settings page, on its own sockets and rooms ----------
   // Nothing here goes through handle(): an admin socket or room answers /api/* and nothing else,
@@ -1792,7 +1831,7 @@ export async function serve() {
         // Open the browser key's room now, not on the next 1 s reload: the page uses it right away.
         await reloadAdmin().catch(error => log(`admin.json reload rejected: ${error}`));
         log(`admin link ${redeemed.grant.label} opened by ${redeemed.name} via ${via.name}`);
-        return reply(Response.json({ token: redeemed.token, id: redeemed.grant.id, label: redeemed.grant.label, host: hostname().replace(/\.local$/, ""), machine: admin.machine ?? null }));
+        return reply(Response.json({ token: redeemed.token, id: redeemed.grant.id, label: redeemed.grant.label, host: hostname().replace(/\.local$/, ""), machine: admin.machine ?? null, ...versionFields(ownVersion) }));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         // A second use of a single-use admin link: the link leaked.
@@ -1816,7 +1855,7 @@ export async function serve() {
     }
     return reply(res);
   };
-  const adminRtc = new WebrtcHost((req, token, listenerName) => adminHandle(req, { name: listenerName ?? "webrtc" }, token), log);
+  const adminRtc = new WebrtcHost((req, token, listenerName) => adminHandle(req, { name: listenerName ?? "webrtc" }, token), log, versionFields(ownVersion));
   const adminServers = new Map<string, { server: ReturnType<typeof Bun.serve>; transport: AdminHttp }>();
   const adminBindErrors = new Map<string, string>();
   const adminAddress = (t: AdminHttp) => `${t.host.includes(":") ? `[${t.host}]` : t.host}:${t.port}`;

@@ -2,8 +2,12 @@
 // Same wire as lab/signal.ts. One Durable Object per room; hibernation keeps an idle host's
 // socket free of duration charges, and setWebSocketAutoResponse answers its keepalive pings
 // without waking the object (waking per ping was ~99.9% of agent-yes's DO time).
+//
+// MIN_VERSION (a Worker variable, unset: off) refuses a hello from a rechrome older than it, or
+// from one that doesn't say, with close code 4426 and how to update (../../peer-version.ts).
+import { UPGRADE_REQUIRED, belowMinimum } from "../../peer-version.ts";
 
-export interface Env { ROOMS: DurableObjectNamespace }
+export interface Env { ROOMS: DurableObjectNamespace; MIN_VERSION?: string }
 
 const PROTO = "rech-signal-1";
 const MAX_CLIENTS = 32;
@@ -24,7 +28,7 @@ export default {
 type Attach = { authed: boolean; role?: "host" | "client"; peer?: string };
 
 export class Room {
-  constructor(private state: DurableObjectState) {
+  constructor(private state: DurableObjectState, private env: Env) {
     this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
   }
 
@@ -46,6 +50,8 @@ export class Room {
 
     if (!self.authed) {
       if (msg.type !== "hello" || typeof msg.auth !== "string" || !msg.auth) return ws.close(1008, "expected hello");
+      const tooOld = belowMinimum(msg, this.env.MIN_VERSION);
+      if (tooOld) return ws.close(UPGRADE_REQUIRED, tooOld);
       const role = msg.role === "host" ? "host" : "client";
       const host = this.find(a => a.role === "host", ws);
       // The room's auth lives only while someone is in it, like the in-memory relay.

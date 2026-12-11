@@ -14,8 +14,9 @@ import { redact } from "./redact.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
+import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
 import { createHash, randomBytes } from "crypto";
-import { writeFileSync, mkdirSync, fstatSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
+import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
 import { isIP, isIPv4 } from "net";
 import { join, basename, dirname, resolve, isAbsolute, sep } from "path";
@@ -25,7 +26,7 @@ import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
 import { isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
-import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets } from "./secret.ts";
+import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
@@ -2016,7 +2017,7 @@ async function callServe(
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
   const runTimeoutMs = 70_000 + recordHoldMs(args);
-  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}) });
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
   const doFetch = async (): Promise<Response> => {
@@ -2078,8 +2079,9 @@ async function callServe(
     process.exit(1);
   }
   const text = await res.text();
+  let answer: any;
   try {
-    return JSON.parse(text);
+    answer = JSON.parse(text);
   } catch {
     // Not the daemon answering, e.g. a reverse proxy's 404 because the URL's path prefix is wrong.
     let detail = `HTTP ${res.status} from ${serviceUrl(url, "run")} is not a rechrome daemon response: ${text.slice(0, 200).trim()}`;
@@ -2091,6 +2093,59 @@ async function callServe(
     console.error(`[rech] rech-client -> ${serviceUrl(url, "run")}\n  -x: ${detail}`);
     process.exit(1);
   }
+  await noteDaemonVersion(url, answer);
+  return answer;
+}
+
+// ---- the daemon's version (peer-version.ts) ------------------------------------------------------
+
+/** What this CLI has said about daemons of another version: one line per daemon and pair of
+ *  versions, so each is said once. rs/src/peer.rs reads and writes the same file. */
+export const VERSION_NOTICES = join(RECH_DIR, "version-notices.txt");
+const noticesSaid = new Set<string>();
+
+/** Print `notice` unless the same was said before (`key`: the daemon and both versions). */
+export function sayOnce(key: string, notice: string | null, file = VERSION_NOTICES): void {
+  if (!notice || noticesSaid.has(key)) return;
+  noticesSaid.add(key);
+  let lines: string[] = [];
+  try { if (statSync(file).isFile()) lines = readFileSync(file, "utf8").split("\n").filter(Boolean); } catch { /* none yet */ }
+  if (lines.includes(key)) return;
+  console.error(notice);
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, [...lines, key].slice(-32).join("\n") + "\n", { mode: 0o600 });
+  } catch { /* said this time; maybe again next time */ }
+}
+
+/** How to restart this machine's daemon, for the notices. */
+function restartCommand(): string {
+  let manager = "oxmgr";
+  try { manager = daemonManager().id; } catch { /* neither on PATH: the usual one */ }
+  return `${manager} restart ${PM_PROCESS_NAME}`;
+}
+
+/** Where the daemon behind `url` runs, for a notice, and the key it is remembered by. */
+async function daemonPlace(url: string): Promise<{ key: string; place: DaemonPlace }> {
+  const { host, port } = parseUrl(url);
+  const target = webrtcTargets.get(url);
+  if (target) return { key: `webrtc:${roomOf(target.token)}`, place: { local: false, where: `of this share (WebRTC via ${new URL(target.signal).host})` } };
+  if (await isLocalDaemon(url)) return { key: `${host}:${port}`, place: { local: true, restart: restartCommand() } };
+  return { key: `${host}:${port}`, place: { local: false, where: `at ${host}:${port}` } };
+}
+
+/** After a daemon's answer: if it runs another rechrome, say so once, and how to bring them in line. */
+async function noteDaemonVersion(url: string, answer: unknown): Promise<void> {
+  const daemon = peerVersionOf(answer), ours = rechromeVersion();
+  if (!daemon.version || !versionOrder(daemon, ours)) return;
+  const { key, place } = await daemonPlace(url);
+  sayOnce(`${key} ${daemon.version} ${ours}`, daemonVersionNotice(daemon, ours, place));
+}
+
+/** A version for a listing: as given, marked when it is older than this rech. */
+export function versionCell(version: string | undefined | null, ours = rechromeVersion()): string {
+  if (!version) return "-";
+  return isOlder({ version }, ours) ? `${version} (older)` : version;
 }
 
 /** Only an attended guide can request another bridge probe. */
@@ -4871,8 +4926,8 @@ async function shareDevices(name: string, remove?: string): Promise<void> {
   }
   const share = findShare(await readShares(), name);
   if (!share.devices.length) { console.log(`No device has used "${share.label}" yet.${inviteProblem(share) ? "" : " Its invite is still open."}`); return; }
-  const rows = [["DEVICE", "NAME", "APPROVED", "ADDED", "LAST USED"]];
-  for (const d of share.devices) rows.push([d.id, d.name, d.approved ? "yes" : "waiting", fmtDate(d.addedAt), fmtDate(d.lastSeen)]);
+  const rows = [["DEVICE", "NAME", "APPROVED", "RECHROME", "ADDED", "LAST USED"]];
+  for (const d of share.devices) rows.push([d.id, d.name, d.approved ? "yes" : "waiting", versionCell(d.version), fmtDate(d.addedAt), fmtDate(d.lastSeen)]);
   printTable(rows);
 }
 
@@ -4949,7 +5004,7 @@ async function shareRequest(origin: string, token: string, webrtc: boolean, meth
     method, headers: { Authorization: `Bearer ${bearerOf(token)}`, ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10_000),
   });
-  const client = new WebrtcClient(token, origin, m => console.error(m));
+  const client = new WebrtcClient(token, origin, m => console.error(m), versionFields(rechromeVersion()));
   await client.connect();
   try {
     const res = await client.request(method, `/${path}`, body ? JSON.stringify(body) : undefined, body ? "application/json" : undefined);
@@ -4989,6 +5044,14 @@ async function connectShare(url: string, parts: { token: string; origin: string 
   const saved = new URL(parts.origin);
   if (profiles.length === 1) saved.searchParams.set("profile", profiles[0]);
   saved.hash = `${token}${webrtc ? `&via=${WEBRTC}` : ""}`;
+  // The host's rechrome, if it says another than this one: once, as later commands would.
+  const hostVersion = peerVersionOf(ping);
+  if (hostVersion.version && versionOrder(hostVersion, rechromeVersion())) {
+    const { host, port } = parseUrl(saved.toString());
+    const key = webrtc ? `webrtc:${roomOf(token)}` : `${host}:${port}`;
+    const where = webrtc ? `of this share (WebRTC via ${new URL(parts.origin).host})` : `at ${host}:${port}`;
+    sayOnce(`${key} ${hostVersion.version} ${rechromeVersion()}`, daemonVersionNotice(hostVersion, rechromeVersion(), { local: false, where }));
+  }
   const sessions = Array.isArray(ping?.sessions) ? ping.sessions as { name: string; device: string }[] : [];
   await connect(saved.toString(), opts, { share, device, profiles, webrtc, sessions });
 }
@@ -5055,16 +5118,16 @@ async function bridgeCommand(): Promise<void> {
   const token = process.env.RECH_BRIDGE_TOKEN, signal = process.env.RECH_BRIDGE_SIGNAL;
   if (!token || !signal) throw new Error("rech bridge is started by rech itself for WebRTC links.");
   delete process.env.RECH_BRIDGE_TOKEN;
-  await runBridge(token, signal, { log: m => console.error(m), onStop: () => process.exit(0) });
+  await runBridge(token, signal, { log: m => console.error(m), onStop: () => process.exit(0), me: versionFields(rechromeVersion()) });
 }
 
 async function clientDaemonCommand(): Promise<void> {
-  await runClientDaemon({ log: m => console.error(m), onStop: () => process.exit(0) });
+  await runClientDaemon({ log: m => console.error(m), onStop: () => process.exit(0), me: versionFields(rechromeVersion()) });
 }
 
 // ---- sessions (client view) -----------------------------------------------------------------
 
-type SessionRow = { session: string; profile?: string; client?: string; owner?: string; lastUsed: number; live: boolean };
+type SessionRow = { session: string; profile?: string; client?: string; owner?: string; lastUsed: number; live: boolean; version?: string };
 
 async function fetchSessions(url: string): Promise<{ res: Response; body: { sessions?: SessionRow[]; stderr?: string } | null }> {
   const res = await fetch(serviceUrl(url, "sessions"), { headers: { Authorization: `Bearer ${parseUrl(url).key}` }, signal: AbortSignal.timeout(10_000) });
@@ -5094,15 +5157,18 @@ async function sessionCommand(action: string, name?: string): Promise<void> {
   const { res, body } = await fetchSessions(url);
   if (!res.ok || !body?.sessions) throw new Error(body?.stderr?.trim() || `The host does not list sessions (HTTP ${res.status}); it may run an older rech.`);
   if (!body.sessions.length) { console.log("No sessions yet (since the host's daemon started)."); return; }
-  const rows = [["SESSION", "PROFILE", "CLIENT", "LAST USED", "STATE"]];
-  for (const s of body.sessions) rows.push([s.session, s.profile ?? "-", s.client ?? "-", fmtDate(s.lastUsed), s.live ? "open" : "closed"]);
+  const rows = [["SESSION", "PROFILE", "CLIENT", "RECHROME", "LAST USED", "STATE"]];
+  for (const s of body.sessions) rows.push([s.session, s.profile ?? "-", s.client ?? "-", versionCell(s.version), fmtDate(s.lastUsed), s.live ? "open" : "closed"]);
   printTable(rows);
   console.log(`\nUse one: rech -s=<session> open https://example.com (an ${NAMED_ISO_PREFIX}<name> session: rech --isolate=<name> …) · close it: rech session close <session>`);
 }
 
-async function signalServe(opts: { host?: string; port?: number }): Promise<void> {
-  const server = startSignalRelay({ host: opts.host ?? "127.0.0.1", port: opts.port ?? 8787, log });
+async function signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void> {
+  const minVersion = (opts.minVersion ?? process.env.RECH_SIGNAL_MIN_VERSION)?.trim() || undefined;
+  if (minVersion && compareVersions(minVersion, minVersion) === null) throw new Error(`--min-version takes a release version such as 1.60.0 (got "${minVersion}")`);
+  const server = startSignalRelay({ host: opts.host ?? "127.0.0.1", port: opts.port ?? 8787, log, minVersion });
   console.log(`rech signal server (rech-signal-1) on http://${server.hostname}:${server.port}/`);
+  if (minVersion) console.log(`Refusing rechrome older than ${minVersion}, and rechrome that doesn't say its version.`);
   console.log(`Put HTTPS in front of it, then share through it: rech share <profile> --webrtc=https://<your-host>/`);
 }
 
@@ -5134,7 +5200,7 @@ async function status(): Promise<void> {
     ? await fetch(serviceUrl(url, "ping"), { headers: { Authorization: `Bearer ${parsed.key}` }, signal: authProbeTimeout }).catch(() => null)
     : null;
   const pingBody = pingResponse?.ok || pingResponse?.status === 403
-    ? await pingResponse.json().catch(() => null) as { windowsSession?: WindowsDesktopSession; windowsSessionHint?: string; windowsSessionError?: string; bind?: string; listener?: string; profiles?: string[] | "*"; degraded?: boolean; consecutiveTimeouts?: number; chromeAccessProblem?: string; share?: string; kind?: string; device?: { id: string; name: string; approved: boolean }; expiresAt?: number; error?: string } | null
+    ? await pingResponse.json().catch(() => null) as { windowsSession?: WindowsDesktopSession; windowsSessionHint?: string; windowsSessionError?: string; bind?: string; listener?: string; profiles?: string[] | "*"; degraded?: boolean; consecutiveTimeouts?: number; chromeAccessProblem?: string; share?: string; kind?: string; device?: { id: string; name: string; approved: boolean }; expiresAt?: number; error?: string; version?: string; protocol?: number } | null
     : null;
   // Show the URL this client connects to; through a proxy, the daemon's bind is on another port.
   const details = [pingBody?.listener && `listener ${pingBody.listener}`, pingBody?.bind && `bind ${pingBody.bind}`].filter(Boolean).join(", ");
@@ -5151,6 +5217,7 @@ async function status(): Promise<void> {
   } else {
     console.log(`serve:    ✗ ${serviceUrl(url)} answers HTTP ${pingResponse.status}, not a rechrome daemon — this link's listener was likely removed or moved; ask its host for a fresh link (\`rech share <profile>\`), then \`rech connect '<url>'\``);
   }
+  if (pingResponse?.ok && pingBody) console.log(`version:  ${await statusVersionLine(url, peerVersionOf(pingBody))}`);
   if (rechromeUrlSource) console.log(`config:   ${rechromeUrlSource === "environment" ? "RECHROME_URL from the environment" : rechromeUrlSource}${rechromeUrlSource === GLOBAL_ENV_FILE ? "  (machine-wide)" : ""}`);
   if (rechromeUrlSource && rechromeUrlSource !== "environment")
     for (const w of await secretFileWarnings(rechromeUrlSource).catch(() => [])) console.log(`secret:   ⚠ ${w}`);
@@ -5210,6 +5277,16 @@ async function status(): Promise<void> {
   }
 }
 
+
+/** `rech status`'s version line: which rechrome the daemon and this rech run, and what to do when
+ *  they differ. A daemon that doesn't say predates saying it. */
+async function statusVersionLine(url: string, daemon: PeerVersion): Promise<string> {
+  const ours = rechromeVersion();
+  if (!daemon.version) return `this rech ${ours}; the daemon doesn't say its version, so it is older than this rech`;
+  const notice = versionOrder(daemon, ours) ? daemonVersionNotice(daemon, ours, (await daemonPlace(url)).place) : null;
+  if (notice) return `⚠ ${notice.replace(/^\[rech\] /, "")}`;
+  return daemon.version === ours ? `rechrome ${ours} (the daemon and this rech)` : `the daemon runs rechrome ${daemon.version}, this rech ${ours}`;
+}
 
 /** The settings app (ui/src-tauri): RECH_UI_BIN, a build in this checkout, or one on PATH. */
 function findSettingsApp(): string | undefined {
@@ -5362,7 +5439,7 @@ export type RechHandlers = {
   shareDevices(name: string, remove?: string): Promise<void>;
   shareEdit(action: string, name: string, args: string[], opts?: { expires?: string }): Promise<void>;
   session(action: string, name?: string): Promise<void>;
-  signalServe(opts: { host?: string; port?: number }): Promise<void>;
+  signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void>;
   bridge(): Promise<void>;
   clientDaemon(): Promise<void>;
   upgrade(opts: { check: boolean; to?: string }): Promise<void>;
@@ -5607,8 +5684,9 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
     .command("signal [action]", "Run a WebRTC signal server for your own shares (see docs/signal-selfhost.md)", y => y
       .positional("action", { type: "string", choices: ["serve"], default: "serve" })
       .option("host", { type: "string", requiresArg: true, describe: "Address to bind (default 127.0.0.1; put HTTPS in front)" })
-      .option("port", { ...portOption, describe: "Port (default 8787)" }),
-      a => handlers.signalServe({ host: a.host, port: a.port }))
+      .option("port", { ...portOption, describe: "Port (default 8787)" })
+      .option("min-version", { type: "string", requiresArg: true, describe: "Refuse rechrome older than this, and rechrome that doesn't say (default RECH_SIGNAL_MIN_VERSION; unset: everyone, as before)" }),
+      a => handlers.signalServe({ host: a.host, port: a.port, minVersion: a.minVersion }))
     .command("bridge", false, {}, () => handlers.bridge())
     .command("client-daemon", false, {}, () => handlers.clientDaemon())
     // Daemon and extras

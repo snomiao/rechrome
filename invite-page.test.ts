@@ -3,6 +3,7 @@ import { readFileSync } from "fs";
 import { deriveRoom, fetchInviteInfo, inviteLines, renderInvite, type InviteResult, type PingInfo } from "./invite-page.ts";
 import { newToken, roomAuthOf, roomOf } from "./secret.ts";
 import { BUNDLE, sourceHash } from "./scripts/build-share-page.ts";
+import { PROTOCOL } from "./peer-version.ts";
 
 test("the committed bundle is built from the current sources (bun run build-share-page)", async () => {
   expect(readFileSync(BUNDLE, "utf8").split("\n")[0]).toContain(`source-sha256: ${await sourceHash()}`);
@@ -57,6 +58,11 @@ test("used and expired invites say the command won't work", () => {
   expect(with_("expired")).toContain("expired unused");
 });
 
+test("the host's rechrome is shown when it says", () => {
+  expect(text({ state: "online", info: { ...full, version: "1.60.0", protocol: PROTOCOL } }).split("\n")[0]).toBe("● Host online, rechrome 1.60.0");
+  expect(text({ state: "online", info: full }).split("\n")[0]).toBe("● Host online");
+});
+
 test("problems on the host are shown", () => {
   const t = text({ state: "online", info: { ...full, chromeAccessProblem: "cannot read the profile folder", degraded: true } });
   expect(t).toContain("Host problem: cannot read the profile folder");
@@ -105,7 +111,8 @@ test("a client with no host, or an empty welcome, is offline; the secret stays o
   const a = fakeSignal((_h, ws) => ws.close(4404));
   expect(await fetchInviteInfo(token, { signal: "https://s.example/" })).toEqual({ state: "offline" });
   expect(a.urls[0]).toBe(`wss://s.example/${roomOf(token)}`);
-  expect(a.sent[0]).toEqual({ type: "hello", role: "client", auth: roomAuthOf(token) });
+  // The page says its protocol and that it is a page (it has no release version of its own).
+  expect(a.sent[0]).toEqual({ type: "hello", role: "client", auth: roomAuthOf(token), protocol: PROTOCOL, page: "share" });
   expect(JSON.stringify(a.sent) + a.urls[0]).not.toContain(token);
   fakeSignal((_h, ws) => ws.say({ type: "welcome", peer: "p", hostPresent: false }));
   expect(await fetchInviteInfo(token, { signal: "https://s.example/" })).toEqual({ state: "offline" });

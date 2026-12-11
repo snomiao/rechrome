@@ -16,6 +16,7 @@ import { randomBytes } from "crypto";
 import { roomAuthOf, roomOf } from "./secret.ts";
 import { MAX_CHUNK, randomHex, transcriptHash } from "./e2e.ts";
 import { SealedChannel, SignalSocket, signalSocketUrl } from "./rtc-channel.ts";
+import { PROTOCOL, UPGRADE_REQUIRED, peerVersionOf, type PeerVersion } from "./peer-version.ts";
 
 export { SIGNAL_PROTO, signalSocketUrl } from "./rtc-channel.ts";
 
@@ -88,10 +89,11 @@ export async function hostIceServers(log: Log, env = process.env, extra: IceServ
 export type HostCredential = { token: string; signal: string; label: string; listener?: string; ice?: IceServer[] };
 export type HostHandler = (req: Request, token: string, listener?: string) => Promise<Response>;
 
-/** Keeps one signal room per credential and serves each joining peer through `handler`. */
+/** Keeps one signal room per credential and serves each joining peer through `handler`.
+ *  `me`: this daemon's version and protocol, for its hellos and confirm frames (peer-version.ts). */
 export class WebrtcHost {
-  private rooms = new Map<string, { cred: HostCredential; signal?: SignalSocket; peers: Map<string, { pc: any; channel?: SealedChannel }>; backoff: number; openedAt?: number; stopped: boolean; retry?: ReturnType<typeof setTimeout> }>();
-  constructor(private handler: HostHandler, private log: Log) {}
+  private rooms = new Map<string, { cred: HostCredential; signal?: SignalSocket; peers: Map<string, { pc: any; channel?: SealedChannel }>; backoff: number; openedAt?: number; stopped: boolean; refused?: string; retry?: ReturnType<typeof setTimeout> }>();
+  constructor(private handler: HostHandler, private log: Log, private me: PeerVersion = {}) {}
 
   /** Open rooms for new credentials, close rooms for ones that are gone. */
   sync(creds: HostCredential[]): void {
@@ -123,11 +125,18 @@ export class WebrtcHost {
   private async connect(room: any): Promise<void> {
     if (room.stopped) return;
     const { token, signal } = room.cred;
-    const sock = new SignalSocket(signalSocketUrl(signal, roomOf(token)), { role: "host", auth: roomAuthOf(token) },
+    const sock = new SignalSocket(signalSocketUrl(signal, roomOf(token)), { role: "host", auth: roomAuthOf(token), ...this.me },
       m => void this.onSignal(room, m).catch(e => this.log(`webrtc ${room.cred.label}: ${e}`)),
       (code, reason) => {
         if (room.stopped) return;
         if (code === 1000 && /replaced/.test(reason)) { this.log(`webrtc ${room.cred.label}: another host took this room over; not reconnecting`); return; }
+        // A relay with a minimum version (peer-version.ts belowMinimum): said once, then retried
+        // slowly, in case its minimum comes down again.
+        if (code === UPGRADE_REQUIRED) {
+          if (room.refused !== reason) this.log(`webrtc ${room.cred.label}: the signal server refused this daemon: ${reason}. Once rechrome is updated, restart the daemon.`);
+          room.refused = reason;
+          room.backoff = 30_000;
+        } else if (room.openedAt) room.refused = undefined;
         // Only a connection that stayed up resets the back-off: a server that accepts and then
         // drops us must not be hit every second.
         if (room.openedAt && Date.now() - room.openedAt >= STABLE_MS) room.backoff = 1000;
@@ -181,14 +190,14 @@ export class WebrtcHost {
     pc.onicecandidate = (e: any) => { if (e.candidate) send({ type: "candidate", candidate: { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid } }); };
     pc.onconnectionstatechange = () => { if (["failed", "closed"].includes(pc.connectionState)) this.closePeer(room, peerId); };
     const dc = pc.createDataChannel("rech");
-    const channel = new SealedChannel(dc, "host");
+    const channel = new SealedChannel(dc, "host", this.me);
     peer.channel = channel;
     const aborts = new Map<string, AbortController>();
     channel.onClose = () => { for (const a of aborts.values()) a.abort(); this.closePeer(room, peerId); };
     channel.onFrame = frame => void this.onFrame(channel, room.cred.token, aborts, frame, room.cred.listener);
     dc.onopen = async () => {
       await channel.setKeys(room.cred.token, await keys);
-      if (await channel.confirm()) this.log(`webrtc ${room.cred.label}: peer ${peerId} connected`);
+      if (await channel.confirm()) this.log(`webrtc ${room.cred.label}: peer ${peerId} connected${channel.peer.version ? ` (rechrome ${channel.peer.version})` : ""}`);
       else { this.log(`webrtc ${room.cred.label}: peer ${peerId} failed key confirmation`); channel.close(); }
     };
     // Give up on a peer that never completes the handshake (e.g. ICE never connects).
@@ -231,15 +240,19 @@ export class WebrtcHost {
 // ---- client ----------------------------------------------------------------------------
 type Pending = { onRes: (status: number, ct: string) => void; onData: (chunk: Uint8Array) => void; onEnd: (error?: string) => void };
 
-/** One client connection to a host's room. `request` sends an HTTP-shaped request over it. */
+/** One client connection to a host's room. `request` sends an HTTP-shaped request over it.
+ *  `me`: this side's version and protocol, for its hello and confirm frame (peer-version.ts). */
 export class WebrtcClient {
   private channel?: SealedChannel;
   private pc?: any;
   private pending = new Map<string, Pending>();
   onClose: () => void = () => {};
-  constructor(private token: string, private signal: string, private log: Log = () => {}) {}
+  constructor(private token: string, private signal: string, private log: Log = () => {}, private me: PeerVersion = {}) {}
 
   get connected(): boolean { return !!this.channel?.open && this.channel.confirmed; }
+
+  /** The host's version and protocol, from its confirm frame once connected. */
+  get peer(): PeerVersion { return this.channel?.peer ?? {}; }
 
   async connect(): Promise<void> {
     const { RTCPeerConnection } = await loadRTC(this.log);
@@ -248,7 +261,7 @@ export class WebrtcClient {
     const result = new Promise<void>((resolve, reject) => {
       const fail = (message: string) => { reject(new Error(message)); };
       const timer = setTimeout(() => fail("timed out connecting to the host over WebRTC (no direct path; the host may be behind a strict NAT: ask them to enable TURN, or use a Tailscale/LAN share)"), CONNECT_TIMEOUT_MS);
-      sock = new SignalSocket(signalSocketUrl(this.signal, roomOf(token)), { role: "client", auth: roomAuthOf(token) }, async m => {
+      sock = new SignalSocket(signalSocketUrl(this.signal, roomOf(token)), { role: "client", auth: roomAuthOf(token), ...this.me }, async m => {
         try {
           if (m.type === "welcome" && m.hostPresent === false) fail("nobody is answering this link: the host's rech daemon may be down, or the link was revoked. Ask the host to check, or for a fresh link");
           else if (m.type === "host-leave" && !this.connected) fail("the host left before the connection finished");
@@ -259,7 +272,7 @@ export class WebrtcClient {
             pc.onconnectionstatechange = () => { if (["failed", "closed"].includes(pc.connectionState)) this.close(); };
             const th = new Promise<Uint8Array>(r => {
               pc.ondatachannel = (e: any) => {
-                const channel = new SealedChannel(e.channel, "client");
+                const channel = new SealedChannel(e.channel, "client", this.me);
                 this.channel = channel;
                 channel.onFrame = f => this.onFrame(f);
                 channel.onClose = () => this.close();
@@ -282,7 +295,7 @@ export class WebrtcClient {
             await this.pc.addIceCandidate(m.candidate).catch(() => {});
           }
         } catch (error) { fail(String(error)); }
-      }, (code, reason) => { if (!this.connected) fail(code === 4404 ? "nobody is answering this link: the host's rech daemon may be down, or the link was revoked. Ask the host to check, or for a fresh link" : code === 1008 ? `the signal server refused this link (${reason || "forbidden"})` : `signal server closed the connection (${reason || code})`); });
+      }, (code, reason) => { if (!this.connected) fail(code === 4404 ? "nobody is answering this link: the host's rech daemon may be down, or the link was revoked. Ask the host to check, or for a fresh link" : code === 1008 ? `the signal server refused this link (${reason || "forbidden"})` : code === UPGRADE_REQUIRED ? `the signal server refused this rech (${reason})` : `signal server closed the connection (${reason || code})`); });
       sock.open().catch(e => fail(e.message));
     });
     try { await result; }
@@ -342,11 +355,13 @@ export function readBridge(token: string, dir = BRIDGE_DIR): BridgeInfo | null {
   try { return JSON.parse(readFileSync(bridgeFile(token, dir), "utf8")); } catch { return null; }
 }
 
-/** Run a bridge in this process until idle. Writes its port and key to the bridge file. */
-export async function runBridge(token: string, signal: string, opts: { dir?: string; log?: Log; port?: number; onStop?: () => void } = {}): Promise<{ info: BridgeInfo; stop: () => void }> {
+/** Run a bridge in this process until idle. Writes its port and key to the bridge file.
+ *  `me`: this rech's version and protocol, which its health answer and its WebRTC hello carry. */
+export async function runBridge(token: string, signal: string, opts: { dir?: string; log?: Log; port?: number; onStop?: () => void; me?: PeerVersion } = {}): Promise<{ info: BridgeInfo; stop: () => void }> {
   const log = opts.log ?? (() => {});
   const dir = opts.dir ?? BRIDGE_DIR;
-  const client = new WebrtcClient(token, signal, log);
+  const me = opts.me ?? {};
+  const client = new WebrtcClient(token, signal, log, me);
   let connecting: Promise<void> | null = null;
   const ensure = async () => {
     if (client.connected) return;
@@ -361,7 +376,7 @@ export async function runBridge(token: string, signal: string, opts: { dir?: str
     idleTimeout: 0,
     async fetch(req) {
       const url = new URL(req.url);
-      if (url.pathname === "/__bridge") return Response.json({ ok: true, connected: client.connected, pid: process.pid, room: roomOf(token) });
+      if (url.pathname === "/__bridge") return Response.json({ ok: true, connected: client.connected, pid: process.pid, room: roomOf(token), ...me });
       if (req.headers.get("authorization") !== `Bearer ${key}`) return new Response("Unauthorized", { status: 401 });
       lastUsed = Date.now();
       try { await ensure(); }
@@ -388,21 +403,25 @@ export async function runBridge(token: string, signal: string, opts: { dir?: str
   return { info, stop };
 }
 
-/** A live bridge for this credential, if one answers. */
-export async function liveBridge(token: string, dir = BRIDGE_DIR): Promise<BridgeInfo | null> {
+/** A live bridge for this credential, if one answers, with the version and protocol it reports. */
+export async function liveBridge(token: string, dir = BRIDGE_DIR): Promise<(BridgeInfo & { peer: PeerVersion }) | null> {
   const info = readBridge(token, dir);
   if (!info) return null;
   // Something else may hold a dead bridge's port by now: it must be the bridge for this room.
   const body = await fetch(`http://127.0.0.1:${info.port}/__bridge`, { signal: AbortSignal.timeout(1000) }).then(r => r.ok ? r.json() : null, () => null) as { room?: string; pid?: number } | null;
-  if (body?.room === info.room && body.pid === info.pid) return info;
+  if (body?.room === info.room && body.pid === info.pid) return { ...info, peer: peerVersionOf(body) };
   try { unlinkSync(bridgeFile(token, dir)); } catch {}
   return null;
 }
 
-/** Start a detached bridge process (`rech bridge`) and wait for it to answer. */
+/** A bridge this rech can use: one that speaks its protocol, or one from before bridges said. */
+const speaksOurs = (bridge: { peer: PeerVersion }) => bridge.peer.protocol === undefined || bridge.peer.protocol === PROTOCOL;
+
+/** Start a detached bridge process (`rech bridge`) and wait for it to answer. A bridge that speaks
+ *  another protocol (another rech version's) is left to exit when idle; a new one takes its file. */
 export async function spawnBridge(token: string, signal: string, entry: string[], dir = BRIDGE_DIR): Promise<BridgeInfo> {
   const existing = await liveBridge(token, dir);
-  if (existing) return existing;
+  if (existing && speaksOurs(existing)) return existing;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const logPath = join(dir, `${roomOf(token)}.log`);
   // The token goes through the environment, not argv, so `ps` never shows it.
@@ -413,7 +432,7 @@ export async function spawnBridge(token: string, signal: string, entry: string[]
   proc.unref();
   for (let i = 0; i < 100; i++) {
     const info = await liveBridge(token, dir);
-    if (info) return info;
+    if (info && speaksOurs(info)) return info;
     if (proc.exitCode !== null) break;
     await new Promise(r => setTimeout(r, 100));
   }
