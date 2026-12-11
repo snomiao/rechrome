@@ -897,33 +897,51 @@ export async function readHeadersOnSession(opts: { socketRoot: string; session: 
   return { host: typeof out.host === "string" ? out.host : (opts.allowDomains[0] ?? ""), captured };
 }
 
-// ---------- password fields in snapshots ----------
+// ---------- secret fields in snapshots ----------
 //
-// Snapshots print every input's value, and that includes password fields Chrome autofilled
-// (or the user typed), which never went through fill-secret. Before a snapshot-bearing output
-// leaves the daemon, read the live password values (all frames) and mask them like secrets.
+// Snapshots print every input's value (ariaSnapshot renders `element.value` for every input
+// except checkbox/radio/file), and that includes password/secret fields Chrome autofilled or
+// the user typed, which never went through fill-secret. Before a snapshot-bearing output leaves
+// the daemon we (1) read the live values of secret-looking inputs and mask them like secrets,
+// and (2) redact, per field, every snapshot line whose accessible name reads like a secret.
+//
+// This is deliberately PER-FIELD and fail-closed per field: a frame we cannot read no longer
+// withholds the whole page — the readable fields are returned, and anything that looks secret
+// (by name, or by a value we masked) is shown as `[redacted]`. See redactSecretFields + serve.ts.
 
-// Password inputs, plus fields marked as passwords that a "show password" toggle turned into text.
-const PASSWORD_FIELDS = 'input[type=password], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i], input[name*="pass" i], input[id*="pass" i]';
-const PASSWORD_VALUES_CODE = `async page => {
+export const SECRET_FIELD_REDACTION = "[redacted]";
+
+// Password inputs, plus fields that a "show password" toggle turned into text, plus the common
+// secret/token/api-key/otp inputs. Used only to READ live values so they can be masked anywhere.
+const SECRET_FIELDS = [
+  'input[type=password]',
+  'input[autocomplete~="current-password" i]',
+  'input[autocomplete~="new-password" i]',
+  'input[autocomplete~="one-time-code" i]',
+  'input[name*="pass" i]', 'input[id*="pass" i]',
+  'input[name*="secret" i]', 'input[id*="secret" i]', 'input[aria-label*="secret" i]',
+  'input[name*="token" i]', 'input[id*="token" i]',
+  'input[name*="otp" i]', 'input[id*="otp" i]',
+].join(", ");
+const SECRET_VALUES_CODE = `async page => {
   const values = [];
   let failedFrames = 0;
   for (const frame of page.frames()) {
-    try { values.push(...await frame.$$eval(${JSON.stringify(PASSWORD_FIELDS)}, els => els.map(e => e.value))); } catch { failedFrames++; }
+    try { values.push(...await frame.$$eval(${JSON.stringify(SECRET_FIELDS)}, els => els.map(e => e.value))); } catch { failedFrames++; }
   }
   return { values: values.filter(Boolean), failedFrames };
 }`;
 
 /**
- * Current values of every password field on the session's page. Never logs them. Throws when
- * coverage is incomplete (a frame could not be read), so the caller can fail closed.
+ * Current values of every secret-looking field on the session's page, for masking. Never logs
+ * them. Does NOT throw when a frame cannot be read: it returns what it could read plus the count
+ * of unreadable frames, so the caller masks those values and still returns the page (the per-field
+ * name-based redaction below covers fields in frames the scan missed). Throws only on total failure.
  */
-export async function passwordValuesOnSession(opts: { socketRoot: string; session: string; cwd: string }): Promise<string[]> {
-  const { isError, text } = await runCodeOnSession({ ...opts, code: PASSWORD_VALUES_CODE, json: true });
-  if (isError) throw new Error("password scan failed");
-  const { values, failedFrames } = parseScanResult(text);
-  if (failedFrames) throw new Error(`password scan could not read ${failedFrames} frame(s)`);
-  return values;
+export async function secretFieldValuesOnSession(opts: { socketRoot: string; session: string; cwd: string }): Promise<{ values: string[]; failedFrames: number }> {
+  const { isError, text } = await runCodeOnSession({ ...opts, code: SECRET_VALUES_CODE, json: true });
+  if (isError) throw new Error("secret-field scan failed");
+  return parseScanResult(text);
 }
 
 /** The run-code result: `{"result": "{...}"}` in json mode, or a `### Result` section from older cliDaemons. */
@@ -932,23 +950,27 @@ export function parseScanResult(text: string): { values: string[]; failedFrames:
   try { raw = JSON.parse(text).result; } catch { raw = text.match(/### Result\n([^\n]*)/)?.[1]; }
   let value: any = raw;
   if (typeof raw === "string") { try { value = JSON.parse(raw); } catch { value = undefined; } }
-  if (!value || !Array.isArray(value.values) || typeof value.failedFrames !== "number") throw new Error("password scan returned no result");
+  if (!value || !Array.isArray(value.values) || typeof value.failedFrames !== "number") throw new Error("secret-field scan returned no result");
   return { values: value.values.filter((v: unknown): v is string => typeof v === "string" && v.length > 0), failedFrames: value.failedFrames };
-}
-
-/** Replace inline snapshot sections when they could not be checked for password values. */
-export function withholdSnapshots(text: string, reason: string): string {
-  return text.replace(/### Snapshot\n[\s\S]*?(?=\n### |$)/g, `### Snapshot\n[rech] snapshot withheld: ${reason}. Retry the command.`);
 }
 
 /** True when a command's output carries a snapshot (inline or as a saved file). */
 export const hasSnapshot = (text: string) => /### Snapshot|\.ya?ml\b/.test(text);
 
+// Accessible names (and common attribute text) that mark a field as a password/secret. EN + JP.
+// Substring match (case-insensitive) — deliberately broad so we fail closed toward redaction.
+const SECRET_FIELD_NAME = /password|passwd|passphrase|passcode|\bpin\b|secret|\btoken\b|api[\s_-]?key|apikey|private[\s_-]?key|credential|\botp\b|\bcvv\b|\bcvc\b|パスワード|暗証|秘密|トークン|クレデンシャル|合言葉/i;
+// A snapshot field line: `<indent>- textbox "<name>" <attrs>: <value>` (searchbox too). The value
+// is everything after the first ": " following the (colon-free) attributes.
+const SNAPSHOT_FIELD_LINE = /^(\s*-\s*(?:textbox|searchbox)\s+"([^"\n]*)"[^\n:]*):[ \t]+(\S.*)$/gim;
+
 /**
- * Fallback for when the live scan misses (the page moved on, the scan failed): blank the value
- * of any snapshot textbox whose accessible name reads like a password field.
+ * Redact, per field, the value of any snapshot textbox whose accessible name reads like a secret,
+ * or whose value we already masked (a tracked fill-secret/read-secret value shows as SECRET_MASK).
+ * Everything else in the snapshot is returned untouched. This replaces the old whole-page withhold.
  */
-const PASSWORD_LINE = /^(\s*-\s*textbox\s+"[^"\n]*(?:password|passwd|passcode|\bpin\b|パスワード|暗証)[^"\n]*"[^\n:]*):[ \t]+\S.*$/gim;
-export function maskPasswordLines(text: string): string {
-  return text.replace(PASSWORD_LINE, `$1: ${SECRET_MASK}`);
+export function redactSecretFields(text: string): string {
+  return text.replace(SNAPSHOT_FIELD_LINE, (line, prefix, name, value) =>
+    (SECRET_FIELD_NAME.test(name) || value.trim() === SECRET_MASK) ? `${prefix}: ${SECRET_FIELD_REDACTION}` : line,
+  );
 }
