@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SecretMasker, base32Decode, buildFillCode, daemonSessionSockets, domainGlobToRegExp, fillSecretWireArgs, hostAllowed,
-  hasSnapshot, maskPasswordLines, parseScanResult, withholdSnapshots,
+  hasSnapshot, redactSecretFields, parseScanResult, SECRET_FIELD_REDACTION,
   parseDotenv, parseFillSecretArgs, parseFillSecretWire, readSecretSource, sessionSocketCandidates, totpCode, totpWaitMs,
 } from "./fill-secret.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
@@ -155,38 +155,54 @@ describe("profile-scoped listener", () => {
   });
 });
 
-describe("password fields in snapshots", () => {
-  test("masks password-labelled textbox values, leaves the rest", () => {
+describe("secret fields in snapshots", () => {
+  test("redacts secret-named field values per field, leaves the rest", () => {
     const yaml = [
       '    - textbox "パスワード" [ref=e12]: hunter2',
       '- textbox "Password" [active] [ref=e6]: p:a"ss',
       '- textbox "Enter PIN" [ref=e9]: 1234',
+      '- textbox "Client secret" [ref=e5]: GOCSPX-abc123',
+      '- textbox "API Key" [ref=e8]: sk-live-xyz',
+      '- textbox "OTP" [ref=e10]: 000111',
+      '- textbox "トークン" [ref=e11]: tok_9',
       '- textbox "Username" [ref=e4]: alice',
       '- textbox "Spinner speed" [ref=e1]: 3',
       '- textbox "Password" [ref=e7]',
     ].join("\n");
-    expect(maskPasswordLines(yaml).split("\n")).toEqual([
-      '    - textbox "パスワード" [ref=e12]: ***',
-      '- textbox "Password" [active] [ref=e6]: ***',
-      '- textbox "Enter PIN" [ref=e9]: ***',
-      '- textbox "Username" [ref=e4]: alice',
-      '- textbox "Spinner speed" [ref=e1]: 3',
-      '- textbox "Password" [ref=e7]',
+    expect(redactSecretFields(yaml).split("\n")).toEqual([
+      '    - textbox "パスワード" [ref=e12]: [redacted]',
+      '- textbox "Password" [active] [ref=e6]: [redacted]',
+      '- textbox "Enter PIN" [ref=e9]: [redacted]',
+      '- textbox "Client secret" [ref=e5]: [redacted]',
+      '- textbox "API Key" [ref=e8]: [redacted]',
+      '- textbox "OTP" [ref=e10]: [redacted]',
+      '- textbox "トークン" [ref=e11]: [redacted]',
+      '- textbox "Username" [ref=e4]: alice',     // not secret-named: returned
+      '- textbox "Spinner speed" [ref=e1]: 3',    // not secret-named: returned
+      '- textbox "Password" [ref=e7]',            // no value rendered: nothing to redact
     ]);
+  });
+  test("redacts a field whose value was already masked as a tracked secret (***)", () => {
+    // secretMasker.mask() turns a known fill-secret/read-secret value into *** first; a field
+    // showing exactly *** is normalised to [redacted] even when its name isn't secret-looking.
+    const yaml = '- textbox "Login code" [ref=e2]: ***\n- textbox "Name" [ref=e3]: bob';
+    expect(redactSecretFields(yaml)).toBe('- textbox "Login code" [ref=e2]: [redacted]\n- textbox "Name" [ref=e3]: bob');
+  });
+  test("returns the rest of a snapshot even when one field is a secret (no whole-page withhold)", () => {
+    const out = "### Page\n- Page URL: x\n### Snapshot\n```yaml\n- textbox \"Client secret\" [ref=e1]: leak\n- textbox \"Redirect URI\" [ref=e2]: https://app/cb\n```\n### Events\n- e";
+    const r = redactSecretFields(out);
+    expect(r).not.toContain("leak");
+    expect(r).toContain(SECRET_FIELD_REDACTION);
+    expect(r).toContain("https://app/cb"); // the non-secret field is kept
+    expect(r).toContain("### Page");
+    expect(r).toContain("### Events");
+    expect(r).not.toContain("snapshot withheld");
   });
   test("parses the scan result in json and legacy text form", () => {
     expect(parseScanResult(JSON.stringify({ result: JSON.stringify({ values: ["a", "", "b"], failedFrames: 0 }) }))).toEqual({ values: ["a", "b"], failedFrames: 0 });
     expect(parseScanResult('### Result\n{"values":["x"],"failedFrames":1}\n### Ran Playwright code')).toEqual({ values: ["x"], failedFrames: 1 });
     expect(() => parseScanResult("garbage")).toThrow();
     expect(() => parseScanResult(JSON.stringify({ result: "[\"old-shape\"]" }))).toThrow();
-  });
-  test("withholds inline snapshots it could not check", () => {
-    const out = "### Page\n- Page URL: x\n### Snapshot\n```yaml\n- textbox \"Secret\" [ref=e1]: leak\n```\n### Events\n- e";
-    const w = withholdSnapshots(out, "could not check it");
-    expect(w).not.toContain("leak");
-    expect(w).toContain("### Page");
-    expect(w).toContain("### Events");
-    expect(w).toContain("snapshot withheld");
   });
   test("detects snapshot-bearing output", () => {
     expect(hasSnapshot("### Snapshot\n```yaml")).toBe(true);

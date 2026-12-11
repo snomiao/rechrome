@@ -125,18 +125,18 @@ test.skipIf(!hasBrowser)("fill-secret fills the page and leaks the value nowhere
     expect([Date.now(), Date.now() - 30_000].map(t => `H${hash(totpCode(SEED, t))}`).some(h => typed.includes(h))).toBe(true);
     expect((await rech(["eval", "() => document.title"])).out).toContain("submitted");
 
-    // A snapshot taken right after shows the field, masked.
+    // A snapshot taken right after shows the field, redacted per field.
     const snap = await rech(["snapshot"]);
     expect(snap.out).toContain('textbox "Password"');
-    expect(snap.out).toMatch(/textbox "Password"[^\n]*: \*\*\*/);
+    expect(snap.out).toMatch(/textbox "Password"[^\n]*: \[redacted\]/);
 
-    // An autofilled password (never passed through fill-secret) is masked in snapshots too.
+    // An autofilled password (never passed through fill-secret) is redacted in snapshots too.
     const autofillNav = await rech(["goto", `http://127.0.0.1:${page.port}/autofill`]);
     expect(autofillNav.status).toBe(0);
     expect((await rech(fieldHash("#apw"))).out).toContain(`H${hash(AUTOFILL)}`); // really filled
     const autofillSnap = await rech(["snapshot"]);
-    expect(autofillSnap.out).toMatch(/textbox "Secret word"[^\n]*: \*\*\*/);
-    expect(autofillSnap.out).toMatch(/textbox "Shown word"[^\n]*: \*\*\*/);
+    expect(autofillSnap.out).toMatch(/textbox "Secret word"[^\n]*: \[redacted\]/);
+    expect(autofillSnap.out).toMatch(/textbox "Shown word"[^\n]*: \[redacted\]/);
     expect(autofillNav.out + autofillSnap.out).not.toContain(AUTOFILL);
     expect(autofillNav.out + autofillSnap.out).not.toContain(REVEALED);
     // A snapshot saved under a binary-looking name is still text and still masked.
@@ -166,25 +166,28 @@ test.skipIf(!hasBrowser)("fill-secret fills the page and leaks the value nowhere
   }
 }, 120_000);
 
-// No browser needed: a fake CLI prints a snapshot (inline and as a file) holding a value, and
-// there is no live session to scan, so the daemon must withhold both rather than pass them on.
-test("a snapshot that can't be checked for passwords is withheld, not passed through", async () => {
-  const root = await mkdtemp(join(tmpdir(), "rech-withhold-"));
+// No browser needed: a fake CLI prints a snapshot (inline and as a file) holding a secret value,
+// and there is no live session to scan. The daemon must NOT withhold the whole page — it redacts
+// the secret field per field (by its accessible name) and returns the rest, on the wire and on disk.
+test("a snapshot that can't be scanned is redacted per field, not withheld", async () => {
+  const root = await mkdtemp(join(tmpdir(), "rech-redact-"));
   const home = join(root, "home");
   await mkdir(join(home, ".rechrome"), { recursive: true });
   const LEAK = "UNCHECKED-c4n4ry-77";
-  // An older file the page merely mentions: withholding must not delete what the command didn't write.
+  // An older file the page merely mentions: redaction must not touch what the command didn't write.
   const bystander = join(home, ".rechrome", "output", "settings.yml");
   await mkdir(join(home, ".rechrome", "output"), { recursive: true });
   await writeFile(bystander, "keep: me\n");
   await utimes(bystander, new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000));
   const fake = join(root, "fake-cli.ts");
+  // Two fields: a secret one (name matches), and a benign one that must survive verbatim.
   await writeFile(fake, `
     import { mkdirSync, writeFileSync } from "fs";
     mkdirSync(".playwright-cli", { recursive: true });
-    writeFileSync(".playwright-cli/page-1.yml", '- textbox "Secret word" [ref=e1]: ${LEAK}\\n');
-    for (const n of ["custom.yaml", "state.txt", "leak.png"]) if (process.argv.includes("--filename=" + n)) writeFileSync(n, '- textbox "Secret word" [ref=e1]: ${LEAK}\\n');
-    console.log('### Page\\n- Page URL: https://example.com/\\n### Snapshot\\n\`\`\`yaml\\n- textbox "Secret word" [ref=e1]: ${LEAK}\\n\`\`\`\\n### Events\\n- [Snapshot](.playwright-cli/page-1.yml) see settings.yml custom.yaml state.txt leak.png');
+    const yaml = '- textbox "Secret word" [ref=e1]: ${LEAK}\\n- textbox "Project name" [ref=e2]: my-project\\n';
+    writeFileSync(".playwright-cli/page-1.yml", yaml);
+    for (const n of ["custom.yaml", "state.txt", "leak.png"]) if (process.argv.includes("--filename=" + n)) writeFileSync(n, yaml);
+    console.log('### Page\\n- Page URL: https://example.com/\\n### Snapshot\\n\`\`\`yaml\\n' + yaml + '\`\`\`\\n### Events\\n- [Snapshot](.playwright-cli/page-1.yml) see settings.yml custom.yaml state.txt leak.png');
   `);
   const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
   const port = reserve.port!;
@@ -195,33 +198,36 @@ test("a snapshot that can't be checked for passwords is withheld, not passed thr
     cwd: home, env: { ...process.env, HOME: home, USERPROFILE: home, RECHROME_URL: `http://${key}@127.0.0.1:${port}`, PLAYWRIGHT_CLI: `${process.execPath} ${fake}` },
     stdin: "ignore", stdout: Bun.file(serveLog), stderr: Bun.file(join(root, "serve.err")),
   });
+  const run = async (args: string[]) => (await (await fetch(`http://127.0.0.1:${port}/run`, {
+    method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ args, identity: { key: "/redact-test" } }),
+  })).json()) as { stdout: string; stderr: string; files: string[] };
   try {
     for (let i = 0; i < 100 && !(await fetch(`http://127.0.0.1:${port}/`).then(r => r.ok).catch(() => false)); i++) await Bun.sleep(100);
-    const res = await (await fetch(`http://127.0.0.1:${port}/run`, {
-      method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ args: ["snapshot"], identity: { key: "/withhold-test" } }),
-    })).json() as { stdout: string; stderr: string; files: string[] };
-    expect(res.stdout).toContain("snapshot withheld");
-    expect(res.stdout).toContain("### Events"); // the rest of the output survives
-    expect(JSON.stringify(res)).not.toContain(LEAK);
-    expect(res.files).toEqual(["settings.yml"]); // the snapshot is not published; the old file is untouched
-    expect((await fetch(`http://127.0.0.1:${port}/files/.playwright-cli/page-1.yml`, { headers: { Authorization: `Bearer ${key}` } })).status).toBe(404);
+    const res = await run(["snapshot"]);
+    expect(res.stdout).not.toContain("snapshot withheld");       // no whole-page withholding
+    expect(res.stdout).toContain("### Events");                  // the rest of the output survives
+    expect(res.stdout).toMatch(/textbox "Secret word"[^\n]*: \[redacted\]/); // the secret field, redacted in place
+    expect(res.stdout).toContain("my-project");                  // the benign field is returned verbatim
+    expect(JSON.stringify(res)).not.toContain(LEAK);             // the value never leaves
+    // The snapshot file IS now published — scrubbed, not 404'd.
+    const pub = await fetch(`http://127.0.0.1:${port}/files/.playwright-cli/page-1.yml`, { headers: { Authorization: `Bearer ${key}` } });
+    expect(pub.status).toBe(200);
+    const pubText = await pub.text();
+    expect(pubText).not.toContain(LEAK);
+    expect(pubText).toContain("[redacted]");
+    expect(pubText).toContain("my-project");
     expect(await readFile(serveLog, "utf8") + await readFile(join(root, "serve.err"), "utf8")).not.toContain(LEAK);
-    expect(await grepTree(home, LEAK)).toEqual([]);
-    expect(await readFile(bystander, "utf8")).toBe("keep: me\n");
-    // A snapshot written to an explicit --filename is the command's own artifact: withheld too.
-    const custom = await (await fetch(`http://127.0.0.1:${port}/run`, {
-      method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ args: ["snapshot", "--filename=custom.yaml"], identity: { key: "/withhold-test" } }),
-    })).json() as { stdout: string; files: string[] };
-    expect(JSON.stringify(custom)).not.toContain(LEAK);
-    // Whatever its extension.
-    const txt = await (await fetch(`http://127.0.0.1:${port}/run`, {
-      method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ args: ["snapshot", "--filename=state.txt"], identity: { key: "/withhold-test" } }),
-    })).json() as { stdout: string; files: string[] };
-    expect(txt.files).not.toContain("state.txt");
-    expect(await grepTree(home, LEAK)).toEqual([]);
+    expect(await grepTree(home, LEAK)).toEqual([]);              // scrubbed on disk too
+    expect(await readFile(bystander, "utf8")).toBe("keep: me\n"); // bystander untouched
+    // A snapshot written to an explicit --filename is published too, scrubbed, whatever its extension.
+    for (const name of ["custom.yaml", "state.txt"]) {
+      const out = await run(["snapshot", `--filename=${name}`]);
+      expect(JSON.stringify(out)).not.toContain(LEAK);
+      const f = await fetch(`http://127.0.0.1:${port}/files/${name}`, { headers: { Authorization: `Bearer ${key}` } });
+      expect(f.status).toBe(200);
+      expect(await f.text()).not.toContain(LEAK);
+    }
     expect(await grepTree(home, LEAK)).toEqual([]);
   } finally {
     serve.kill();

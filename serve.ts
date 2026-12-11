@@ -39,7 +39,7 @@ import {
   rechromeVersion,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, secretFieldValuesOnSession, hasSnapshot, redactSecretFields } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
@@ -1022,7 +1022,7 @@ export async function serve() {
           // Synchronous from the last check on: no await, so no new run can start and write here.
           if (deniedFiles.has(real)) return new Response("Forbidden", { status: 403 });
           if (!existsSync(real)) return new Response("Not found", { status: 404 }); // withheld
-          return new Response(maskPasswordLines(secretMasker.mask(readFileSync(real, "utf8"))));
+          return new Response(redactSecretFields(secretMasker.mask(readFileSync(real, "utf8"))));
         }
         return new Response(f);
       }
@@ -1592,24 +1592,25 @@ export async function serve() {
         handshakeTimeoutMs,
       });
 
-      // Snapshots print every input's value, password fields included (e.g. ones Chrome
-      // autofilled). Read the live password values and mask them before anything is logged,
-      // returned or left on disk; the label-based pass catches what the scan misses.
-      // Fails closed: a snapshot that can't be fully checked is withheld, not passed through.
+      // Snapshots print every input's value, password/secret fields included (e.g. ones Chrome
+      // autofilled). Read the live secret-field values and mask them before anything is logged,
+      // returned or left on disk; the name-based pass redacts fields the value scan misses.
+      // Per-field + fail-closed per field: a frame the scan can't read (e.g. a cross-origin
+      // support-widget iframe) no longer withholds the whole page — the readable fields are
+      // returned, and anything that looks secret is shown as `[redacted]`. See redactSecretFields.
       const rawOutput = `${stdout}\n${stderr}`; // artifact paths come from the unmasked text
       const snapshotOut = hasSnapshot(rawOutput);
-      let withheld = "";
       if (snapshotOut) {
         try {
-          for (const v of await passwordValuesOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir })) secretMasker.add(v, Infinity);
+          const { values, failedFrames } = await secretFieldValuesOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir });
+          for (const v of values) secretMasker.add(v, Infinity);
+          if (failedFrames) log(`snapshot: ${failedFrames} frame(s) unreadable — returning readable fields with per-field redaction`);
         } catch (error) {
-          withheld = "could not check it for password values";
-          log(`snapshot withheld: ${secretMasker.mask(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
+          log(`snapshot secret-field scan failed: ${secretMasker.mask(error instanceof Error ? error.message : String(error)).split("\n")[0]} — relying on per-field name redaction`);
         }
       }
-      stdout = maskPasswordLines(secretMasker.mask(stdout));
-      stderr = maskPasswordLines(secretMasker.mask(stderr));
-      if (withheld) { stdout = withholdSnapshots(stdout, withheld); stderr = withholdSnapshots(stderr, withheld); }
+      stdout = redactSecretFields(secretMasker.mask(stdout));
+      stderr = redactSecretFields(secretMasker.mask(stderr));
       log(`exit: ${status}${stdout.trim() ? ` | ${maskTyped(stdout.trim()).slice(0, 200)}` : ""}`);
       rec.url = pageUrlOf(rawOutput) ?? rec.url;
 
@@ -1707,13 +1708,13 @@ export async function serve() {
         try { mtimeMs = statSync(path).mtimeMs; } catch { continue; }
         if (mtimeMs < commandStartedAt - 1000) continue;
         try {
-          // Unchecked: withhold every snapshot file, and anything the command was told to write.
-          if (withheld && (ownFile || /\.ya?ml$/i.test(f))) throw new Error("withheld");
           // Text vs binary by content, not name: `snapshot --filename=x.png` writes text.
           const bytes = new Uint8Array(await file(path).arrayBuffer());
           if (bytes.subarray(0, 8192).includes(0)) continue; // binary (e.g. a screenshot)
           const text = new TextDecoder().decode(bytes);
-          const masked = maskPasswordLines(secretMasker.mask(text));
+          // Scrub snapshot files on disk too: mask known secret values, redact secret fields per
+          // field (`[redacted]`). No whole-file withholding — the readable fields stay on disk.
+          const masked = redactSecretFields(secretMasker.mask(text));
           if (masked !== text) await Bun.write(path, masked);
         } catch {
           try { unlinkSync(path); } catch { try { deniedFiles.add(realpathSync(path)); } catch {} }
