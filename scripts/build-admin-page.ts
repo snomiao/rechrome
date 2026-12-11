@@ -8,7 +8,7 @@ import { join, relative } from "path";
 const ROOT = join(import.meta.dir, "..");
 export const OUT = join(ROOT, "public", "admin");
 export const STAMP = join(OUT, "SOURCE");
-const SHARED = ["admin-client.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "ui/index.html", "ui/vite.config.ts", "ui/tsconfig.json"];
+const SHARED = ["admin-client.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "peer-version.ts", "ui/index.html", "ui/vite.config.ts", "ui/tsconfig.json"];
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap(name => {

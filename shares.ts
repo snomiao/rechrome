@@ -18,7 +18,8 @@ export const DEFAULT_SIGNAL = "https://rechrome.pages.dev/";
 export const DEFAULT_RTC = "webrtc-default";
 export const SHARES_FILE = join(homedir(), ".rechrome", "shares.json");
 
-export type Device = { id: string; name: string; token: string; addedAt: number; lastSeen?: number; approved: boolean };
+/** `version`: the rechrome the device last ran, as its commands say (peer-version.ts). */
+export type Device = { id: string; name: string; token: string; addedAt: number; lastSeen?: number; approved: boolean; version?: string };
 export type Share = {
   id: string;
   label: string;

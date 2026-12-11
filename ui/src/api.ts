@@ -16,14 +16,14 @@ export type HttpListener = {
   profiles: string[]; flags: Flags; exposure: Exposure;
 };
 export type RtcListener = { name: string; signal: string; builtin: boolean; ice: string[] };
-export type Device = { id: string; name: string; approved: boolean; addedAt: number; lastSeen: number | null };
+export type Device = { id: string; name: string; approved: boolean; addedAt: number; lastSeen: number | null; version?: string | null };
 export type Share = {
   id: string; label: string; profiles: string[]; via: string[]; createdAt: number; expiresAt: number | null; maxDevices: number;
   approve: boolean; reusable: boolean; redeemed: number; revokedAt: number | null;
   invite: { state: "open" | "used" | "expired"; maxDevices: number; used: number; expiresAt?: number };
   status: string; active: boolean; devices: Device[]; exposure: Exposure;
 };
-export type Session = { id: string; name: string; profile?: string; client: string; owner: string; lastUsed: number; live: boolean };
+export type Session = { id: string; name: string; profile?: string; client: string; owner: string; lastUsed: number; live: boolean; version?: string };
 export type Network = { kind: "local" | "lan" | "tailscale" | "other"; address: string; label: string };
 export type AdminGrant = {
   id: string; label: string; createdAt: number; expiresAt: number | null; revokedAt: number | null;
@@ -37,6 +37,8 @@ export type State = {
   shares: Share[]; sessions: Session[]; networks: Network[]; levels: Exposure[];
   // Daemons before admin links (1.53) don't send these.
   host?: string; machine?: string | null; caller?: "local" | "admin";
+  /** The protocol the daemon speaks (peer-version.ts); daemons before it don't send it. */
+  protocol?: number;
   admin?: { page: string; transports: AdminTransport[]; grants: AdminGrant[] };
 };
 export type Link = { via: string; link: string };

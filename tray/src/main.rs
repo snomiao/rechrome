@@ -140,6 +140,17 @@ mod imp {
     mod tests {
         use super::*;
 
+        #[cfg(unix)]
+        #[test]
+        fn clipboard_retries_when_a_helper_starts_but_fails() {
+            let tools: &[&[&str]] = &[
+                &["sh", "-c", "cat >/dev/null; exit 1"],
+                &["sh", "-c", r#"test "$(cat)" = 'clipboard fixture'"#],
+            ];
+            assert!(copy_with_tools("clipboard fixture", tools));
+            assert!(!copy_with_tools("different text", tools));
+        }
+
         #[test]
         fn prefixed_urls_keep_path_without_credentials_or_query() {
             let p = parse_url("http://secret@localhost:13776/rechrome?profile=qa").unwrap();
@@ -283,25 +294,39 @@ mod imp {
         let _ = Command::new("open").arg(url).spawn();
         #[cfg(target_os = "windows")]
         let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = Command::new("xdg-open").arg(url).spawn();
     }
 
     fn copy_to_clipboard(text: &str) -> bool {
-        #[cfg(target_os = "macos")]
-        let helpers = [("pbcopy", &[][..])];
-        #[cfg(target_os = "windows")]
-        let helpers = [("clip", &[][..])];
-        #[cfg(target_os = "linux")]
-        let helpers = [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..]), ("xsel", &["--clipboard", "--input"][..])];
-        for (bin, args) in helpers {
-            #[cfg(target_os = "linux")]
-            if bin == "wl-copy" && std::env::var_os("WAYLAND_DISPLAY").is_none() { continue; }
-            let mut cmd = Command::new(bin);
-            let args: &[&str] = args;
-            cmd.args(args).stdin(std::process::Stdio::piped());
+        // Prefer a Wayland clipboard when available, then try the X11 tools.
+        let tools: &[&[&str]] = if cfg!(target_os = "macos") {
+            &[&["pbcopy"]]
+        } else if cfg!(target_os = "windows") {
+            &[&["clip"]]
+        } else {
+            &[&["wl-copy"], &["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]]
+        };
+        copy_with_tools(text, tools)
+    }
+
+    fn copy_with_tools(text: &str, tools: &[&[&str]]) -> bool {
+        for tool in tools {
+            if tool[0] == "wl-copy" && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                continue;
+            }
+            let mut cmd = Command::new(tool[0]);
+            cmd.args(&tool[1..]).stdin(std::process::Stdio::piped());
             if let Ok(mut child) = cmd.spawn() {
-                let wrote = child.stdin.take().is_some_and(|mut s| s.write_all(text.as_bytes()).is_ok());
-                let ok = child.wait().is_ok_and(|s| s.success());
-                if wrote && ok { return true; }
+                let written = child.stdin.take().is_some_and(|mut stdin| {
+                    stdin.write_all(text.as_bytes()).is_ok()
+                });
+                // Reap even after a broken pipe. A helper can also read everything
+                // and then fail to connect to the display.
+                let exited_ok = child.wait().is_ok_and(|status| status.success());
+                if written && exited_ok {
+                    return true;
+                }
             }
         }
         false

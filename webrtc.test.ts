@@ -4,7 +4,9 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { startSignalRelay } from "./signal-relay.ts";
 import { newToken, roomAuthOf, roomOf } from "./secret.ts";
-import { WebrtcClient, WebrtcHost, liveBridge, runBridge, signalSocketUrl } from "./webrtc.ts";
+import { WebrtcClient, WebrtcHost, liveBridge, runBridge, signalSocketUrl, spawnBridge } from "./webrtc.ts";
+import { PROTOCOL, UPGRADE_REQUIRED } from "./peer-version.ts";
+import { writeFileSync } from "fs";
 
 // Loopback only: no STUN round trips in tests.
 process.env.RECH_ICE_SERVERS = "[]";
@@ -91,4 +93,113 @@ test("a host that drops is reconnected to by the bridge on the next request", as
   await settle();
   expect((await call()).status).toBe(200);
   stop(); host.stop();
+}, 45_000);
+
+// ---- versions (peer-version.ts) ------------------------------------------------------------------
+
+const v = (version: string) => ({ version, protocol: PROTOCOL });
+
+test("versions ride the hello and the confirm frame; an old peer on either side connects as before", async () => {
+  const token = newToken();
+  const logs: string[] = [];
+  const host = new WebrtcHost(echo, m => logs.push(m), v("1.60.0"));
+  host.sync([{ token, signal, label: "versions" }]);
+  await settle();
+  // A new client learns the host's version; the host names the client's.
+  const fresh = new WebrtcClient(token, signal, quiet, v("1.61.0"));
+  await fresh.connect();
+  expect(fresh.peer).toEqual(v("1.60.0"));
+  expect((await fresh.request("GET", "/ping")).status).toBe(200);
+  await settle(100);
+  expect(logs.some(l => /peer \S+ connected \(rechrome 1\.61\.0\)$/.test(l))).toBe(true);
+  fresh.close();
+  // A client from before versions: connects and is served the same.
+  const old = new WebrtcClient(token, signal, quiet);
+  await old.connect();
+  expect(old.peer).toEqual(v("1.60.0"));
+  expect(await (await old.request("GET", "/ping")).json()).toMatchObject({ path: "/ping" });
+  await settle(100);
+  expect(logs.filter(l => /peer \S+ connected$/.test(l))).toHaveLength(1);
+  old.close(); host.stop();
+
+  // A host from before versions: a new client connects, and knows nothing of its version.
+  const token2 = newToken();
+  const oldHost = hostFor(token2, echo);
+  await settle();
+  const client = new WebrtcClient(token2, signal, quiet, v("1.61.0"));
+  await client.connect();
+  expect(client.peer).toEqual({});
+  expect((await client.request("GET", "/ping")).status).toBe(200);
+  client.close(); oldHost.stop();
+}, 45_000);
+
+test("a relay's minimum version: unset admits everyone; set, it refuses an older rechrome and a silent one with how to update", async () => {
+  const strict = startSignalRelay({ port: 0, minVersion: "1.60.0" });
+  const strictSignal = `http://127.0.0.1:${strict.port}/`;
+  try {
+    const token = newToken();
+    const hello = (extra: object) => new Promise<{ code?: number; reason?: string; welcome?: boolean }>(resolve => {
+      const ws = new WebSocket(signalSocketUrl(strictSignal, roomOf(token)), ["rech-signal-1"]);
+      ws.onopen = () => ws.send(JSON.stringify({ type: "hello", role: "host", auth: roomAuthOf(token), ...extra }));
+      ws.onmessage = e => { if (JSON.parse(String(e.data)).type === "welcome") { resolve({ welcome: true }); ws.close(); } };
+      ws.onclose = e => resolve({ code: e.code, reason: e.reason });
+    });
+    expect(await hello({})).toEqual({ code: UPGRADE_REQUIRED, reason: "this signal server needs rechrome 1.60.0 or newer; update it: rech upgrade" });
+    expect(await hello(v("1.59.9"))).toEqual({ code: UPGRADE_REQUIRED, reason: "rechrome 1.59.9 is older than this signal server allows (1.60.0); update it: rech upgrade" });
+    expect(await hello(v("1.60.0"))).toEqual({ welcome: true });
+    expect(await hello({ protocol: PROTOCOL, page: "share" })).toEqual({ welcome: true });
+    expect(await hello(v("0.0.0-semantically-released"))).toEqual({ welcome: true });
+
+    // What a refused daemon and a refused CLI say.
+    const logs: string[] = [];
+    const oldHost = new WebrtcHost(echo, m => logs.push(m), v("1.59.0"));
+    oldHost.sync([{ token, signal: strictSignal, label: "strict" }]);
+    await settle(500);
+    expect(logs).toContain("webrtc strict: the signal server refused this daemon: rechrome 1.59.0 is older than this signal server allows (1.60.0); update it: rech upgrade. Once rechrome is updated, restart the daemon.");
+    oldHost.stop();
+    const host = new WebrtcHost(echo, quiet, v("1.60.0"));
+    host.sync([{ token, signal: strictSignal, label: "strict" }]);
+    await settle();
+    await expect(new WebrtcClient(token, strictSignal, quiet, v("1.59.0")).connect()).rejects.toThrow("the signal server refused this rech (rechrome 1.59.0 is older than this signal server allows (1.60.0); update it: rech upgrade)");
+    const client = new WebrtcClient(token, strictSignal, quiet, v("1.60.1"));
+    await client.connect();
+    expect((await client.request("GET", "/ping")).status).toBe(200);
+    client.close(); host.stop();
+  } finally { strict.stop(true); }
+
+  // The default relay (no minimum) admits a hello that says nothing, as before.
+  const token = newToken();
+  const host = hostFor(token, echo);
+  await settle();
+  const client = new WebrtcClient(token, signal, quiet);
+  await client.connect();
+  client.close(); host.stop();
+}, 45_000);
+
+test("a bridge says its version; one on another protocol is left to idle out and a new one takes its file", async () => {
+  const token = newToken();
+  const host = hostFor(token, echo);
+  await settle();
+  const dir = mkdtempSync(join(tmpdir(), "rech-bridge-version-"));
+  // A bridge from before bridges said their version is used as always (nothing is spawned).
+  const old = await runBridge(token, signal, { dir });
+  expect((await liveBridge(token, dir))?.peer).toEqual({});
+  expect((await spawnBridge(token, signal, [process.execPath, "-e", "process.exit(3)"], dir)).pid).toBe(process.pid);
+  old.stop();
+  const other = await runBridge(token, signal, { dir, me: { version: "9.0.0", protocol: PROTOCOL + 1 } });
+  expect((await liveBridge(token, dir))?.peer).toEqual({ version: "9.0.0", protocol: PROTOCOL + 1 });
+  // The entry spawnBridge starts (`<entry> bridge`): a bridge of this protocol, in this test's folder.
+  const script = join(dir, "bridge-entry.ts");
+  writeFileSync(script, `import { runBridge } from ${JSON.stringify(join(import.meta.dir, "webrtc.ts"))};
+await runBridge(process.env.RECH_BRIDGE_TOKEN!, process.env.RECH_BRIDGE_SIGNAL!, { dir: ${JSON.stringify(dir)}, me: { version: "1.60.0", protocol: ${PROTOCOL} } });
+`);
+  const info = await spawnBridge(token, signal, [process.execPath, script], dir);
+  expect(info.pid).not.toBe(other.info.pid);
+  expect((await liveBridge(token, dir))?.peer).toEqual(v("1.60.0"));
+  // The other bridge still answers its own port until it idles out; nothing uses it.
+  expect((await fetch(`http://127.0.0.1:${other.info.port}/__bridge`)).ok).toBe(true);
+  const res = await fetch(`http://127.0.0.1:${info.port}/ping`, { headers: { Authorization: `Bearer ${info.key}` } });
+  expect(res.status).toBe(200);
+  process.kill(info.pid);
+  other.stop(); host.stop();
 }, 45_000);

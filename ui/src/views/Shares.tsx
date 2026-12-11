@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { api, fmtAgo, fmtDate, fmtDay, type Exposure, type Link, type Share, type State } from "../api";
 import type { ViewProps } from "../App";
-import { Badge, Button, ConfirmButton, CopyButton, Empty, ExposureBadge, Field, Picker, Section, Toggle, useWide } from "../ui";
+import { Badge, Button, ConfirmButton, CopyButton, Empty, ExposureBadge, Field, Picker, Section, Toggle, Version, useWide } from "../ui";
 
 const EXPIRY = [["1d", "1 day"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["never", "Never"]] as const;
 
@@ -212,11 +212,12 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded, go, focus
       </dl>
       {share.devices.length > 0 && (
         <table className="devices">
-          <thead><tr><th>Device</th><th>Status</th><th>Added</th><th>Last used</th><th /></tr></thead>
+          <thead><tr><th>Device</th><th>Status</th><th>rechrome</th><th>Added</th><th>Last used</th><th /></tr></thead>
           <tbody>{share.devices.map(d => (
             <tr key={d.id}>
               <td>{d.name} <span className="muted mono">{d.id}</span></td>
               <td>{d.approved ? <Badge tone="ok">approved</Badge> : <Badge tone="warn">waiting</Badge>}</td>
+              <td><Version version={d.version} than={state.version} of="this machine's rechrome" /></td>
               <td>{fmtDate(d.addedAt)}</td>
               <td>{fmtAgo(d.lastSeen)}</td>
               <td className="actions">

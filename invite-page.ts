@@ -9,6 +9,8 @@ export type PingInfo = {
   share?: string; kind?: "invite" | "device"; expiresAt?: number; profiles?: string[] | "*";
   /** The host computer's name (daemons from this page's release on). */
   host?: string;
+  /** The host's rechrome and the protocol it speaks (peer-version.ts), from daemons that say. */
+  version?: string; protocol?: number;
   device?: { id: string; name: string; approved: boolean };
   invite?: { state: "open" | "used" | "expired"; maxDevices: number; used: number; expiresAt?: number };
   profileInfo?: { key: string; name: string; registered: boolean }[];
@@ -63,7 +65,7 @@ export function inviteLines(r: InviteResult): { text: string; list?: boolean }[]
   if (r.state === "unknown") return [{ text: "Couldn't check the host. You can still try the command." }];
   if (r.state === "failed") return [{ text: `Couldn't read this link's details: ${r.reason}` }];
   const { info } = r;
-  const out: { text: string; list?: boolean }[] = [{ text: "● Host online" }];
+  const out: { text: string; list?: boolean }[] = [{ text: `● Host online${typeof info.version === "string" ? `, rechrome ${info.version}` : ""}` }];
   out.push({ text: `Share: ${info.share ?? "?"}, ${info.expiresAt ? `until ${when(info.expiresAt)}` : "no end date"}` });
   if (info.invite) {
     const { state, used, maxDevices, expiresAt } = info.invite;

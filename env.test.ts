@@ -57,3 +57,23 @@ test("the machine-wide link (rech connect --global) applies outside $HOME, and a
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("saving a global link explains the effective ancestor override without printing either link", async () => {
+  const root = mkdtempSync(join(tmpdir(),"rech-connect-shadow-"));
+  const home = join(root,"home"), project = join(root,"workspace"), cwd = join(project,"nested");
+  mkdirSync(home); mkdirSync(cwd,{recursive:true});
+  const shadow = join(project,".env.local");
+  writeFileSync(shadow,"RECHROME_URL=http://example.invalid/#key=fixture-old\n");
+  const server = Bun.serve({hostname:"127.0.0.1",port:0,fetch:()=>Response.json({ok:true,profiles:["fixture"]})});
+  try {
+    const cli = Bun.spawn([process.execPath,"--no-env-file",join(import.meta.dir,"rechrome.ts"),"connect","--global",
+      `http://127.0.0.1:${server.port}/#key=fixture-new`], {cwd,env:{...process.env,HOME:home,USERPROFILE:home,RECHROME_URL:undefined},stdout:"pipe",stderr:"pipe",stdin:"ignore"});
+    const [code,out,err] = await Promise.all([cli.exited,new Response(cli.stdout).text(),new Response(cli.stderr).text()]);
+    expect(code).toBe(0);
+    expect(err).toContain(shadow);
+    expect(err).toContain("commands in this directory still use");
+    expect(err).toContain("rech connect --project");
+    expect(out + err).not.toContain("fixture-old");
+    expect(out + err).not.toContain("fixture-new");
+  } finally {server.stop(true);rmSync(root,{recursive:true,force:true});}
+});

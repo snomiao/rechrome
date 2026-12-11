@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Exposure } from "./api";
+import { isOlder } from "../../peer-version";
 
 export function Button(props: { onClick?: () => unknown; children: ReactNode; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; title?: string }) {
   const [busy, setBusy] = useState(false);
@@ -46,6 +47,13 @@ export function useWide(minWidth = 900): boolean {
 
 export function Badge({ children, tone }: { children: ReactNode; tone?: "ok" | "warn" | "bad" | "muted" }) {
   return <span className={`badge ${tone ?? ""}`}>{children}</span>;
+}
+
+/** A peer's rechrome version, marked when it is older than `than` (what it is compared with, named by `of`). */
+export function Version({ version, than, of }: { version?: string | null; than?: string; of: string }) {
+  if (!version) return <span className="muted" title="It hasn't said: a rechrome from before versions were reported, or not seen since">—</span>;
+  const older = !!than && isOlder({ version }, than);
+  return <span className="mono" title={older ? `Older than ${of} (${than})` : undefined}>{version}{older && <> <Badge tone="warn">older</Badge></>}</span>;
 }
 
 export function Section({ title, actions, children, hint }: { title: string; actions?: ReactNode; children: ReactNode; hint?: ReactNode }) {

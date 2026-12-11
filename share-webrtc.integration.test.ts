@@ -18,7 +18,7 @@ const signal2 = `http://127.0.0.1:${relay2.port}/`;
 const cleanups: Array<() => void | Promise<void>> = [() => relay.stop(true), () => relay2.stop(true)];
 afterAll(async () => { for (const c of cleanups.reverse()) await c(); });
 
-const MODULES = ["quick-share.ts", "quick-share-crypto.ts", "rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "record.ts", "scoped-upload.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "secret-rules/gitleaks.toml"];
+const MODULES = ["quick-share.ts", "quick-share-crypto.ts", "rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const reserve = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };
 
 test("share new → connect → drive → session ls → reuse refused → approve → revoke, over WebRTC and LAN", async () => {
@@ -36,10 +36,27 @@ test("share new → connect → drive → session ls → reuse refused → appro
   await mkdir(join(root, "socks", "cli"), { recursive: true });
   for (const name of MODULES) await copyFile(join(import.meta.dir, name), join(root, name));
   await symlink(join(import.meta.dir, "node_modules"), join(root, "node_modules"), "junction");
+  // A release's version, so each side says one (peer-version.ts); and a newer rech, for one client.
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: "rechrome", version: "1.60.0", type: "module" }));
+  const newerRoot = await mkdtemp(join(tmpdir(), "rech-rtc-newer-"));
+  await mkdir(join(newerRoot, "secret-rules"));
+  for (const name of MODULES) await copyFile(join(import.meta.dir, name), join(newerRoot, name));
+  await symlink(join(import.meta.dir, "node_modules"), join(newerRoot, "node_modules"), "junction");
+  await writeFile(join(newerRoot, "package.json"), JSON.stringify({ name: "rechrome", version: "1.61.0", type: "module" }));
   await writeFile(join(root, "fake-cli.ts"), `
     const session = process.argv.find(a => a.startsWith('-s='))?.slice(3);
     // A live session, as the daemon sees one: a socket file named after it.
     require('fs').writeFileSync(require('path').join(process.env.PLAYWRIGHT_SOCKETS_DIR, 'cli', session + '.sock'), '');
+    if (process.argv.includes('type')) {
+      const boundary = process.argv.indexOf('--');
+      if (boundary !== -1) console.log('typed-digest=' + require('crypto').createHash('sha256').update(process.argv.slice(boundary+1).join(' ')).digest('hex'));
+    }
+    if (process.argv.includes('tab-list')) console.log('- 0: (current) [Editor](https://fixture.example/editor)');
+    if (process.argv.includes('run-code')) {
+      const script = require('fs').readFileSync(process.argv[process.argv.indexOf('--filename')+1], 'utf8');
+      const file = script.match(/await input[.]setInputFiles[(](".*?")[)]/);
+      if (file) console.log('received-sha256=' + require('crypto').createHash('sha256').update(require('fs').readFileSync(JSON.parse(file[1]))).digest('hex'));
+    }
     if (process.argv.includes('screenshot')) {
       require('fs').mkdirSync('.playwright-cli', { recursive: true });
       const name = '.playwright-cli/shot-' + Date.now() + '.png';
@@ -58,8 +75,8 @@ test("share new → connect → drive → session ls → reuse refused → appro
   const hostEnv = { ...baseEnv, HOME: root, USERPROFILE: root, RECH_ICE_SERVERS: "[]", PLAYWRIGHT_SOCKETS_DIR: join(root, "socks"), RECHROME_URL: `http://127.0.0.1:${mgmtPort}/#key=${mgmt.key}`, PLAYWRIGHT_CLI: `${process.execPath} ${join(root, "fake-cli.ts")}` };
   const daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   cleanups.push(() => { daemon.kill(); });
-  const rech = async (args: string[], env: Record<string, string | undefined>, cwd = root) => {
-    const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...args], { cwd, env: { ...baseEnv, RECH_ICE_SERVERS: "[]", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const rech = async (args: string[], env: Record<string, string | undefined>, cwd = root, pkg = root) => {
+    const proc = Bun.spawn([process.execPath, join(pkg, "rechrome.ts"), ...args], { cwd, env: { ...baseEnv, RECH_ICE_SERVERS: "[]", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     return { code, stdout, stderr };
   };
@@ -106,6 +123,7 @@ test("share new → connect → drive → session ls → reuse refused → appro
   const viewed = await pageView(inviteToken);
   if (viewed.state !== "online") throw new Error(`invite page: ${JSON.stringify(viewed)}`);
   expect(viewed.info.share).toBe("alice");
+  expect(viewed.info).toMatchObject({ version: "1.60.0", protocol: 1 });
   expect(viewed.info.invite).toMatchObject({ state: "open", used: 0, maxDevices: 1 });
   expect(viewed.info.profileInfo).toEqual([{ key: "qa", name: "", registered: true }]);
   expect(viewed.info.sessions).toEqual([]);
@@ -118,6 +136,23 @@ test("share new → connect → drive → session ls → reuse refused → appro
   expect(saved).toContain("?profile=qa");
   expect(saved).not.toContain(link.split("#")[1]);              // the device has its own credential
 
+  async function verifyUpload(home: string, size: number) {
+    const bytes = Buffer.alloc(size, 42);
+    bytes.write("GIF89a");
+    const path = join(home, "editor.gif");
+    await writeFile(path, bytes);
+    const receipt = await rech(["upload", path, "--paste"], clientEnv(home), home);
+    expect(receipt.code).toBe(0);
+    expect(receipt.stdout).toContain("received-sha256=" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+  }
+  for (const text of ["- GitHub：https://example.com", "-s=literal", "--isolate=literal"]) {
+    const typed = await rech(["type", ...(text.startsWith("- ") ? [] : ["--"]), text], clientEnv(client), client);
+    expect(typed.code).toBe(0);
+    expect(typed.stdout).toContain("typed-digest=" + new Bun.CryptoHasher("sha256").update(text).digest("hex"));
+  }
+  await verifyUpload(client, 162 * 1024);
+  await verifyUpload(client, 348 * 1024);
+  await verifyUpload(client, 11 * 1024 * 1024);
   // Browser commands go through the local bridge, as this device, in its own session namespace.
   const tabs = await rech(["tab-list"], clientEnv(client), client);
   expect(tabs.stdout).toContain("Profile: QA");
@@ -129,6 +164,16 @@ test("share new → connect → drive → session ls → reuse refused → appro
   expect(sessions.stdout).toContain("default");
   const status = await rech(["status"], clientEnv(client), client);
   expect(status.stdout).toContain("via:      WebRTC through");
+  // Versions over WebRTC: status names both; a newer rech names the host's once, with what to do.
+  expect(status.stdout).toContain("version:  rechrome 1.60.0 (the daemon and this rech)");
+  expect(sessions.stdout).toMatch(/^login\s.*\s1\.60\.0\s/m);
+  const newer = await rech(["tab-list"], clientEnv(client), client, newerRoot);
+  expect(newer.stdout).toContain("Profile: QA");
+  expect(newer.stderr).toContain(`[rech] the rech daemon of this share (WebRTC via 127.0.0.1:${relay.port}) runs rechrome 1.60.0, older than this rech (1.61.0). Ask its owner to update it: rech upgrade, then restart its daemon.`);
+  expect((await rech(["tab-list"], clientEnv(client), client, newerRoot)).stderr).not.toContain("runs rechrome 1.60.0");
+  // The host's log says it from its side: a client elsewhere is newer, so this machine is behind.
+  const hostLogs = (await Promise.all((await readdir(join(root, ".rechrome", "logs"))).map(f => readFile(join(root, ".rechrome", "logs", f), "utf8")))).join("");
+  expect(hostLogs.match(/a client runs rechrome 1\.61\.0, newer than this daemon \(1\.60\.0\): update rechrome here \(rech upgrade\), then restart the daemon/g)).toHaveLength(1);
   expect(status.stdout).toMatch(/share:    alice, device \S+ \(\w+\), expires \d{4}-/);
   const profiles = await rech(["profile"], clientEnv(client), client);
   expect(profiles.stdout).toContain('share "alice" gives you');
@@ -156,6 +201,8 @@ test("share new → connect → drive → session ls → reuse refused → appro
   expect(ls.stdout).toMatch(/alice\s+qa\s+webrtc-127-0-0-1\s+1\/1/);
   const devices = await rech(["share", "devices", "alice"], hostEnv);
   expect(devices.stdout).toContain("yes");
+  // The device's rechrome, as its last command said (the newer rech above).
+  expect(devices.stdout).toMatch(/\syes\s+1\.61\.0\s/);
 
   // Revoke: the device stops working right away (the daemon reloads within a second).
   expect((await rech(["share", "revoke", "alice"], hostEnv)).code).toBe(0);
@@ -246,6 +293,7 @@ test("share new → connect → drive → session ls → reuse refused → appro
   await Bun.sleep(1200);
   const approved = await rech(["tab-list"], clientEnv(client2), client2);
   expect(approved.stdout).toContain("Profile: Personal");
+  await verifyUpload(client2, 11 * 1024 * 1024);
   // Files a device produces are its own: they download for it, but another device of another
   // share on the same profile can't fetch them by path.
   const shot = await rech(["screenshot"], clientEnv(client2), client2);

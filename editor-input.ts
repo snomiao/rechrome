@@ -1,0 +1,140 @@
+// Normalize text operands before any forwarding layer can reinterpret them as options.
+// All offsets in -- separated input belong to the editor, including session-shaped strings.
+import yargs from "yargs";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { UploadResult } from "./scoped-upload.ts";
+
+export function sessionArgs(argv: readonly string[]) {
+  const options: string[] = [], args: string[] = [];
+  let literal = false;
+  for (const arg of argv) {
+    if (arg === "--") literal = true;
+    if (!literal && /^-s=[a-zA-Z0-9_-]{1,64}$/.test(arg)) options.push(arg);
+    else args.push(arg);
+  }
+  return {options, args};
+}
+
+export function pasteHelp(argv: readonly string[]): string | undefined {
+  const [command, ...rest] = sessionArgs(argv).args;
+  if (command !== "paste") return;
+  for (const arg of rest) {
+    if (arg === "--") return;
+    if (arg === "--help" || arg === "-h") return [
+      "Usage: rech paste [--markdown] [--] <text>",
+      "       rech paste [--markdown] < input.txt",
+      "",
+      "Paste into the focused editor. --markdown also supplies text/markdown.",
+      "Use -- to paste literal option text, for example: rech paste -- --help",
+    ].join("\n");
+  }
+}
+
+// Only declared options acquire option semantics. Everything following -- stays positional.
+function commandParser(rest: readonly string[]) {
+  // A dash followed by whitespace (a Markdown bullet) is a literal token, even without --.
+  // Prefix only those literals while yargs parses options; preserve every original byte.
+  const marker = "\u0001";
+  const end = rest.indexOf("--");
+  const argv = rest.map((a,i) => (end < 0 || i < end) && (/^-\s/.test(a) || a === "-" || a.startsWith(marker)) ? marker + a : a);
+  return yargs(argv).exitProcess(false).showHelpOnFail(false).help(false).version(false).strictOptions()
+    .parserConfiguration({"short-option-groups":false,"parse-numbers":false,"parse-positional-numbers":false,
+      "camel-case-expansion":false,"boolean-negation":false,"populate--":true})
+    .fail(() => { throw Error("Unknown editor option. Use -- before option-shaped text."); });
+}
+
+function operands(p: ReturnType<ReturnType<typeof commandParser>["parseSync"]>) {
+  return [...p._.map(v => String(v).replace(/^\u0001/, "")), ...((p["--"] ?? []) as string[])];
+}
+
+const scopedOptions: Record<string, {booleans?: string[]; strings?: string[]}> = {
+  screenshot:{booleans:["full-page"]}, console:{booleans:["clear"]},
+  "fill-secret":{booleans:["submit","totp"],strings:["allow-domain"]},
+  "read-secret":{strings:["allow-domain"]}, "read-cookie":{strings:["allow-domain"]},
+  "read-storage":{strings:["allow-domain","goto"]}, "read-headers":{strings:["allow-domain","seconds","goto"]},
+  network:{booleans:["json"]}, record:{strings:["seconds","max-seconds","fps","quality","filename","format"]},
+};
+const internal = new Set(["record","upload","fill-secret","read-secret","read-cookie","read-storage","read-headers","network"]);
+
+export function scopedWire(args: readonly string[]): string[] {
+  const editor = parseEditor(args);
+  if (editor) {
+    if (editor.submit) throw Error("CLI option overrides are unavailable on profile-scoped listeners");
+    return editorWire(editor);
+  }
+  const [command,...tail] = args;
+  const parser = commandParser(tail);
+  const spec = Object.hasOwn(scopedOptions,command!) ? scopedOptions[command!]! : {};
+  for (const key of spec.booleans ?? []) parser.option(key,{type:"boolean"});
+  for (const key of spec.strings ?? []) parser.option(key,{type:"string",requiresArg:true});
+  const parsed = parser.parseSync();
+  const values = operands(parsed);
+  const options: string[] = [];
+  for (const key of spec.booleans ?? []) if (parsed[key] === true) options.push("--" + key);
+  for (const key of spec.strings ?? []) {
+    const item = parsed[key];
+    if (item !== undefined) for (const v of Array.isArray(item) ? item : [item]) options.push("--" + key + "=" + v);
+  }
+  const needsBoundary = values.some(v => v.startsWith("-"));
+  // Daemon-owned commands have their own wire schemas. A positional may never turn into a
+  // second option when those handlers subsequently read the canonical arguments.
+  if (needsBoundary && internal.has(command!)) throw Error("Invalid positional for this command");
+  return needsBoundary ? [command!, ...options, "--", ...values] : [command!, ...values, ...options];
+}
+
+export type EditorArgs = { command: "type" | "fill" | "paste"; values: string[]; submit: boolean; markdown: boolean };
+export function parseEditor(args: readonly string[]): EditorArgs | undefined {
+  const [command,...rest] = args;
+  if (command !== "type" && command !== "fill" && command !== "paste") return;
+  const parser = commandParser(rest);
+  if (command === "paste") parser.option("markdown",{type:"boolean"});
+  else parser.option("submit",{type:"boolean"});
+  const p = parser.parseSync();
+  const values = operands(p);
+  const count = command === "fill" ? 2 : 1;
+  if (values.length !== count) throw Error(`Usage: rech ${command} ${command === "fill" ? "<ref> " : ""}[--] <text>`);
+  return { command, values, submit:p.submit === true, markdown:p.markdown === true };
+}
+
+export function editorWire(e: EditorArgs) {
+  return [e.command, ...(e.submit ? ["--submit"] : []), ...(e.markdown ? ["--markdown"] : []),
+    ...(e.values.some(v => v.startsWith("-")) ? ["--"] : []), ...e.values];
+}
+
+/** Dispatch textual paste in the focused frame. Chrome supplies the editing fallback, so the
+ * session never reads, writes or requests permission for the operating system clipboard. */
+export function pasteScript(text: string, markdown: boolean): string {
+  return `async page => {
+    let frame = page.mainFrame();
+    for (const candidate of page.frames()) {
+      if (await candidate.evaluate(() => document.hasFocus() && !!document.activeElement &&
+        !['IFRAME','FRAME'].includes(document.activeElement.tagName)).catch(() => false)) { frame = candidate; break; }
+    }
+    const handled = await frame.evaluate(({text,markdown}) => {
+      const el = document.activeElement;
+      if (!el) throw Error('Focus the editor before pasting.');
+      const dt = new DataTransfer();
+      dt.setData('text/plain',text);
+      if (markdown) dt.setData('text/markdown',text);
+      if (!el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true,composed:true}))) return true;
+      if (!(el.isContentEditable || el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement))
+        throw Error('Focus an editable field before pasting.');
+      return false;
+    }, ${JSON.stringify({text,markdown})});
+    if (!handled) await page.keyboard.insertText(${JSON.stringify(text)});
+  }`;
+}
+
+export async function pasteIntoPage(e: EditorArgs, run: (args:string[])=>Promise<UploadResult>): Promise<UploadResult> {
+  const dir = await mkdtemp(join(tmpdir(),"rech-paste-"));
+  try {
+    const path = join(dir,"paste.js");
+    await writeFile(path,pasteScript(e.values[0]!, e.markdown),{flag:"wx",mode:0o600});
+    const result = await run(["run-code","--filename",path]);
+    if (result.status || /^### Error\b/m.test(result.stdout))
+      return {status:1, stdout:"",stderr:"Paste failed. Focus the target editor and retry.\n"};
+    return {status:0, stdout:"Pasted into the focused editor.\n",stderr:""};
+  } finally { await rm(dir,{recursive:true,force:true}); }
+}

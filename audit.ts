@@ -118,13 +118,16 @@ const clip = (s: string, n: number) => [...s].length > n ? [...s].slice(0, n).jo
  */
 export function auditArgs(args: readonly string[]): { args: string[]; typedValues: string[] } {
   const cmd = args[0] ?? "";
+  if (cmd === "paste") return {args:["paste"], typedValues:args.slice(1) as string[]};
   const typedAt = TYPED_AT[cmd];
+  let literal = false;
   const typedValues: string[] = [];
   const out: string[] = cmd ? [cmd] : [];
   let positional = 0;
   for (const raw of args.slice(1)) {
     const a = String(raw);
-    const opt = /^--?([A-Za-z][\w-]*)(=([\s\S]*))?$/.exec(a);
+    if (a === "--" && !literal) { literal = true; out.push(a); continue; }
+    const opt = !literal && /^--?([A-Za-z][\w-]*)(=([\s\S]*))?$/.exec(a);
     if (opt) {
       const [, name, eq, value] = opt;
       if (!eq) out.push(a);

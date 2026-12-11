@@ -64,8 +64,18 @@ pub fn may_redact(text: &[u16]) -> bool {
 }
 
 /// Finds `bun` as the command's `#!/usr/bin/env bun` line would: on PATH.
+/// On Windows as the hand-back starts it (js_fallback's find_program): in
+/// each directory of PATH, with each extension of PATHEXT a program can be
+/// started from (.com, .exe, .bat, .cmd), in small letters.
 pub fn find_bun() -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".to_string());
+        let extensions: Vec<String> = pathext.split(';').filter(|ext| [".com", ".exe", ".bat", ".cmd"].iter().any(|known| ext.eq_ignore_ascii_case(known))).map(str::to_ascii_lowercase).collect();
+        return std::env::split_paths(&path).filter(|dir| !dir.as_os_str().is_empty()).find_map(|dir| extensions.iter().map(|ext| dir.join(format!("bun{ext}"))).find(|file| file.is_file()));
+    }
+    #[cfg(not(windows))]
     std::env::split_paths(&path).map(|dir| dir.join("bun")).find(|file| {
         #[cfg(unix)]
         {
@@ -83,7 +93,14 @@ pub fn find_bun() -> Option<std::path::PathBuf> {
 /// in the package; `None` if the helper fails.
 pub fn redact_all(bun: &Path, root: &Path, texts: &[Vec<u16>]) -> Option<Vec<Vec<u16>>> {
     let input = format!("[{}]", texts.iter().map(|t| quote_ascii(t)).collect::<Vec<_>>().join(","));
-    let mut child = Command::new(bun)
+    let mut command = Command::new(bun);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console window for the helper.
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
         .arg("--no-env-file")
         .arg(root.join("redact-stdio.ts"))
         .current_dir(root)

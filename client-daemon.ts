@@ -6,6 +6,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { roomOf } from "./secret.ts";
 import { WebrtcClient } from "./webrtc.ts";
+import { PROTOCOL, peerVersionOf, type PeerVersion } from "./peer-version.ts";
 
 export const CLIENT_DAEMON_DIR = join(homedir(), ".rechrome");
 export const CLIENT_DAEMON_SOCK = join(CLIENT_DAEMON_DIR, "client-daemon.sock");
@@ -77,7 +78,8 @@ export class PersistentTransportPool {
   private httpAgents = new Map<string, HttpPoolEntry>();
   private rtcClients = new Map<string, RtcPoolEntry>();
 
-  constructor(private log: (m: string) => void = () => {}) {}
+  /** `me`: this rech's version and protocol, for the WebRTC hellos it makes. */
+  constructor(private log: (m: string) => void = () => {}, private me: PeerVersion = {}) {}
 
   private getAgents(origin: string): HttpPoolEntry {
     let entry = this.httpAgents.get(origin);
@@ -95,7 +97,7 @@ export class PersistentTransportPool {
     const key = `${roomOf(token)}\0${signal}`;
     let entry = this.rtcClients.get(key);
     if (!entry) {
-      const client = new WebrtcClient(token, signal, this.log);
+      const client = new WebrtcClient(token, signal, this.log, this.me);
       const created: RtcPoolEntry = { client, connecting: null, lastUsed: Date.now() };
       entry = created;
       client.onClose = () => {
@@ -264,7 +266,9 @@ function daemonFetchUrl(info: ClientDaemonInfo, pathname: string): { url: string
   return { url: `http://127.0.0.1:${info.port}${pathname}` };
 }
 
-export async function liveClientDaemon(infoPath = CLIENT_DAEMON_INFO): Promise<ClientDaemonInfo | null> {
+/** The running client daemon, if it answers, with the version and protocol it reports (none
+ *  from a client daemon older than that). */
+export async function liveClientDaemon(infoPath = CLIENT_DAEMON_INFO): Promise<(ClientDaemonInfo & { peer: PeerVersion }) | null> {
   const info = readClientDaemonInfo(infoPath);
   if (!info?.key || !info.pid) return null;
   try {
@@ -275,9 +279,15 @@ export async function liveClientDaemon(infoPath = CLIENT_DAEMON_INFO): Promise<C
     } as any);
     if (!res.ok) return null;
     const body = (await res.json()) as { ok?: boolean; pid?: number };
-    if (body?.ok && body.pid === info.pid) return info;
+    if (body?.ok && body.pid === info.pid) return { ...info, peer: peerVersionOf(body) };
   } catch {}
   return null;
+}
+
+/** Thrown when the running client daemon speaks another protocol: the caller sends directly
+ *  instead, and that daemon exits once idle. */
+export class ClientDaemonMismatch extends Error {
+  constructor(readonly peer: PeerVersion) { super(`the client daemon speaks protocol ${peer.protocol}, this rech ${PROTOCOL}`); }
 }
 
 export async function runClientDaemon(opts: {
@@ -288,6 +298,8 @@ export async function runClientDaemon(opts: {
   idleMs?: number;
   log?: (m: string) => void;
   onStop?: () => void;
+  /** This rech's version and protocol, which its health answer and WebRTC hellos carry. */
+  me?: PeerVersion;
 } = {}): Promise<{ info: ClientDaemonInfo; stop: () => void }> {
   const dir = opts.dir ?? CLIENT_DAEMON_DIR;
   const sockPath = opts.sockPath ?? join(dir, "client-daemon.sock");
@@ -302,13 +314,14 @@ export async function runClientDaemon(opts: {
   }
 
   const key = randomBytes(24).toString("base64url");
-  const pool = new PersistentTransportPool(log);
+  const me = opts.me ?? {};
+  const pool = new PersistentTransportPool(log, me);
   let lastUsed = Date.now();
 
   const handler = async (req: Request): Promise<Response> => {
     const u = new URL(req.url);
     if (u.pathname === "/__client_daemon") {
-      return Response.json({ ok: true, pid: process.pid });
+      return Response.json({ ok: true, pid: process.pid, ...me });
     }
     if (req.headers.get("authorization") !== `Bearer ${key}`) {
       return new Response("Unauthorized", { status: 401 });
@@ -373,8 +386,11 @@ export async function runClientDaemon(opts: {
   return { info, stop };
 }
 
+/** The running client daemon, else a new one. One that speaks another protocol (another rech
+ *  version's) is not used: ClientDaemonMismatch. One from before daemons said is used as always. */
 export async function spawnClientDaemon(entry: string[], infoPath = CLIENT_DAEMON_INFO): Promise<ClientDaemonInfo> {
   const existing = await liveClientDaemon(infoPath);
+  if (existing && existing.peer.protocol !== undefined && existing.peer.protocol !== PROTOCOL) throw new ClientDaemonMismatch(existing.peer);
   if (existing) return existing;
   mkdirSync(CLIENT_DAEMON_DIR, { recursive: true, mode: 0o700 });
   const logPath = join(CLIENT_DAEMON_DIR, "client-daemon.log");

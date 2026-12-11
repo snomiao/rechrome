@@ -5,10 +5,10 @@ import { createHash } from "crypto";
 import { join } from "path";
 
 const ROOT = join(import.meta.dir, "..");
-export const SOURCES = ["share-page-ui.ts", "share-page.ts", "share-client.ts", "invite-page.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "ui/src/refs.ts"];
+export const SOURCES = ["share-page-ui.ts", "share-page.ts", "share-client.ts", "invite-page.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "peer-version.ts", "ui/src/refs.ts"];
 export const BUNDLE = join(ROOT, "public", "share", "app.js");
 
-export const REQUEST_SOURCES = ["quick-share-page.ts", "quick-share-crypto.ts", "share-client.ts", "admin-client.ts", "rtc-channel.ts", "e2e.ts", "token.ts"];
+export const REQUEST_SOURCES = ["quick-share-page.ts", "quick-share-crypto.ts", "share-client.ts", "admin-client.ts", "rtc-channel.ts", "e2e.ts", "token.ts", "peer-version.ts"];
 export async function sourceHash(sources = SOURCES): Promise<string> {
   const hash = createHash("sha256");
   for (const name of sources) hash.update(name).update("\0").update(await Bun.file(join(ROOT, name)).text()).update("\0");
