@@ -1,11 +1,19 @@
-import { describe, test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from "fs";
+import { afterAll, describe, test, expect } from "bun:test";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { formatToken, newToken } from "./secret.ts";
 import { rechCli, localDaemonBase, shareLinkParts, listenerNextSteps, unknownCommandHint, notConnectedMessage, chooseShareListener, matchProfileLoosely, preferManagementListener, promptChoice, type RechHandlers } from "./rechrome.ts";
 import { applyIsolateArg, pickSessionName, rechSeparatorIndex as rechSep, isAudioInvocation, transportUrl } from "./rechrome.ts";
 import { isIsoSession } from "./serve.ts";
+
+const cliHome = mkdtempSync(join(tmpdir(), "rech-cli-"));
+afterAll(() => rmSync(cliHome, { recursive: true, force: true }));
+
+function cliEnv(env: Record<string, string | undefined>) {
+  const home = env.HOME ?? env.USERPROFILE ?? cliHome;
+  return { ...process.env, HOME: home, USERPROFILE: home, RECH_NO_CLIENT_DAEMON: "1", ...env };
+}
 
 test("audio preserves explicit scoped transports and recognizes leading profile/session flags", async () => {
   expect(isAudioInvocation(["audio","status"])).toBe(true);
@@ -183,7 +191,7 @@ test("`pw` (or `--` after a rech flag) separates rech's flags from verbatim play
 
 test("rech --version prints rechrome's version without contacting the daemon", async () => {
   const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, "--version"], {
-    env: { ...process.env, RECHROME_URL: "http://unused-key-0123456789@127.0.0.1:1" }, stdout: "pipe", stderr: "pipe",
+    env: cliEnv({ RECHROME_URL: "http://unused-key-0123456789@127.0.0.1:1" }), stdout: "pipe", stderr: "pipe",
   });
   const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   expect(code).toBe(0);
@@ -201,11 +209,12 @@ test("rech pw --version reaches playwright-cli, not rech", async () => {
   } });
   try {
     const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, "pw", "--version"], {
-      env: { ...process.env, RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` }, stdout: "pipe", stderr: "pipe",
+      env: cliEnv({ RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` }), stdout: "pipe", stderr: "pipe",
     });
     const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
     expect(code).toBe(0);
     expect(JSON.parse(stdout.trim())).toEqual(["--version"]);
+    expect(existsSync(join(cliHome, ".rechrome", "client-daemon.log"))).toBe(false);
   } finally { server.stop(true); }
 });
 
@@ -217,7 +226,7 @@ test("a large reply reaches a pipe whole (the client waits for stdout before exi
   } });
   try {
     const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, "pw", "--version"], {
-      env: { ...process.env, RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` }, stdout: "pipe", stderr: "pipe",
+      env: cliEnv({ RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` }), stdout: "pipe", stderr: "pipe",
     });
     // Read slowly, like a consumer that is busy, so the pipe fills before the client is done.
     await Bun.sleep(500);
@@ -235,7 +244,7 @@ test("a reader that stops early (| head) is not an error", async () => {
   } });
   try {
     const proc = Bun.spawn(["sh", "-c", `"$0" "$1" pw --version | head -c 5`, process.execPath, `${import.meta.dir}/rechrome.ts`], {
-      env: { ...process.env, RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` }, stdout: "pipe", stderr: "pipe",
+      env: cliEnv({ RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` }), stdout: "pipe", stderr: "pipe",
     });
     const [, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect(stdout).toBe("xxxxx");
@@ -250,7 +259,7 @@ test("a reader gone before a download says nothing; a download this machine cann
   } });
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "rech-download-")));
   try {
-    const env = { ...process.env, RECH_NO_CLIENT_DAEMON: "1", RECH_IDENTITY: "cwd", RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` };
+    const env = cliEnv({ RECH_IDENTITY: "cwd", RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789` });
     // bun emits the failed write as an 'error' event too; nothing reports it while the download runs.
     const gone = Bun.spawn(["sh", "-c", `"$0" "$1" screenshot | true`, process.execPath, `${import.meta.dir}/rechrome.ts`], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
     const [, goneErr] = await Promise.all([gone.exited, new Response(gone.stderr).text()]);
@@ -297,7 +306,7 @@ test("an unconfigured client is told both ways to connect, without a help dump",
 
 async function runRech(args: string[], env: Record<string, string | undefined>, stdin?: string) {
   const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, ...args], {
-    cwd: "/", env: { ...process.env, ...env }, stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe",
+    cwd: "/", env: cliEnv(env), stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe",
   });
   const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { code, stdout, stderr };
@@ -473,6 +482,7 @@ test("a non-daemon reply (e.g. a proxy 404 under the URL's path prefix) is repor
     expect(stderr).toContain("HTTP 404");
     expect(stderr).toContain("404 page not found");
     expect(stderr).not.toContain("JSON Parse error");
+    expect(existsSync(join(cliHome, ".rechrome", "client-daemon.log"))).toBe(false);
   } finally { server.stop(true); }
 });
 
@@ -510,7 +520,7 @@ test("status on a daemon host without oxmgr or pm2 reports it instead of throwin
   try {
     const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, "status"], {
       cwd: home, stdout: "pipe", stderr: "pipe",
-      env: { HOME: home, USERPROFILE: home, PATH: emptyPath, SYSTEMROOT: process.env.SYSTEMROOT ?? "", RECHROME_URL: "http://k@127.0.0.1:1/" },
+      env: { HOME: home, USERPROFILE: home, RECH_NO_CLIENT_DAEMON: "1", PATH: emptyPath, SYSTEMROOT: process.env.SYSTEMROOT ?? "", RECHROME_URL: "http://k@127.0.0.1:1/" },
     });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect(stderr).not.toContain("No daemon process manager found");
