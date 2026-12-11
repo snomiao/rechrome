@@ -2518,7 +2518,10 @@
       "after": [
         "sort -u <ROOT>/requests.log 2>/dev/null || true"
       ],
-      "handback": "a HOME with . or .. parts, which path.join resolves as text"
+      "handback": {
+        "linux": "a HOME with . or .. parts, which path.join resolves as text",
+        "darwin": "a HOME with . or .. parts, which path.join resolves as text"
+      }
     },
     {
       "name": "v1: HOME with a .. through a missing directory, a profile registry there",
@@ -2536,7 +2539,10 @@
       "after": [
         "sort -u <ROOT>/requests.log 2>/dev/null || true"
       ],
-      "handback": "a HOME with . or .. parts, which path.join resolves as text"
+      "handback": {
+        "linux": "a HOME with . or .. parts, which path.join resolves as text",
+        "darwin": "a HOME with . or .. parts, which path.join resolves as text"
+      }
     },
     {
       "name": "v1: HOME with a .. after a symbolic link",
@@ -2555,7 +2561,10 @@
       "after": [
         "sort -u <ROOT>/requests.log 2>/dev/null || true"
       ],
-      "handback": "a HOME with . or .. parts, which path.join resolves as text"
+      "handback": {
+        "linux": "a HOME with . or .. parts, which path.join resolves as text",
+        "darwin": "a HOME with . or .. parts, which path.join resolves as text"
+      }
     },
     {
       "name": "v1: HOME with //",
@@ -2573,7 +2582,10 @@
       "after": [
         "sort -u <ROOT>/requests.log 2>/dev/null || true"
       ],
-      "handback": "a HOME with . or .. parts, which path.join resolves as text"
+      "handback": {
+        "linux": "a HOME with . or .. parts, which path.join resolves as text",
+        "darwin": "a HOME with . or .. parts, which path.join resolves as text"
+      }
     },
     {
       "name": "v1: an answer without status",
@@ -6045,6 +6057,22 @@
       "setup": [
         "mkdir -p 'my dir é'"
       ],
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r8: USERPROFILE with a ..",
+      "args": [
+        "--version"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "USERPROFILE": "<ROOT>/missing/../home"
+      },
+      "handback": {
+        "win32": "a USERPROFILE that is not a drive's plain path (here . or .. parts, and / that the placeholder writes), which path.join would rewrite"
+      },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"
       ]

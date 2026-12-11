@@ -276,8 +276,10 @@ native("v1: a leading -- (bun takes it), then a typo", ["--", "clik"], withStub(
 local("v1: a leading -- before --version", ["--", "--version"]);
 back("v1: a leading -- alone", "rech's help is the JavaScript's", ["--"]);
 native("v1: two leading --", ["--", "--", "snapshot"]);
-// HOME is path.join()ed: `.` and `..` in it go back.
-const HOME_WHY = "a HOME with . or .. parts, which path.join resolves as text";
+// HOME is path.join()ed: `.` and `..` in it go back. On Windows rechrome's home is
+// USERPROFILE (os.homedir()), and HOME only says where bun looks for .bunfig.toml:
+// the binary answers these there, and the r8 case of USERPROFILE goes back.
+const HOME_WHY = { linux: "a HOME with . or .. parts, which path.join resolves as text", darwin: "a HOME with . or .. parts, which path.join resolves as text" };
 back("v1: HOME with a .. through a missing directory", HOME_WHY, ["snapshot"], {
   env: { PARITY_URL: null, HOME: "<ROOT>/missing/../h2", PARITY_FILL: "<ROOT>/h2/.rechrome/.env.local" },
   setup: [`mkdir -p <ROOT>/h2/.rechrome && printf 'RECHROME_URL=http://127.0.0.1:{port}/#key=${KEY}\\n' > <ROOT>/h2/.rechrome/.env.local`],
@@ -737,6 +739,7 @@ native("r8: a download named with a trailing space", ["screenshot"], shot("shot.
 native("r8: a download named NUL", ["screenshot"], shot("NUL"));
 native("r8: a download named con.png", ["screenshot"], shot("con.png"));
 native("r8: identity in a directory whose name has spaces and non-ASCII", ["snapshot"], { env: { PARITY_CD: "my dir \u00e9" }, setup: ["mkdir -p 'my dir \u00e9'"] });
+local("r8: USERPROFILE with a ..", ["--version"], { env: { USERPROFILE: "<ROOT>/missing/../home" }, handback: { win32: "a USERPROFILE that is not a drive's plain path (here . or .. parts, and / that the placeholder writes), which path.join would rewrite" } });
 const SMALL = { win32: "a variable rech reads, named in other letters: Windows takes it for the same variable, and what bun makes of that is not reproduced" };
 local("r8: rechrome_url in small letters", ["snapshot"], { env: { PARITY_URL: null, rechrome_url: `http://127.0.0.1:9/#key=${KEY}` }, handback: SMALL });
 native("r8: Rech_Identity in mixed letters", ["snapshot"], { env: { Rech_Identity: "cwd" }, handback: SMALL });
