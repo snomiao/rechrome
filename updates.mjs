@@ -1,4 +1,4 @@
-// rustify updates template v3. Copy this file into the package as
+// rustify updates template v4. Copy this file into the package as
 // `updates.mjs`, next to package.json, and list it in package.json "files".
 // Its Rust half is templates/updates/update_check.rs. The standard it
 // implements is rustify's docs/updates.md: levels U1 (tell the user), U3 (an
@@ -27,6 +27,10 @@
 // starts the check detached (it never installs inside the long-running
 // process) and tells "installed, runs from the next start" by the version
 // the process runs; level auto skips a version that is already on disk.
+//
+// v4 (from v3): on Windows the copy id comes from the long path
+// (fs.realpathSync.native, as Rust's canonicalize gives it), so a path with an
+// 8.3 short name (C:\Users\RUNNER~1\…) no longer splits one copy's state in two.
 //
 // v3 (from v2, rustify issue #98):
 // - Each copy keeps its own state (update-check-<copyId>.txt), so a project's
@@ -71,7 +75,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const TEMPLATE = "rustify updates template v3";
+export const TEMPLATE = "rustify updates template v4";
 export const DAY = 24 * 60 * 60 * 1000;
 
 const set = (v) => typeof v === "string" && v !== "";
@@ -136,13 +140,23 @@ export function childEnv(env = process.env) {
 
 // ─── state ────────────────────────────────────────────────────────────────
 
+/** The real path as the system gives it: on Windows with 8.3 short names expanded, as Rust's canonicalize has it. */
+function realpathNativeOr(p) {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return realpathOr(p);
+  }
+}
+
 /**
  * A short name for the copy at `root`, the same in update_check.rs: FNV-1a
  * (32 bits, hex) of its real path, with forward slashes, lower case on Windows.
  */
 export function copyId(root, platform = process.platform) {
   let h = 0x811c9dc5;
-  for (const byte of new TextEncoder().encode(normal(realpathOr(root), platform === "win32"))) {
+  const real = platform === "win32" ? realpathNativeOr(root) : realpathOr(root);
+  for (const byte of new TextEncoder().encode(normal(real, platform === "win32"))) {
     h = Math.imul(h ^ byte, 0x01000193) >>> 0;
   }
   return h.toString(16).padStart(8, "0");

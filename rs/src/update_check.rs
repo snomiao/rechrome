@@ -1,4 +1,4 @@
-//! rustify updates template v3 — copy into the crate as `src/update_check.rs`,
+//! rustify updates template v4 — copy into the crate as `src/update_check.rs`,
 //! and templates/updates/updates.mjs into the package as `updates.mjs`, next
 //! to package.json (listed in its "files"). The standard it implements is
 //! rustify's docs/updates.md: levels U1 (tell the user), U3 (`upgrade`) and
@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const TEMPLATE: &str = "rustify updates template v3";
+pub const TEMPLATE: &str = "rustify updates template v4";
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// docs/updates.md: `Notify` is U1 (with U3's `upgrade`), `Auto` is U4.
@@ -638,6 +638,27 @@ mod tests {
         assert!(due(&s, 999_999, hour), "a clock that went back makes it due");
         s.insert("attempted".to_string(), "2000000".to_string());
         assert!(!due(&s, 2_000_001, hour), "attempted counts, so a failing check is not retried every run");
+    }
+
+    /// The short (8.3) form of `dir`, from cmd's `%~s`; None where 8.3 names are off.
+    #[cfg(windows)]
+    fn short_name(dir: &Path) -> Option<String> {
+        use std::os::windows::process::CommandExt;
+        // raw_arg: cmd reads its line itself, not by the quoting rules args() follows.
+        let out = Command::new("cmd").raw_arg(format!("/c for %I in (\"{}\") do @echo %~sI", dir.display())).output().ok()?;
+        let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!short.is_empty() && !short.eq_ignore_ascii_case(&dir.display().to_string())).then_some(short)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_short_name_and_its_long_form_are_one_copy() {
+        let dir = std::env::temp_dir().join(format!("update-check-a-long-directory-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(short) = short_name(&dir) {
+            assert_eq!(copy_id(Path::new(&short), true), copy_id(&dir, true), "{short} vs {}", dir.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
