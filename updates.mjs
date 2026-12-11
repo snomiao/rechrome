@@ -1,4 +1,4 @@
-// rustify updates template v2. Copy this file into the package as
+// rustify updates template v3. Copy this file into the package as
 // `updates.mjs`, next to package.json, and list it in package.json "files".
 // Its Rust half is templates/updates/update_check.rs. The standard it
 // implements is rustify's docs/updates.md: levels U1 (tell the user), U3 (an
@@ -28,12 +28,24 @@
 // process) and tells "installed, runs from the next start" by the version
 // the process runs; level auto skips a version that is already on disk.
 //
+// v3 (from v2, rustify issue #98):
+// - Each copy keeps its own state (update-check-<copyId>.txt), so a project's
+//   copy no longer silences the global copy or shows it the wrong command.
+// - The background check, and every install, start in the state directory with
+//   only the variables they need (`childEnv`): a project's .env, which bun
+//   loads from the working directory, and keys or tokens never reach them.
+// - `upgrade` waits for a background install that holds the install lock,
+//   rather than installing beside it.
+// - No checks under sudo (SUDO_USER set): root would write into the user's cache.
+// - A failed spawn of the background check can no longer end the command.
+// - `isUpgrade(args)` reads `upgrade` as the JavaScript sees it, `--` dropped.
+//
 // The level comes from <TOOL>_UPDATES=off|notify|auto, else the project's
 // default. Updates are off when <TOOL>_NO_UPDATE_NOTIFIER or
-// NO_UPDATE_NOTIFIER is set, in CI, and when NODE_ENV is "test".
+// NO_UPDATE_NOTIFIER is set, in CI, when NODE_ENV is "test", and under sudo.
 //
-// State lives in <cache>/<tool>/update-check.txt as key=value lines, so the
-// Rust half reads it with no JSON parser:
+// State lives in <cache>/<tool>/update-check-<copyId>.txt as key=value lines,
+// so the Rust half reads it with no JSON parser:
 //   attempted, checked   when a check last started / last succeeded (ms)
 //   latest               the registry's `latest` version
 //   deprecated           the deprecation message of `deprecatedVersion`
@@ -59,7 +71,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const TEMPLATE = "rustify updates template v2";
+export const TEMPLATE = "rustify updates template v3";
 export const DAY = 24 * 60 * 60 * 1000;
 
 const set = (v) => typeof v === "string" && v !== "";
@@ -82,20 +94,70 @@ export function level(tool, fallback = "notify", env = process.env) {
   const T = envName(tool);
   if (inCI(env) || env.NODE_ENV === "test") return "off";
   if (set(env.NO_UPDATE_NOTIFIER) || set(env[`${T}_NO_UPDATE_NOTIFIER`])) return "off";
+  // Under sudo, root would write the state into the user's cache, which the
+  // user's own runs then cannot update.
+  if (set(env.SUDO_USER)) return "off";
   const chosen = (env[`${T}_UPDATES`] ?? "").trim().toLowerCase();
   if (chosen === "off" || chosen === "notify" || chosen === "auto") return chosen;
   return fallback;
 }
 
+/** Whether a command line (without the program) is `upgrade`, as the JavaScript reads it: bun drops a leading `--`. */
+export function isUpgrade(args) {
+  const a = args[0] === "--" ? args.slice(1) : args;
+  return String(a[0] ?? "").toLowerCase() === "upgrade";
+}
+
+// The variables the background check and the package manager get: the
+// switches, where the cache and the installs are, the npm, bun and pnpm
+// settings and proxies, and what a runtime and a version manager's shim need
+// to start. update_check.rs has the same lists.
+const PASS_EXACT = new Set(
+  (
+    "CI CONTINUOUS_INTEGRATION GITHUB_ACTIONS GITLAB_CI BUILDKITE TF_BUILD JENKINS_URL NODE_ENV NO_UPDATE_NOTIFIER " +
+    "HOME USERPROFILE HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA PROGRAMDATA TMPDIR TEMP TMP LANG USER LOGNAME " +
+    "PATH PATHEXT SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PNPM_HOME N_PREFIX " +
+    "HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR"
+  ).split(" "),
+);
+const PASS_PREFIX = ["XDG_", "LC_", "NPM_CONFIG_", "BUN_INSTALL", "BUN_CONFIG_", "COREPACK_", "VOLTA_", "ASDF_", "MISE_", "FNM_", "NVM_", "NODENV_"];
+const PASS_SUFFIX = ["_UPDATES", "_NO_UPDATE_NOTIFIER"];
+
+/** Whether the variable `name` reaches the background check and the package manager. */
+export function passes(name) {
+  const n = name.toUpperCase();
+  return PASS_EXACT.has(n) || PASS_PREFIX.some((p) => n.startsWith(p)) || PASS_SUFFIX.some((s) => n.endsWith(s));
+}
+
+/** `env` without what the background check and the package manager must not get. */
+export function childEnv(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([k, v]) => v !== undefined && passes(k)));
+}
+
 // ─── state ────────────────────────────────────────────────────────────────
 
-/** <cache>/<tool>/update-check.txt: %LOCALAPPDATA% on Windows, else $XDG_CACHE_HOME or ~/.cache. */
-export function stateFile(tool, env = process.env, platform = process.platform) {
+/**
+ * A short name for the copy at `root`, the same in update_check.rs: FNV-1a
+ * (32 bits, hex) of its real path, with forward slashes, lower case on Windows.
+ */
+export function copyId(root, platform = process.platform) {
+  let h = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(normal(realpathOr(root), platform === "win32"))) {
+    h = Math.imul(h ^ byte, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+/**
+ * <cache>/<tool>/update-check-<copyId>.txt (update-check.txt without `root`):
+ * %LOCALAPPDATA% on Windows, else $XDG_CACHE_HOME or ~/.cache.
+ */
+export function stateFile(tool, env = process.env, platform = process.platform, root = null) {
   const base =
     platform === "win32"
       ? env.LOCALAPPDATA || path.join(env.USERPROFILE || homedir(), "AppData", "Local")
       : env.XDG_CACHE_HOME || path.join(env.HOME || homedir(), ".cache");
-  return path.join(base, tool, "update-check.txt");
+  return path.join(base, tool, root ? `update-check-${copyId(root, platform)}.txt` : "update-check.txt");
 }
 
 export function readState(file) {
@@ -393,7 +455,7 @@ export async function check({
   timeout = 5000,
   fetchImpl = globalThis.fetch,
 }) {
-  const file = stateFile(tool, env);
+  const file = stateFile(tool, env, process.platform, root);
   const state = readState(file);
   state.attempted = String(now);
   writeState(file, state);
@@ -439,29 +501,54 @@ export async function check({
   return state;
 }
 
-/** true, an error message, or null when another install holds the lock. */
-function installInBackground(install, spec, file, env) {
+const LOCK_STALE = 10 * 60 * 1000;
+
+/** Takes `<file>.install-lock`: its descriptor, or null while another install holds it (a lock older than ten minutes is stale). */
+function takeLock(file) {
   const lock = `${file}.install-lock`;
   try {
-    const age = Date.now() - statSync(lock).mtimeMs;
-    if (age < 10 * 60 * 1000) return null;
+    if (Date.now() - statSync(lock).mtimeMs < LOCK_STALE) return null;
     unlinkSync(lock);
   } catch {}
-  let fd;
   try {
-    fd = openSync(lock, "wx");
+    mkdirSync(path.dirname(lock), { recursive: true });
+    return openSync(lock, "wx");
   } catch {
     return null;
   }
+}
+
+function dropLock(file, fd) {
   try {
-    const [cmd, ...args] = installCommand(install.manager, spec).split(" ");
-    const r = spawnSync(cmd, args, { stdio: "ignore", shell: process.platform === "win32", timeout: 5 * 60 * 1000, windowsHide: true, env });
-    return r.status === 0 ? true : `${cmd} exited with ${r.status ?? r.signal ?? r.error?.message}`;
-  } finally {
     closeSync(fd);
-    try {
-      unlinkSync(lock);
-    } catch {}
+  } catch {}
+  try {
+    unlinkSync(`${file}.install-lock`);
+  } catch {}
+}
+
+/** Runs the package manager from the state directory, with only `childEnv`. */
+function runInstall(install, spec, file, env, stdio) {
+  const [cmd, ...args] = installCommand(install.manager, spec).split(" ");
+  return spawnSync(cmd, args, {
+    stdio,
+    shell: process.platform === "win32",
+    timeout: 5 * 60 * 1000,
+    windowsHide: true,
+    cwd: path.dirname(file),
+    env: childEnv(env),
+  });
+}
+
+/** true, an error message, or null when another install holds the lock. */
+function installInBackground(install, spec, file, env) {
+  const fd = takeLock(file);
+  if (fd === null) return null;
+  try {
+    const r = runInstall(install, spec, file, env, "ignore");
+    return r.status === 0 ? true : `${installCommand(install.manager, spec).split(" ")[0]} exited with ${r.status ?? r.signal ?? r.error?.message}`;
+  } finally {
+    dropLock(file, fd);
   }
 }
 
@@ -484,12 +571,19 @@ export function noticeFor({ tool, current, state }) {
   return lines.join("\n");
 }
 
-/** Starts `updates.mjs check …` with `runtime`, detached: the command does not wait for it. */
+/**
+ * Starts `updates.mjs check …` with `runtime`, detached: the command does not
+ * wait for it. It starts in the state directory, with only `childEnv`.
+ */
 export function spawnCheck({ runtime, script, pkg, tool, current, root, auto, env = process.env }) {
   try {
+    const dir = path.dirname(stateFile(tool, env, process.platform, root));
+    mkdirSync(dir, { recursive: true });
     const args = [script, "check", "--package", pkg, "--tool", tool, "--current", current, "--root", root];
     if (auto) args.push("--auto");
-    spawn(runtime, args, { detached: true, stdio: "ignore", windowsHide: true, env }).unref();
+    const child = spawn(runtime, args, { detached: true, stdio: "ignore", windowsHide: true, cwd: dir, env: childEnv(env) });
+    child.on("error", () => {});
+    child.unref();
   } catch {}
 }
 
@@ -507,7 +601,7 @@ export function onStart({ pkg, tool, from, level: fallback = "notify", interval 
     if (!installedCopy(root)) return;
     const current = versionAt(root);
     if (!current) return;
-    const file = stateFile(tool, env);
+    const file = stateFile(tool, env, process.platform, root);
     const state = readState(file);
     if (due(state, Date.now(), interval)) {
       writeState(file, { ...state, attempted: String(Date.now()) });
@@ -543,7 +637,7 @@ export function watch({ pkg, tool, from, level: fallback = "notify", interval = 
   const root = packageRoot(from, pkg);
   const running = root && versionAt(root);
   if (level(tool, fallback, env) === "off" || !installedCopy(root) || !running) return () => {};
-  const file = stateFile(tool, env);
+  const file = stateFile(tool, env, process.platform, root);
   let last = "";
   const tick = () => {
     try {
@@ -587,6 +681,7 @@ export async function upgrade({
   out = process.stdout,
   err = process.stderr,
   fetchImpl = globalThis.fetch,
+  lockWait = 5 * 60 * 1000,
 }) {
   const say = (s) => out.write(`${s}\n`);
   const warn = (s) => err.write(`${s}\n`);
@@ -639,16 +734,40 @@ export async function upgrade({
     warn(`${tool} upgrade: ${path.dirname(install.root)} is not writable by you. Run: ${command}`);
     return 1;
   }
-  warn(`Running: ${command}`);
-  const [cmd, ...rest] = command.split(" ");
-  const r = spawnSync(cmd, rest, { stdio: "inherit", shell: process.platform === "win32", env });
-  if (r.status === 0) {
-    // Installed: the notice of this run would only repeat it.
-    const file = stateFile(tool, env);
-    const now = readState(file);
-    writeState(file, { ...now, installed: to === "latest" ? state.latest ?? "" : to, notified: now.checked ?? "" });
+  // A background install of this copy holds the lock: wait for it, then see
+  // whether it already did the work.
+  const file = stateFile(tool, env, process.platform, root);
+  let fd = takeLock(file);
+  if (fd === null) {
+    warn(`${tool} upgrade: an update is being installed in the background; waiting for it…`);
+    const until = Date.now() + lockWait;
+    while (fd === null && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(10, lockWait / 50))));
+      fd = takeLock(file);
+    }
+    if (fd === null) {
+      warn(`${tool} upgrade: the background install is still running; try again in a few minutes, or run: ${command}`);
+      return 1;
+    }
+    const onDisk = versionAt(root);
+    if (to === "latest" && reached && onDisk && compareVersions(onDisk, state.latest) >= 0) {
+      dropLock(file, fd);
+      say(`${tool} ${onDisk} is installed; it runs from the next start.`);
+      return 0;
+    }
   }
-  return r.status ?? 1;
+  try {
+    warn(`Running: ${command}`);
+    const r = runInstall(install, `${pkg}@${to}`, file, env, "inherit");
+    if (r.status === 0) {
+      // Installed: the notice of this run would only repeat it.
+      const now = readState(file);
+      writeState(file, { ...now, installed: to === "latest" ? state.latest ?? "" : to, notified: now.checked ?? "" });
+    }
+    return r.status ?? 1;
+  } finally {
+    dropLock(file, fd);
+  }
 }
 
 // ─── `node updates.mjs <check|upgrade> …` ─────────────────────────────────

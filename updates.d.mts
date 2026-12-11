@@ -1,4 +1,4 @@
-// rustify updates template v2: types for updates.mjs. Copy beside it as
+// rustify updates template v3: types for updates.mjs. Copy beside it as
 // `updates.d.mts` when the package's TypeScript imports updates.mjs.
 
 export type Level = "off" | "notify" | "auto";
@@ -13,8 +13,17 @@ export const DAY: number;
 export function envName(tool: string): string;
 export function inCI(env?: Env): boolean;
 export function level(tool: string, fallback?: Level, env?: Env): Level;
+/** Whether a command line (without the program) is `upgrade`, as the JavaScript reads it (a leading `--` dropped). */
+export function isUpgrade(args: string[]): boolean;
+/** Whether the variable `name` reaches the background check and the package manager. */
+export function passes(name: string): boolean;
+/** `env` with only the variables that pass. */
+export function childEnv(env?: Env): Record<string, string>;
 
-export function stateFile(tool: string, env?: Env, platform?: string): string;
+/** A short id for the copy at `root` (FNV-1a of its real path), the same as update_check.rs's `copy_id`. */
+export function copyId(root: string, platform?: string): string;
+/** <cache>/<tool>/update-check-<copyId>.txt, or update-check.txt without `root`. */
+export function stateFile(tool: string, env?: Env, platform?: string, root?: string | null): string;
 export function readState(file: string): State;
 export function writeState(file: string, state: State): void;
 export function due(state: State, now?: number, interval?: number): boolean;
@@ -89,4 +98,6 @@ export function upgrade(options: {
   out?: Writable;
   err?: Writable;
   fetchImpl?: typeof fetch;
+  /** How long to wait for a background install that holds the install lock (ms; 5 minutes). */
+  lockWait?: number;
 }): Promise<number>;
