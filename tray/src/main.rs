@@ -324,14 +324,19 @@ mod imp {
         };
         let c = (SIZE as f32 - 1.0) / 2.0;
         let radius = SIZE as f32 / 2.0 - 1.0;
-        let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+        // Temporary app artwork selected from the icon draft thread. Retain a
+        // small health badge so daemon status remains visible at a glance.
+        let mut rgba = include_bytes!("../a-cable.rgba").to_vec();
         for y in 0..SIZE {
             for x in 0..SIZE {
-                let dx = x as f32 - c;
-                let dy = y as f32 - c;
+                let dx = x as f32 - (c + 10.0);
+                let dy = y as f32 - (c + 10.0);
                 let dist = (dx * dx + dy * dy).sqrt();
-                let alpha = ((radius - dist) + 0.5).clamp(0.0, 1.0);
-                rgba.extend_from_slice(&[r, g, b, (alpha * 255.0) as u8]);
+                let alpha = ((radius / 4.0 - dist) + 0.5).clamp(0.0, 1.0);
+                if alpha > 0.0 {
+                    let offset = ((y * SIZE + x) * 4) as usize;
+                    rgba[offset..offset + 4].copy_from_slice(&[r, g, b, (alpha * 255.0) as u8]);
+                }
             }
         }
         Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).expect("valid RGBA")
@@ -346,15 +351,6 @@ mod imp {
             }
             (Some(p), Health::Down) => format!("rechrome: not running  {}:{}", p.host, p.port),
             (None, _) => "rechrome: not configured (run `rech setup`)".into(),
-        }
-    }
-
-    fn title(health: Health) -> &'static str {
-        match health {
-            Health::Healthy => "rech ✓",
-            Health::Reachable => "rech ~",
-            Health::Down => "rech ✗",
-            Health::Unconfigured => "rech ?",
         }
     }
 
@@ -422,7 +418,6 @@ mod imp {
             if Some(health) != *last_health {
                 if let Some(t) = tray.as_ref() {
                     let _ = t.set_icon(Some(make_icon(health)));
-                    let _ = t.set_title(Some(title(health)));
                     let _ = t.set_tooltip(Some(status_text(&parsed, health)));
                 }
                 *last_health = Some(health);
@@ -444,7 +439,6 @@ mod imp {
                     match TrayIconBuilder::new()
                         .with_menu(Box::new(menu.clone()))
                         .with_tooltip(status_text(&parsed, health))
-                        .with_title(title(health))
                         .with_icon(make_icon(health))
                         .build()
                     {
