@@ -3,6 +3,7 @@ import { receiveUpload, readRequestJson, reapInputFiles } from "./scoped-upload.
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
 import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
+import { effectiveGrant, originAllowed as shareOriginAllowed, originProblem, permissionDenial, type EffectiveGrant, type Perm } from "./share-perms.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
@@ -761,6 +762,8 @@ export async function serve() {
   // sockets and rooms. Reloaded with the shares below.
   let admin: AdminConfig = emptyAdmin();
   const sessionOwners = new Map<string, { owner: string; label: string; profile?: string; name: string; lastUsed: number; version?: string }>();
+  // The page each origin-limited share session was last seen on (share-perms.ts originProblem).
+  const sharePageUrls = new Map<string, string>();
   const inputRoot = join(RECH_DIR, "browser-inputs");
   const inputSessionLive = async (session: string) => {
     const paths = new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)]);
@@ -925,6 +928,7 @@ export async function serve() {
         return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, error: message }, { status: 403 });
       }
       const cred = presented && !safeEqual(presented, listener.key) ? credentialForBearer(shares, presented) : null;
+      let shareGrant: Extract<EffectiveGrant, { legacy: false }> | undefined;
       if (cred) {
         const route = reqUrl.pathname === "/ping" ? "ping" : reqUrl.pathname === "/redeem" ? "redeem" : "use";
         const denial = authorizeCredential(cred, listener.name, route);
@@ -938,6 +942,17 @@ export async function serve() {
         }
         if (cred.kind === "device") noteDeviceUse(cred);
         listener = { ...listener, key: presented, profiles: cred.share.profiles };
+        // A share with permissions (share-perms.ts) decides for itself: the listener's widening
+        // flags never reach it, so every flag gets the share's own explicit value. A share from
+        // before permissions keeps the listener's flags, as it always had.
+        if (cred.kind === "device") {
+          const grant = effectiveGrant(cred.share, cred.device);
+          if (!grant.legacy) {
+            shareGrant = grant;
+            const has = (p: Perm) => grant.perms.has(p);
+            listener = { ...listener, uploads: has("upload") ? (listener.uploads || undefined) : false, eval: has("eval"), readSecrets: has("read-secrets"), readCookies: has("read-cookies"), readHeaders: has("read-headers") };
+          }
+        }
       }
       const key = listener.key;
       const listenHost = listener.host;
@@ -1122,9 +1137,9 @@ export async function serve() {
             if (typeof body.env?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY === "string")
               body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY = resolveAllowedProfile(body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY, allowed, registry, chromeNames);
           }
-          // Page eval comes from the listener (every client on it) or from a share (just that
-          // share's devices, even when the listener itself does not allow eval).
-          const authorized = authorizeProfileCommand(listener, body, { eval: listener.eval === true || (cred?.kind === "device" && cred.share.eval === true) });
+          const authorized = authorizeProfileCommand(listener, body, shareGrant && cred?.kind === "device"
+            ? { perms: shareGrant.perms, deny: (perm, command) => permissionDenial(perm, command, cred.share, cred.device, shareGrant!) }
+            : undefined);
           scopedProfile = authorized.profile;
           body.args = authorized.args;
           const entry = registry[scopedProfile];
@@ -1200,6 +1215,12 @@ export async function serve() {
       const filteredArgs = editor ? editorWire(editor) : parsed.args;
       const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
       rec.session = namespacedSession;
+      // A share limited to some origins: refuse a navigation elsewhere, and any command on a page
+      // that has wandered off them (as last seen), until the device navigates back.
+      if (shareGrant?.origins && cred) {
+        const problem = originProblem(filteredArgs, shareGrant.origins, sharePageUrls.get(namespacedSession), cred.share.label);
+        if (problem) return Response.json({ status: 1, stdout: "", stderr: `[rech] ${problem}\n`, error: problem }, { status: 403 });
+      }
       rec.profile = scopedProfile ?? rec.profile ?? clientEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
       rec.client ??= clientName || undefined;
       // Track --isolate sessions so the idle-TTL reaper can close them later.
@@ -1614,6 +1635,19 @@ export async function serve() {
       if (withheld) { stdout = withholdSnapshots(stdout, withheld); stderr = withholdSnapshots(stderr, withheld); }
       log(`exit: ${status}${stdout.trim() ? ` | ${maskTyped(stdout.trim()).slice(0, 200)}` : ""}`);
       rec.url = pageUrlOf(rawOutput) ?? rec.url;
+      if (shareGrant?.origins) {
+        const seen = pageUrlOf(rawOutput);
+        if (seen) {
+          sharePageUrls.set(namespacedSession, seen);
+          if (sharePageUrls.size > 512) sharePageUrls.delete(sharePageUrls.keys().next().value!);
+          // The command took the page off the allowed origins (a link, a redirect): don't hand
+          // back what it shows there.
+          if (!shareOriginAllowed(seen, shareGrant.origins)) {
+            stdout = `[rech] The page moved to ${new URL(seen).hostname}, outside the origins share "${cred?.share.label}" is limited to; its output is withheld. Go back: rech go-back, or rech goto <allowed url>.\n`;
+            stderr = "";
+          }
+        }
+      }
 
       // Relay self-heal (see notes at SESSION_CLOSE_TIMEOUTS). A command that RETURNS usually
       // proves the relay answered — but NOT when the CLI short-circuited locally without ever

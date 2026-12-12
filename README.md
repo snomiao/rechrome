@@ -37,10 +37,11 @@ rechrome bundles a patched Playwright CLI built from [snomiao/playwright](https:
 - **A link to a profile is the whole profile**: every site it is signed in to, in every tab. One tab
   isn't a boundary: once a link can click and type, it can navigate that tab anywhere. Chrome shows
   "started debugging this browser" while a client is connected.
-- **Flags widen it.** `--eval` lets the link read page data and copy it out (copies survive a
-  revoke). `--read-secrets` (covering `rech read-secret` and `rech read-storage`), `--read-cookies`,
-  and `--read-headers` let credentials leave, so a signed-in session can keep working after you
-  revoke. Image uploads (`rech upload`) are on unless the host runs `rech listener set <listener> --no-uploads`.
+- **Permissions widen it.** `eval` lets the link read page data and copy it out (copies survive a
+  revoke). `read-secrets` (covering `rech read-secret` and `rech read-storage`), `read-cookies`,
+  and `read-headers` let credentials leave, so a signed-in session can keep working after you
+  revoke. A share has none of these unless you grant them to it
+  ([Share permissions](#share-permissions)); a listener's own key gets them from `rech listener set`.
 - **Admin access and the local management listener reach the whole computer**: any code, any file,
   every profile. They use their own keys and never go into a share link
   ([details](#the-settings-window-or-the-settings-page)).
@@ -262,12 +263,15 @@ rech status                                    # transport, share, device, expir
 | `--webrtc` · `--webrtc=<signal-url>` | WebRTC via `webrtc-default` (`rechrome.pages.dev`, best effort) or your own [signal server](docs/signal-selfhost.md) (`--signal` / `RECH_SIGNAL` sets default) |
 | `--lan` · `--tailscale` · `--via <listener,…>` | Direct HTTP on LAN · tailnet · existing listeners (`rech listener ls`); combine for multiple links |
 | `--devices <n>` · `--reusable` · `--approve` | Limit redeemed devices (default `1`) · reusable invite (`7d`, `100` devices) · hold new devices for `rech share approve` |
-| `--allow-eval` (`--eval`) | Off by default. Let this share's devices run `rech eval` (page JavaScript) in tabs of its profiles, even when the listener has no eval (`eval` under `LEVEL` in `rech share ls`). See the tradeoff under [Remote access](#remote-access) |
+| `--perms <preset>` · `--allow <perm,…>` · `--deny <perm,…>` | What the share's devices may do: `read-only`, `interact` (default) or `full`, plus or minus single permissions. See [Share permissions](#share-permissions) |
+| `--allow-eval` (`--eval`) | Same as `--allow eval`: page JavaScript for this share only, off by default |
+| `--origin <host>` · `--perm-expires <dur>` | Keep the share's tabs on these sites · end the high-risk grants (`eval`, `read-*`) after `2h`, `1d`… |
 | `--expires <dur>` · `--invite-ttl <dur>` (`--ttl`) | Share lifetime (`30d` default on WebRTC, `never` on HTTP) · invite lifetime (`24h`, `7d` with `--reusable`) |
 | `rech share ls` · `rech share devices <share> [--rm <id>]` | List shares, devices, legacy links · inspect or drop one device |
 | `rech share approve <share> [device..]` | Approve pending devices (all pending if none named) |
 | `rech share allow\|deny <share> <profile..>` | Change allowed profiles without changing the invite or devices |
-| `rech share eval <share> on\|off` | Turn page eval on or off for an existing share (devices see it on their next command) |
+| `rech share perms <share> [--allow\|--deny\|--perms\|--origin\|--clear-origins\|--perm-expires] [--device <id>]` | Show or change a share's permissions, or one device's (devices see it on their next command) |
+| `rech share eval <share> on\|off` | Shorthand for `rech share perms <share> --allow eval` / `--deny eval` |
 | `rech share rotate <share>` | Mint a fresh invite; the old invite stops working |
 | `rech share renew <share> [--expires 30d]` · `revoke` · `rm` | Extend expiry · revoke (closes sessions) · delete share |
 | `rech listener allow\|deny <name> <profile..>` | Add or remove profiles on a scoped HTTP listener |
@@ -275,6 +279,37 @@ rech status                                    # transport, share, device, expir
 | `rech profile rm <name> [--yes] [--close]` | Unregister a profile from rechrome and listeners (trashes managed test folder; never deletes real Chrome data) |
 
 Changes apply immediately — the daemon reloads `~/.rechrome/listeners.json` and `~/.rechrome/shares.json` without restarting Chrome. Remember that a listener key opens **every** profile on that listener (`?profile=` only sets the default), so give each teammate or isolation boundary its own share or listener.
+
+#### Share permissions
+
+Each share says what its devices may do, whatever its listeners allow their own keys. A command outside the share's permissions is refused with the permission it needs and the host command that grants it.
+
+| Permission | Commands |
+|---|---|
+| `view` | `snapshot`, `screenshot`, `console`, `tab-list`, `record` |
+| `navigate` | `open`, `goto`, tabs, back/forward, `reload`, `resize`, `close` |
+| `input` | `click`, `fill`, `type`, `press`, `select`, `check`, `fill-secret`, dialogs… |
+| `upload` | `rech upload` (still subject to the listener's upload settings) |
+| `eval` | `rech eval`: page JavaScript in the shared profiles' tabs |
+| `read-secrets` · `read-cookies` · `read-headers` | `read-secret`/`read-storage` · `read-cookie` · `read-headers`/`network` |
+
+Presets: `read-only` (`view`), `interact` (`view navigate input upload`, the default: what a share could always do) and `full` (everything). No permission opens `run-code`, raw CDP, `audio`, host files, a shell or another profile; those stay on the local management listener.
+
+```bash
+rech share my-profile --webrtc                           # interact
+rech share my-profile --webrtc --perms read-only         # look only
+rech share my-profile --webrtc --allow-eval --perm-expires 2h --origin example.com
+rech share perms my-profile                              # show the grant, per permission and device
+rech share perms my-profile --deny input                 # narrow a live share
+rech share perms my-profile --device <id> --deny eval    # narrow one device
+rech share eval my-profile off                           # take eval back
+```
+
+- **High-risk permissions** (`eval`, `read-*`) print a warning when granted. Code run with `eval` acts as the signed-in user of every site open in the profile: it can read what snapshots mask (including filled passwords) and copy data out, and copies survive a revoke. Give them to clients you would trust with the profile itself, prefer a dedicated test profile, use `--perm-expires`, and take them back when done. Each command, refusal and permission change is in the [audit trail](#audit).
+- **`--origin`** (repeatable; `example.com`, `*.example.com` for subdomains only, `https://app.example.com` to require HTTPS) refuses navigation elsewhere, refuses commands on a tab that has wandered off those sites, and withholds the output of a command that takes the page elsewhere. High-risk commands need a tab already on an allowed site. It is a guardrail for an agent that should stay on one app, not a sandbox: a page on an allowed site can still link or script its way out, and the share still holds the whole signed-in profile.
+- **Per-device**: `--device <id>` (see `rech share devices <share>`) adds or removes permissions for one device on top of its share.
+- **Older shares** (made before permissions, with no `permissions` in `shares.json`) keep working as before and get the listener's flags; `rech share ls` shows them as `legacy`. Give one its own grant with `rech share perms <share> --perms interact`.
+- There is deliberately no environment variable or global default that widens shares: each grant is made, and audited, per share.
 
 ### The settings window, or the settings page
 
@@ -309,7 +344,7 @@ Opt-in widening flags on `rech listener set <name>`:
 
 - `--eval` / `--no-eval` (alias `--allow-eval`) — allow `rech eval` in browser pages for every client of the listener (`page-eval` in `rech listener ls`). Can read page data and act as signed-in accounts, bypassing snapshot masking; does not enable `run-code`, raw CDP, or non-HTTP navigation.
 
-  To grant eval to one share only, not the whole listener: `rech share new "Profile 1" --webrtc --allow-eval` (or `rech share eval <share> on|off` later). Use it for a trusted agent that runs test code in pages, e.g. checking an extension's form filler on a real site. **Tradeoff**: eval code runs as the signed-in user of every site open in that profile. It can read what snapshots mask (including filled passwords), copy page data out (copies survive a revoke), and act as the accounts; give it only to clients you would trust with the profile itself, prefer a dedicated test profile, and turn it off when done. It stays inside tabs of the shared profiles: `run-code`, raw CDP, files, shell and other profiles remain refused. Each `eval` is recorded in the audit trail with its share and device.
+  These flags apply to the listener's own key (and to [older shares](#share-permissions)). A share decides its own: to let one trusted agent run test code in pages, e.g. checking an extension's form filler on a real site, grant `eval` to its share (`rech share my-profile --webrtc --allow-eval`) rather than to the whole listener.
 - `--read-secrets` / `--no-read-secrets` — allow `rech read-secret` and `rech read-storage` (`read-secrets` in `rech listener ls`). Caller chooses `--allow-domain`, so any reachable field or storage value (including saved passwords) can be piped out.
 - `--read-cookies` / `--no-read-cookies` — allow `rech read-cookie` (can extract `HttpOnly` session cookies).
 - `--read-headers` / `--no-read-headers` — allow `rech read-headers`.

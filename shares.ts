@@ -5,6 +5,7 @@
 // gets its own rech1_ credential, so a link that leaks after it was used no longer works, and
 // the host can see, approve and drop each device. Legacy listener keys (#key=…) stay valid as
 // they are; shares are an additional way in.
+import { DEFAULT_PRESET, presetPerms, validateDevicePermissions, validateSharePermissions, type DevicePermissions, type SharePermissions } from "./share-perms.ts";
 import { randomBytes } from "crypto";
 import { homedir } from "os";
 import { join } from "path";
@@ -19,7 +20,7 @@ export const DEFAULT_RTC = "webrtc-default";
 export const SHARES_FILE = join(homedir(), ".rechrome", "shares.json");
 
 /** `version`: the rechrome the device last ran, as its commands say (peer-version.ts). */
-export type Device = { id: string; name: string; token: string; addedAt: number; lastSeen?: number; approved: boolean; version?: string };
+export type Device = { id: string; name: string; token: string; addedAt: number; lastSeen?: number; approved: boolean; version?: string; permissions?: DevicePermissions };
 export type Share = {
   id: string;
   label: string;
@@ -33,11 +34,11 @@ export type Share = {
   expiresAt?: number;
   maxDevices: number;
   approve: boolean;          // each new device waits for `rech share approve`
+  permissions?: SharePermissions; // what its devices may do (share-perms.ts); absent = made before permissions: the listener's flags apply
   reusable?: boolean;        // the invite is not used up by one device: many redeem it (up to maxDevices) until it expires or is rotated
   redeemed?: number;         // how many times the invite was redeemed (devices removed since still count)
   devices: Device[];
   revokedAt?: number;
-  eval?: boolean;            // this share's devices may run `eval` (page JS) on its profiles, even if the listener doesn't allow eval
 };
 export type ShareConfig = { version: 1; shares: Share[] };
 
@@ -49,11 +50,12 @@ export function validateShares(value: unknown): ShareConfig {
   const labels = new Set<string>();
   for (const s of config.shares) {
     if (!s || typeof s.id !== "string" || !LABEL.test(s.label) || typeof s.invite !== "string" || !Array.isArray(s.profiles)
-      || !Array.isArray(s.via) || !s.via.length || !Array.isArray(s.devices) || !Number.isInteger(s.maxDevices) || s.maxDevices < 1
-      || (s.eval !== undefined && typeof s.eval !== "boolean"))
+      || !Array.isArray(s.via) || !s.via.length || !Array.isArray(s.devices) || !Number.isInteger(s.maxDevices) || s.maxDevices < 1)
       throw new Error(`shares.json: malformed share ${JSON.stringify(s?.label ?? s?.id ?? "?")}`);
     if (labels.has(s.label)) throw new Error(`shares.json: duplicate share name "${s.label}"`);
     labels.add(s.label);
+    if (s.permissions !== undefined) validateSharePermissions(s.permissions, `shares.json: share "${s.label}"`);
+    for (const d of s.devices) if (d?.permissions !== undefined) validateDevicePermissions(d.permissions, `shares.json: share "${s.label}" device ${JSON.stringify(d.id)}`);
   }
   return config;
 }
@@ -128,7 +130,9 @@ export function findShare(config: ShareConfig, name: string): Share {
 
 export type NewShareOptions = {
   label: string; profiles: string[]; via: string[]; signal?: string;
-  expiresAt?: number; inviteTtlMs?: number; maxDevices?: number; approve?: boolean; reusable?: boolean; eval?: boolean; now?: number;
+  expiresAt?: number; inviteTtlMs?: number; maxDevices?: number; approve?: boolean; reusable?: boolean; now?: number;
+  /** Default: the interact preset (what share devices could always do). */
+  permissions?: SharePermissions;
 };
 
 /** Device cap of a reusable invite when --devices isn't given: bounds what a leaked link can enroll. */
@@ -157,10 +161,10 @@ export function createShare(config: ShareConfig, opts: NewShareOptions): Share {
     expiresAt: opts.expiresAt,
     maxDevices: opts.maxDevices ?? (opts.reusable ? REUSABLE_MAX_DEVICES : 1),
     approve: !!opts.approve,
+    permissions: opts.permissions ?? { allow: presetPerms(DEFAULT_PRESET) },
     devices: [],
   };
   if (opts.reusable) { share.reusable = true; share.redeemed = 0; }
-  if (opts.eval) share.eval = true;
   config.shares.push(share);
   return share;
 }

@@ -26,6 +26,7 @@ import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
 import { isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
+import { DEFAULT_PRESET, HIGH_RISK, PERM_HELP, PERMS, PRESETS, describePerms, effectiveGrant, normalizeOrigin, parsePermList, resolvePerms, riskWarnings, type Perm, type SharePermissions } from "./share-perms.ts";
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
@@ -4822,11 +4823,91 @@ function printInvite(share: Share, links: { via: string; link: string; signal?: 
   }
   console.log(`\nThe other machine runs${links.length > 1 ? " (any one link)" : ""}: copy a link above, then  pbpaste | rech connect -  (keeps the secret off ps and shell history), or save it to a 0600 file and  rech connect --file <path>. Inline  rech connect '<link>'  also works but is visible to ps.`);
   if (share.approve) console.log(`Each new device waits for you: rech share approve ${share.label}`);
-  if (share.eval) console.log(`Level: eval — this share's devices may run eval (page JavaScript) on its profiles.`);
   console.log(`Share expires: ${fmtDay(share.expiresAt)}${share.expiresAt ? ` (renew: rech share renew ${share.label})` : ""}`);
 }
 
-export type ShareNewOptions = { name?: string; via?: string[]; webrtc?: string[]; lan?: boolean; tailscale?: boolean; signal?: string; expires?: string; inviteTtl?: string; devices?: number; approve?: boolean; reusable?: boolean; eval?: boolean };
+export type ShareNewOptions = { name?: string; via?: string[]; webrtc?: string[]; lan?: boolean; tailscale?: boolean; signal?: string; expires?: string; inviteTtl?: string; devices?: number; approve?: boolean; reusable?: boolean; perm?: SharePermFlags };
+
+/** The permission flags of `rech share` (share-perms.ts). */
+export type SharePermFlags = { perms?: string; allow?: string[]; deny?: string[]; origin?: string[]; clearOrigins?: boolean; permExpires?: string; device?: string };
+
+/**
+ * A share's permissions from its flags, on top of `current` (a new share: the default preset).
+ * --perm-expires times the high-risk permissions this command grants; a grant that is
+ * given again without it loses its old expiry.
+ */
+export function buildSharePermissions(flags: SharePermFlags | undefined, current?: SharePermissions, now = Date.now()): SharePermissions {
+  const f = flags ?? {};
+  const before = current?.allow ?? [];
+  const allow = resolvePerms({ preset: f.perms, base: current ? before : undefined, allow: f.allow, deny: f.deny });
+  const next: SharePermissions = { allow };
+  const origins = f.clearOrigins ? [] : f.origin?.length ? [...new Set(f.origin.map(normalizeOrigin))] : current?.origins ?? [];
+  if (origins.length) next.origins = origins;
+  const until: Partial<Record<Perm, number>> = {};
+  const named = new Set(parsePermList(f.allow));
+  for (const [p, at] of Object.entries(current?.until ?? {}) as [Perm, number][]) if (allow.includes(p) && !named.has(p) && f.perms === undefined) until[p] = at;
+  if (f.permExpires !== undefined) {
+    const ms = parseDuration(f.permExpires);
+    if (!ms) throw new Error(`--perm-expires needs a duration like 2h or 1d; got "${f.permExpires}"`);
+    const granted = allow.filter(p => HIGH_RISK.has(p) && (named.has(p) || f.perms !== undefined || !current));
+    if (!granted.length) throw new Error(`--perm-expires times the high-risk permissions this command grants (${[...HIGH_RISK].join(", ")}); none is granted here. Add one with --allow.`);
+    for (const p of granted) until[p] = now + ms;
+  }
+  if (Object.keys(until).length) next.until = until;
+  return next;
+}
+
+function printPerms(label: string, p: SharePermissions | undefined, granted: readonly Perm[] = []): void {
+  console.log(`Permissions: ${describePerms(p)}`);
+  for (const w of riskWarnings(granted)) console.error(`[rech] ${w}`);
+  if (granted.some(x => HIGH_RISK.has(x))) console.error(`[rech] Take it back: rech share perms ${label} --deny ${granted.filter(x => HIGH_RISK.has(x)).join(",")}   (or rech share revoke ${label})`);
+}
+
+async function sharePerms(name: string, flags: SharePermFlags): Promise<void> {
+  const editing = flags.perms !== undefined || !!flags.allow?.length || !!flags.deny?.length || !!flags.origin?.length || !!flags.clearOrigins || flags.permExpires !== undefined;
+  if (!editing) {
+    const share = findShare(await readShares(), name);
+    console.log(`Share "${share.label}": ${describePerms(share.permissions)}`);
+    if (!share.permissions) console.log(`It predates share permissions: it does what its listeners allow (rech listener ls). Give it its own: rech share perms ${share.label} --perms ${DEFAULT_PRESET}`);
+    const rows = [["PERMISSION", "", "COMMANDS"]];
+    const grant = share.permissions ? effectiveGrant(share) : undefined;
+    for (const p of PERMS) rows.push([p, grant && !grant.legacy ? (grant.perms.has(p) ? "yes" : grant.expired.has(p) ? "expired" : "no") : "-", PERM_HELP[p]]);
+    printTable(rows);
+    const custom = share.devices.filter(d => d.permissions?.allow?.length || d.permissions?.deny?.length);
+    for (const d of custom) console.log(`  device ${d.id} (${d.name}): ${[d.permissions?.allow?.length && `+${d.permissions.allow.join(",+")}`, d.permissions?.deny?.length && `-${d.permissions.deny.join(",-")}`].filter(Boolean).join(" ")}`);
+    return;
+  }
+  if (flags.device !== undefined) {
+    if (flags.perms !== undefined || flags.origin?.length || flags.clearOrigins || flags.permExpires !== undefined) throw new Error("With --device, only --allow and --deny apply (origins, presets and expiry are the share's).");
+    const allow = parsePermList(flags.allow), deny = parsePermList(flags.deny);
+    const both = allow.filter(p => deny.includes(p));
+    if (both.length) throw new Error(`Both --allow and --deny name ${both.join(", ")}`);
+    const { share, device } = await updateShares(config => {
+      const share = findShare(config, name);
+      if (!share.permissions) throw new Error(`"${share.label}" predates share permissions; give it its own first: rech share perms ${share.label} --perms ${DEFAULT_PRESET}`);
+      const device = findDevice(share, flags.device!);
+      const cur = device.permissions ?? {};
+      const nextAllow = [...new Set([...(cur.allow ?? []).filter(p => !deny.includes(p)), ...allow])];
+      const nextDeny = [...new Set([...(cur.deny ?? []).filter(p => !allow.includes(p)), ...deny])];
+      device.permissions = { ...(nextAllow.length ? { allow: nextAllow } : {}), ...(nextDeny.length ? { deny: nextDeny } : {}) };
+      if (!nextAllow.length && !nextDeny.length) delete device.permissions;
+      return { share, device };
+    });
+    const g = effectiveGrant(share, device);
+    console.log(`Device ${device.name} (${device.id}) of "${share.label}" now may: ${g.legacy ? "-" : PERMS.filter(p => g.perms.has(p)).join(", ") || "nothing"}`);
+    for (const w of riskWarnings(allow)) console.error(`[rech] ${w}`);
+    return;
+  }
+  const { share, granted } = await updateShares(config => {
+    const share = findShare(config, name);
+    if (share.revokedAt) throw new Error(`"${share.label}" was revoked; make a new share instead.`);
+    const before = new Set(share.permissions?.allow ?? []);
+    share.permissions = buildSharePermissions(flags, share.permissions);
+    return { share, granted: share.permissions.allow.filter(p => !before.has(p) || parsePermList(flags.allow).includes(p)) };
+  });
+  console.log(`"${share.label}" updated; connected devices get it on their next command.`);
+  printPerms(share.label, share.permissions, granted);
+}
 
 /**
  * The transports named on the command line, in order: --via entries (comma-separated), then
@@ -4878,23 +4959,26 @@ async function shareNew(selectors: string[], opts: ShareNewOptions): Promise<voi
   }
   const rtc = shareRtcListeners({ via }, await readListeners().catch(() => null));
   const expires = opts.expires ?? (rtc.length ? "30d" : "never");
+  const permissions = buildSharePermissions(opts.perm);
   const expiresMs = parseDuration(expires);
   const share = await updateShares(config => createShare(config, {
     label, profiles, via,
     expiresAt: expiresMs ? Date.now() + expiresMs : undefined,
     inviteTtlMs: parseDuration(opts.inviteTtl ?? (opts.reusable ? REUSABLE_DEFAULT_TTL : "24h")),
-    maxDevices: opts.devices ?? (opts.reusable ? REUSABLE_MAX_DEVICES : 1), approve: opts.approve, reusable: opts.reusable, eval: opts.eval,
+    maxDevices: opts.devices ?? (opts.reusable ? REUSABLE_MAX_DEVICES : 1), approve: opts.approve, reusable: opts.reusable,
+    permissions,
   }));
   // The daemon answers WebRTC peers with node-datachannel: install it now, not on the first peer.
   if (rtc.length) await loadRTC().catch(error => console.error(`[rech] warning: ${error instanceof Error ? error.message : error}`));
   printInvite(share, await shareLinks(share));
+  printPerms(share.label, share.permissions, share.permissions?.allow);
 }
 
 async function shareList(): Promise<void> {
   const { shares } = await readShares();
   if (shares.length) {
     const now = Date.now();
-    const rows = [["SHARE", "PROFILES", "VIA", "LEVEL", "DEVICES", "EXPIRES", "INVITE", "STATUS"]];
+    const rows = [["SHARE", "PROFILES", "VIA", "PERMISSIONS", "DEVICES", "EXPIRES", "INVITE", "STATUS"]];
     for (const s of shares) {
       const pending = s.devices.filter(d => !d.approved).length;
       const status = s.revokedAt ? "revoked" : s.expiresAt && now >= s.expiresAt ? "expired"
@@ -4902,10 +4986,10 @@ async function shareList(): Promise<void> {
       const invite = s.reusable
         ? `reusable, ${s.redeemed ?? 0} redeemed, ${s.inviteExpiresAt && now >= s.inviteExpiresAt ? "expired" : `until ${s.inviteExpiresAt ? fmtDate(s.inviteExpiresAt) : "never"}`}`
         : "single-use";
-      rows.push([s.label, s.profiles.join(", "), s.via.join(", "), s.eval ? "eval" : "scoped", `${s.devices.length}/${s.maxDevices}`, fmtDay(s.expiresAt), invite, status]);
+      rows.push([s.label, s.profiles.join(", "), s.via.join(", "), describePerms(s.permissions, now), `${s.devices.length}/${s.maxDevices}`, fmtDay(s.expiresAt), invite, status]);
     }
     printTable(rows);
-    console.log(`\nDevices: rech share devices <share> · invite link again: rech share rotate <share> · stop: rech share revoke <share>\n`);
+    console.log(`\nDevices: rech share devices <share> · permissions: rech share perms <share> · invite link again: rech share rotate <share> · stop: rech share revoke <share>\n`);
   }
   const listeners = await readListeners().catch(() => null);
   if (listeners) {
@@ -4945,16 +5029,10 @@ async function shareEdit(action: string, name: string, args: string[], opts: { e
     });
     console.log(`"${share.label}" now shares: ${share.profiles.join(", ")} (connected devices see it on their next command; the link is unchanged).`);
   } else if (action === "eval") {
+    // Shorthand for rech share perms <share> --allow eval / --deny eval.
     const value = (args[0] ?? "").toLowerCase();
     if (!["on", "off"].includes(value)) throw new Error(`rech share eval ${name} on|off`);
-    const share = await updateShares(config => {
-      const s = findShare(config, name);
-      if (value === "on") s.eval = true; else delete s.eval;
-      return s;
-    });
-    console.log(share.eval
-      ? `"${share.label}": page eval on. Its devices can run JavaScript in pages of ${share.profiles.join(", ")}, read page data and act as signed-in accounts. Host access stays off. Turn off: rech share eval ${share.label} off`
-      : `"${share.label}": page eval off.`);
+    await sharePerms(name, value === "on" ? { allow: ["eval"] } : { deny: ["eval"] });
   } else if (action === "rotate") {
     const share = await updateShares(config => {
       const s = findShare(config, name);
@@ -5450,6 +5528,7 @@ export type RechHandlers = {
   shareList(): Promise<void>;
   shareDevices(name: string, remove?: string): Promise<void>;
   shareEdit(action: string, name: string, args: string[], opts?: { expires?: string }): Promise<void>;
+  sharePerms(name: string, flags: SharePermFlags): Promise<void>;
   session(action: string, name?: string): Promise<void>;
   signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void>;
   bridge(): Promise<void>;
@@ -5457,7 +5536,7 @@ export type RechHandlers = {
   upgrade(opts: { check: boolean; to?: string }): Promise<void>;
 };
 
-const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices", "eval"]);
+const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices", "eval", "perms"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
 export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade"]);
@@ -5593,18 +5672,34 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("reusable", { type: "boolean", describe: "With new: many devices may redeem the same invite link (each gets its own credential) until --ttl or rech share rotate" })
       .option("devices", { type: "number", requiresArg: true, describe: "With new: how many devices may redeem the invite (default 1)" })
       .option("approve", { type: "boolean", describe: "With new: each new device waits for `rech share approve`" })
-      .option("allow-eval", { type: "boolean", alias: "eval", describe: "Off by default. With new (or a transport flag): this share's devices may run `eval` (page JavaScript) in tabs of its profiles, even if the listener itself doesn't allow eval. They can read page data and act as signed-in accounts; host access (run-code, files, raw CDP, other profiles) stays off. Later: rech share eval <share> on|off" })
+      .option("allow-eval", { type: "boolean", alias: "eval", describe: "Same as --allow eval. Off by default: this share's devices may run `eval` (page JavaScript) in tabs of its profiles. They can read page data and act as signed-in accounts; host access (run-code, files, raw CDP, other profiles) stays off. Later: rech share eval <share> on|off" })
       .option("rm", { type: "string", requiresArg: true, describe: "With devices: remove this device" })
       .option("listener", { type: "string", requiresArg: true, describe: "Listener to share through (default: the one that allows the profile)" })
       .option("local", { type: "boolean", describe: "Print the direct listener address even when a public URL is set" })
       .option("save", { type: "boolean", describe: "Also save it as RECHROME_URL in this project's .rechrome/.env.local" })
-      .option("all", { type: "boolean", describe: "One link for every registered profile (a snapshot, on its own listener); the other machine picks with --profile" }),
+      .option("all", { type: "boolean", describe: "One link for every registered profile (a snapshot, on its own listener); the other machine picks with --profile" })
+      .option("perms", { type: "string", requiresArg: true, describe: `With new or perms: start from a preset: ${Object.keys(PRESETS).join(" | ")} (default ${DEFAULT_PRESET}, what share devices could always do)` })
+      .option("allow", { type: "string", array: true, requiresArg: true, describe: `With new or perms: add permissions (comma-separate or repeat): ${PERMS.join(", ")}` })
+      .option("deny", { type: "string", array: true, requiresArg: true, describe: "With new or perms: remove permissions (comma-separate or repeat)" })
+      .option("origin", { type: "string", array: true, requiresArg: true, describe: "With new or perms: only on these sites: example.com, *.example.com, https://app.example.com (repeatable)" })
+      .option("clear-origins", { type: "boolean", describe: "With perms: drop the --origin limit" })
+      .option("perm-expires", { type: "string", requiresArg: true, describe: "With new or perms: the high-risk permissions granted now (eval, read-*) stop after this (2h, 1d); the rest of the share is unchanged" })
+      .option("device", { type: "string", requiresArg: true, describe: "With perms: change one device's permissions only (rech share devices <share>)" }),
       a => {
         const profiles = (a.profiles ?? []) as string[];
+        const perm: SharePermFlags = { perms: a.perms, allow: [...(a.allow ?? []) as string[], ...(a.allowEval ? ["eval"] : [])], deny: a.deny as string[] | undefined, origin: a.origin as string[] | undefined, clearOrigins: a.clearOrigins, permExpires: a.permExpires, device: a.device };
+        const permFlagsUsed = perm.perms !== undefined || perm.allow!.length || perm.deny?.length || perm.origin?.length || perm.clearOrigins || perm.permExpires !== undefined || perm.device !== undefined;
+        if (profiles[0] === "perms") {
+          if (!profiles[1]) throw new Error("Which share? rech share perms <share> [--allow …] [--deny …]   (see rech share ls)");
+          return handlers.sharePerms(profiles[1], perm);
+        }
         const [action, target, ...rest] = profiles;
         const webrtc = a.webrtc === undefined ? undefined : ([a.webrtc].flat() as string[]).map(String);
         const transport = { via: a.via as string[] | undefined, webrtc, lan: a.lan, tailscale: a.tailscale, signal: a.signal };
-        const newOpts = { name: a.name, ...transport, expires: a.expires, inviteTtl: a.inviteTtl, devices: a.devices, approve: a.approve, reusable: a.reusable, eval: a.allowEval };
+        const newOpts = { name: a.name, ...transport, expires: a.expires, inviteTtl: a.inviteTtl, devices: a.devices, approve: a.approve, reusable: a.reusable, perm };
+        const makesShare = action === "new" || (transportTokens(transport).length && !(action && SHARE_ACTIONS.has(action)) && !(profiles.length === 1 && ["ls", "list"].includes(profiles[0])));
+        if (permFlagsUsed && !makesShare) throw new Error("--perms/--allow/--deny/--allow-eval/--origin/--perm-expires set a share's permissions: use them when making one (rech share <profile> --webrtc --allow eval) or with rech share perms <share>.");
+        if ((perm.clearOrigins || perm.device !== undefined) && makesShare) throw new Error("--clear-origins and --device go with rech share perms <share>.");
         if (action === "new") return handlers.shareNew(profiles.slice(1), newOpts);
         // Transport flags make a share (an invite link) for the named profiles.
         if (transportTokens(transport).length && !(action && SHARE_ACTIONS.has(action)) && !(profiles.length === 1 && ["ls", "list"].includes(profiles[0]))) {
@@ -5792,7 +5887,7 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
       await provisionProfile(name, { headed });
     },
     uninstall: daemonUninstall,
-    shareNew, shareList, shareDevices, shareEdit,
+    shareNew, shareList, shareDevices, shareEdit, sharePerms,
     session: sessionCommand,
     signalServe: async opts => { await signalServe(opts); await new Promise(() => {}); },
     bridge: async () => { await bridgeCommand(); await new Promise(() => {}); },
