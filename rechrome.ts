@@ -13,6 +13,7 @@ import { readExtensionTokenFromProfile } from "./extension-token.ts";
 import { redact } from "./redact.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
+import { DEV_USAGE, parseDevArgs, devWireArgs, parseDevOutput, formatDev } from "./dev.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
 import { createHash, randomBytes } from "crypto";
@@ -2448,6 +2449,20 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
   }
+  let devPost: ((stdout: string) => string) | undefined;
+  if (args[cmdIdx] === "dev") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(DEV_USAGE); process.exit(0); }
+    try {
+      if (!local) throw new Error("dev reads every tab of the profile, so it only runs against a browser on this machine");
+      const dreq = parseDevArgs(args.slice(cmdIdx));
+      args = devWireArgs(args.filter(a => a.startsWith("-s=")), effectiveEnv["PLAYWRIGHT_MCP_EXTENSION_ID"] || EXTENSION_ID);
+      console.error("[rech] dev: reading every tab of this profile (titles and URLs), not just this session's tabs");
+      devPost = out => formatDev(dreq.action, parseDevOutput(out), dreq.json) + "\n";
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${DEV_USAGE}`);
+      process.exit(2);
+    }
+  }
   if (args[cmdIdx] === "network") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(NETWORK_USAGE); process.exit(0); }
     try {
@@ -2491,6 +2506,9 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   const { files, existingSession } = served;
   const status = served.status;
   let stdout = scrub(served.stdout ?? ""), stderr = scrub(served.stderr ?? "");
+  if (devPost && status === 0) {
+    try { stdout = devPost(stdout); } catch (err) { console.error(`[rech] ${err instanceof Error ? err.message : String(err)}`); }
+  }
   if (!served.notReplayed && !opts.bridgeRetried && isBridgeTimeout(args, { status, stderr })) {
     // Close the failed session so the retry gets a fresh cliDaemon and relay. callServe re-reads
     // the extension's live token from the profile, so a re-minted token heals here too.
@@ -5475,6 +5493,9 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
   rech read-headers --allow-domain <host> [--seconds N] [--goto <url>]
                      capture response status + headers (no bodies) to a JSON evidence file;
                      credential header values and URL query values are redacted
+  rech dev <tabs|processes> [--json]
+                     advanced: every tab of the profile (titles, URLs), with pid/CPU/memory per tab
+                     where Chrome has the processes API (see \`rech dev --help\`)
   rech network <start|stop|dump> [--json]
                      capture CDP Network.requestWillBeSent events (with OOPIF auto-attach) and
                      full >=64KB request bodies via Network.getRequestPostData
