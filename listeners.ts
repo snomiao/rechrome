@@ -6,6 +6,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { DEFAULT_RTC, DEFAULT_SIGNAL, normalizeSignal } from "./shares.ts";
+import { permForCommand, type Perm } from "./share-perms.ts";
 
 // eval grants page-context JavaScript only; never host-process run-code or raw CDP.
 // publicUrl: where a reverse proxy (Tailscale Serve, Caddy, nginx, ...) exposes this listener.
@@ -189,13 +190,18 @@ export async function writeListeners(config: ListenerConfig): Promise<void> {
 
 // Restricted listeners deliberately exclude arbitrary code, host filesystem access,
 // attachment/config overrides, and commands that manage all browser sessions.
-const SCOPED_COMMANDS = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "snapshot", "screenshot", "click", "dblclick", "fill", "type", "paste", "press", "hover", "select", "check", "uncheck", "go-back", "go-forward", "reload", "resize", "close", "fill-secret", "console", "dialog-accept", "dialog-dismiss", "record"]);
+export const SCOPED_COMMANDS = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "snapshot", "screenshot", "click", "dblclick", "fill", "type", "paste", "press", "hover", "select", "check", "uncheck", "go-back", "go-forward", "reload", "resize", "close", "fill-secret", "console", "dialog-accept", "dialog-dismiss", "record"]);
 // The CLI options each scoped command may carry (everything else is refused). record uses a
 // start/stop subcommand (a positional) plus these capture/output knobs (record.ts RECORD_OPTIONS).
-export function authorizeProfileRequest(listener: Listener, body: any): string {
-  return authorizeProfileCommand(listener, body).profile;
+export function authorizeProfileRequest(listener: Listener, body: any, share?: ShareCommandGrant): string {
+  return authorizeProfileCommand(listener, body, share).profile;
 }
-export function authorizeProfileCommand(listener: Listener, body: any): {profile:string; args:string[]} {
+/**
+ * A share device's grant (share-perms.ts). When given, it alone decides which commands run:
+ * the listener's own widening flags (eval, read-*, uploads) don't reach the share.
+ */
+export type ShareCommandGrant = { perms: ReadonlySet<Perm>; deny: (perm: Perm, command: string) => string };
+export function authorizeProfileCommand(listener: Listener, body: any, share?: ShareCommandGrant): {profile:string; args:string[]} {
   if (!body || Array.isArray(body) || !body.identity || typeof body.identity.key !== "string" || !body.identity.key || !Array.isArray(body.args) || body.args.some((a: unknown) => typeof a !== "string")) throw new Error("Scoped requests require identity.key, identity.profile and string args");
   const profile = body.identity.profile;
   if (typeof profile !== "string" || listener.profiles === "*" || !listener.profiles.includes(profile)) throw new Error("Profile is not allowed on this listener");
@@ -205,19 +211,24 @@ export function authorizeProfileCommand(listener: Listener, body: any): {profile
   let args: string[];
   try { args = scopedWire(split.args); }
   catch { throw new Error("CLI option overrides are unavailable on profile-scoped listeners. Use -- before literal editor text."); }
-  if (args[0] === "upload" && listener.uploads === false)
+  if (share) {
+    const perm = permForCommand(args[0]);
+    if (!perm) throw new Error("Command is unavailable to shares; use the local management listener for arbitrary code or host access");
+    if (!share.perms.has(perm)) throw new Error(share.deny(perm, args[0]!));
+  }
+  else if (args[0] === "upload" && listener.uploads === false)
     throw new Error(`Uploads are off on listener "${listener.name}". The host can turn them on: rech listener set ${listener.name} --uploads`);
-  if (args[0] === "read-secret" && listener.readSecrets !== true)
+  else if (args[0] === "read-secret" && listener.readSecrets !== true)
     throw new Error(`read-secret is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-secrets`);
-  if (args[0] === "read-storage" && listener.readSecrets !== true)
+  else if (args[0] === "read-storage" && listener.readSecrets !== true)
     throw new Error(`read-storage is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-secrets`);
-  if (args[0] === "read-cookie" && listener.readCookies !== true)
+  else if (args[0] === "read-cookie" && listener.readCookies !== true)
     throw new Error(`read-cookie is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-cookies`);
-  if (args[0] === "read-headers" && listener.readHeaders !== true)
+  else if (args[0] === "read-headers" && listener.readHeaders !== true)
     throw new Error(`read-headers is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-headers`);
-  if (args[0] === "network" && listener.readHeaders !== true)
+  else if (args[0] === "network" && listener.readHeaders !== true)
     throw new Error(`network is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-headers`);
-  if (args[0] !== "upload" && args[0] !== "read-secret" && args[0] !== "read-cookie" && args[0] !== "read-storage" && args[0] !== "read-headers" && args[0] !== "network" && !(args[0] === "eval" && listener.eval === true) && !SCOPED_COMMANDS.has(args[0])) throw new Error("Command is unavailable on profile-scoped listeners; use the local management listener for arbitrary code or host access");
+  else if (args[0] !== "upload" && args[0] !== "read-secret" && args[0] !== "read-cookie" && args[0] !== "read-storage" && args[0] !== "read-headers" && args[0] !== "network" && !(args[0] === "eval" && listener.eval === true) && !SCOPED_COMMANDS.has(args[0])) throw new Error("Command is unavailable on profile-scoped listeners; use the local management listener for arbitrary code or host access");
   if (["open", "goto", "tab-new"].includes(args[0]) && args[1] && !/^https?:\/\//i.test(args[1]) && args[1] !== "about:blank") throw new Error("Scoped navigation accepts only HTTP(S) or about:blank");
   // Upload is handled by the byte-only receiver; the caller cannot supply host paths.
   if (args[0] === "upload" && (args.length !== 1 || !body.upload)) throw new Error("Upload requires stdin bytes; host paths are unavailable");

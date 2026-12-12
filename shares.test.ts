@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { REUSABLE_MAX_DEVICES, authorizeCredential, createShare, credentialForBearer, inviteLink, inviteState, shareSessions, parseDuration, readShares, redeemInvite, updateShares, webrtcCredentials, type ShareConfig } from "./shares.ts";
+import { REUSABLE_MAX_DEVICES, authorizeCredential, createShare, credentialForBearer, inviteLink, inviteState, shareSessions, parseDuration, readShares, redeemInvite, updateShares, validateShares, webrtcCredentials, type ShareConfig } from "./shares.ts";
 import { bearerOf, formatToken, newToken, parseToken } from "./secret.ts";
 
 const empty = (): ShareConfig => ({ version: 1, shares: [] });
@@ -131,6 +131,22 @@ test("names, profiles and transports are validated", () => {
   createShare(config, { label: "ok", profiles: ["p"], via: ["webrtc"] });
   expect(() => createShare(config, { label: "ok", profiles: ["p"], via: ["webrtc"] })).toThrow(/already exists/);
   expect(() => createShare(config, { label: "s", profiles: ["p"], via: ["webrtc"], signal: "ftp://x" })).toThrow(/http/);
+});
+
+test("a new share stores explicit permissions (default interact) that round-trip and are validated", () => {
+  const config = empty();
+  expect(createShare(config, { label: "plain", profiles: ["p"], via: ["webrtc"] }).permissions).toEqual({ allow: ["view", "navigate", "input", "upload"] });
+  const dev = createShare(config, { label: "dev", profiles: ["p"], via: ["webrtc"], permissions: { allow: ["view", "eval"], origins: ["example.com"], until: { eval: 1_900_000_000_000 } } });
+  expect(dev.permissions?.allow).toEqual(["view", "eval"]);
+  // persists through validation (JSON round-trip of a stored shares.json)
+  expect(validateShares(JSON.parse(JSON.stringify(config))).shares.find(s => s.label === "dev")?.permissions).toEqual(dev.permissions!);
+  // a share stored before permissions existed stays valid (and keeps the listener's flags)
+  const { permissions: _, ...legacy } = dev;
+  expect(validateShares({ version: 1, shares: [legacy] }).shares[0].permissions).toBeUndefined();
+  // unknown permissions, bad origins and malformed device grants are rejected
+  expect(() => validateShares({ version: 1, shares: [{ ...dev, permissions: { allow: ["root"] } as any }] })).toThrow();
+  expect(() => validateShares({ version: 1, shares: [{ ...dev, permissions: { allow: ["view"], origins: [""] } as any }] })).toThrow();
+  expect(() => validateShares({ version: 1, shares: [{ ...dev, devices: [{ ...(dev.devices[0] ?? {}), id: "d", permissions: { deny: "eval" } } as any] }] })).toThrow();
 });
 
 test("durations", () => {

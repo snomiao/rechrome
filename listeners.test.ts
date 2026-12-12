@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { validateListeners, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, normalizePublicUrl, canonicalProfileKeys, resolveAllowedProfile, planProfileRemoval, type Listener, type ListenerConfig } from "./listeners.ts";
+import { validateListeners, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, normalizePublicUrl, canonicalProfileKeys, resolveAllowedProfile, planProfileRemoval, type Listener, type ListenerConfig, type ShareCommandGrant } from "./listeners.ts";
+import type { Perm } from "./share-perms.ts";
 
 test("normalizes prefixes and preserves them in credential-free API URLs", () => {
   for (const value of ["rechrome", "/rechrome", "/rechrome/"]) expect(normalizePrefix(value)).toBe("/rechrome/");
@@ -173,6 +174,28 @@ test("page eval is opt-in and preserves all scoped escape-route checks", () => {
   for (const cmd of ["read-secret", "read-cookie", "read-storage", "read-headers"])
     expect(() => authorizeProfileRequest(enabled, request([cmd]))).toThrow(/off on listener/);
   expect(() => authorizeProfileRequest({ ...enabled, uploads: false }, { ...request(["upload"]), upload: {} })).toThrow(/Uploads are off/);
+});
+
+test("a share's permissions decide its commands, whatever the listener allows", () => {
+  const grant = (...perms: Perm[]): ShareCommandGrant => ({ perms: new Set(perms), deny: (perm, command) => `${command} needs ${perm}` });
+  // eval granted to the share works on a listener that itself has no eval
+  expect(authorizeProfileRequest(listener, request(["eval", "() => document.title"]), grant("view", "eval"))).toBe("qa");
+  expect(authorizeProfileRequest(listener, request(["eval", "element => element.textContent", "e1"]), grant("eval"))).toBe("qa");
+  // and is refused to a share without it, even when the listener has eval on (no inheritance)
+  expect(() => authorizeProfileRequest({ ...listener, eval: true }, request(["eval", "() => 1"]), grant("view", "navigate", "input", "upload"))).toThrow(/eval needs eval/);
+  // each command needs its own permission
+  expect(() => authorizeProfileRequest(listener, request(["click", "e1"]), grant("view"))).toThrow(/click needs input/);
+  expect(() => authorizeProfileRequest(listener, request(["goto", "https://example.com/"]), grant("view"))).toThrow(/goto needs navigate/);
+  expect(authorizeProfileRequest(listener, request(["snapshot"]), grant("view"))).toBe("qa");
+  // no permission opens host access, raw CDP or arbitrary code
+  for (const args of [["run-code", "async page => {}"], ["cdp", "Emulation.setEmulatedMedia"], ["kill-all"]])
+    expect(() => authorizeProfileRequest(listener, request(args), grant("view", "navigate", "input", "upload", "eval", "read-secrets", "read-cookies", "read-headers"))).toThrow(/unavailable to shares/);
+  // every scoped escape-route check still holds under the grant
+  expect(() => authorizeProfileRequest(listener, request(["open", "file:///secret"]), grant("navigate"))).toThrow();
+  expect(() => authorizeProfileRequest(listener, request(["eval", "() => 1", "--filename=/tmp/x"]), grant("eval"))).toThrow(/option overrides/);
+  expect(() => authorizeProfileRequest(listener, { ...request(["eval", "() => 1"]), identity: { key: "/worktree", profile: "other" } }, grant("eval"))).toThrow(/Profile is not allowed/);
+  // without a grant (a legacy share or the listener's own key) the listener's flags apply as before
+  expect(() => authorizeProfileRequest(listener, request(["eval", "() => 1"]))).toThrow(/Command is unavailable/);
 });
 
 test("eval grant must be a boolean", () => {

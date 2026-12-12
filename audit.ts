@@ -18,6 +18,7 @@ import { homedir } from "os";
 import { dirname, join } from "path";
 import { randomBytes } from "crypto";
 import { redact } from "./redact.ts";
+import { describePerms, type DevicePermissions, type SharePermissions } from "./share-perms.ts";
 import { TOKEN_PATTERN } from "./token.ts";
 
 export const AUDIT_FILE = join(homedir(), ".rechrome", "audit.jsonl");
@@ -325,7 +326,8 @@ export function lastAuditTime(path = AUDIT_FILE): number | undefined {
 
 type ShareLike = {
   id: string; label: string; invite: string; profiles: string[]; via: string[]; expiresAt?: number; revokedAt?: number;
-  devices: { id: string; name: string; approved: boolean }[];
+  permissions?: SharePermissions;
+  devices: { id: string; name: string; approved: boolean; permissions?: DevicePermissions }[];
 };
 
 const day = (ms?: number) => ms ? new Date(ms).toISOString().slice(0, 10) : "never";
@@ -336,7 +338,8 @@ export function shareEvents(before: { shares: ShareLike[] }, after: { shares: Sh
   const ev = (s: ShareLike, event: string, extra: Partial<NewAuditEntry> = {}): NewAuditEntry => ({ kind: "share", event, share: { id: s.id, label: s.label }, ...extra });
   for (const s of after.shares) {
     const b = before.shares.find(x => x.id === s.id);
-    if (!b) { out.push(ev(s, "created", { detail: `profiles ${s.profiles.join(", ")}; via ${s.via.join(", ")}; expires ${day(s.expiresAt)}` })); continue; }
+    if (!b) { out.push(ev(s, "created", { detail: `profiles ${s.profiles.join(", ")}; via ${s.via.join(", ")}; expires ${day(s.expiresAt)}; permissions ${describePerms(s.permissions)}` })); continue; }
+    if (JSON.stringify(b.permissions ?? null) !== JSON.stringify(s.permissions ?? null)) out.push(ev(s, "permissions", { detail: `${describePerms(b.permissions)} -> ${describePerms(s.permissions)}` }));
     if (b.invite !== s.invite) out.push(ev(s, "rotated", { detail: "a new invite link; the old one stopped working" }));
     if (!b.revokedAt && s.revokedAt) out.push(ev(s, "revoked"));
     else if (b.expiresAt !== s.expiresAt && !s.revokedAt) out.push(ev(s, "renewed", { detail: `expires ${day(s.expiresAt)}` }));
@@ -345,6 +348,8 @@ export function shareEvents(before: { shares: ShareLike[] }, after: { shares: Sh
       const old = b.devices.find(x => x.id === d.id);
       if (!old) out.push(ev(s, "redeemed", { device: { id: d.id, name: d.name }, detail: d.approved ? "device added" : "device added, waiting for approval" }));
       else if (!old.approved && d.approved) out.push(ev(s, "approved", { device: { id: d.id, name: d.name } }));
+      if (old && JSON.stringify(old.permissions ?? null) !== JSON.stringify(d.permissions ?? null))
+        out.push(ev(s, "device-permissions", { device: { id: d.id, name: d.name }, detail: [d.permissions?.allow?.length && `+${d.permissions.allow.join(",+")}`, d.permissions?.deny?.length && `-${d.permissions.deny.join(",-")}`].filter(Boolean).join(" ") || "as the share" }));
     }
     for (const d of b.devices) if (!s.devices.some(x => x.id === d.id)) out.push(ev(s, "device-removed", { device: { id: d.id, name: d.name } }));
   }

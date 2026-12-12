@@ -4,6 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { formatToken, newToken } from "./secret.ts";
 import { rechCli, localDaemonBase, shareLinkParts, listenerNextSteps, unknownCommandHint, notConnectedMessage, chooseShareListener, matchProfileLoosely, preferManagementListener, promptChoice, type RechHandlers } from "./rechrome.ts";
+import { buildSharePermissions } from "./rechrome.ts";
 import { applyIsolateArg, pickSessionName, rechSeparatorIndex as rechSep, isAudioInvocation, transportUrl } from "./rechrome.ts";
 import { isIsoSession } from "./serve.ts";
 
@@ -25,7 +26,7 @@ async function run(argv: string[]) {
   const handlers = Object.fromEntries(["serve", "status", "listListeners", "addListener", "removeListener", "listProfiles",
     "printProfileUri", "setup", "tray", "provisionProfile", "uninstall",
     "urlList", "shareProfiles", "removeProfile", "connect", "listenerPort", "allowListener", "denyListener", "rotateKey", "setListener",
-    "shareNew", "shareList", "shareDevices", "shareEdit", "session", "signalServe", "bridge", "ui"].map(n => [n, record(n)])) as unknown as RechHandlers;
+    "shareNew", "shareList", "shareDevices", "shareEdit", "sharePerms", "session", "signalServe", "bridge", "ui"].map(n => [n, record(n)])) as unknown as RechHandlers;
   await rechCli(argv, handlers).exitProcess(false).parseAsync();
   return calls;
 }
@@ -124,14 +125,25 @@ test("share prints, saves, or lists connection URLs; connect takes a shared URL"
 
 test("share new/devices/approve/allow/deny/rotate/renew/revoke/rm route to share handlers", async () => {
   expect(await run(["share", "new", "a@x.com", "Profile 5", "--name", "alice", "--via", "webrtc", "--via", "lan", "--expires", "7d", "--devices", "2", "--approve", "--invite-ttl", "1h"]))
-    .toEqual([["shareNew", ["a@x.com", "Profile 5"], { name: "alice", via: ["webrtc", "lan"], signal: undefined, expires: "7d", inviteTtl: "1h", devices: 2, approve: true, reusable: undefined }]]);
+    .toEqual([["shareNew", ["a@x.com", "Profile 5"], { name: "alice", via: ["webrtc", "lan"], signal: undefined, expires: "7d", inviteTtl: "1h", devices: 2, approve: true, reusable: undefined, perm: { allow: [] } }]]);
   expect(await run(["share", "new", "qa", "--signal", "https://sig.example/"]))
-    .toEqual([["shareNew", ["qa"], { name: undefined, via: undefined, signal: "https://sig.example/", expires: undefined, inviteTtl: undefined, devices: undefined, approve: undefined, reusable: undefined }]]);
+    .toEqual([["shareNew", ["qa"], { name: undefined, via: undefined, signal: "https://sig.example/", expires: undefined, inviteTtl: undefined, devices: undefined, approve: undefined, reusable: undefined, perm: { allow: [] } }]]);
   expect(await run(["share", "devices", "alice"])).toEqual([["shareDevices", "alice", undefined]]);
   expect(await run(["share", "devices", "alice", "--rm", "abc"])).toEqual([["shareDevices", "alice", "abc"]]);
   expect(await run(["share", "approve", "alice"])).toEqual([["shareEdit", "approve", "alice", [], { expires: undefined }]]);
   expect(await run(["share", "allow", "alice", "b@x.com"])).toEqual([["shareEdit", "allow", "alice", ["b@x.com"], { expires: undefined }]]);
   expect(await run(["share", "renew", "alice", "--expires", "30d"])).toEqual([["shareEdit", "renew", "alice", [], { expires: "30d" }]]);
+  expect((await run(["share", "Profile 1", "--webrtc", "--allow-eval"]))[0][2].perm.allow).toEqual(["eval"]);
+  expect((await run(["share", "new", "Profile 1", "--webrtc", "--eval"]))[0][2].perm.allow).toEqual(["eval"]);
+  expect((await run(["share", "my-profile", "--webrtc", "--perms", "read-only", "--allow", "eval,read-headers", "--origin", "example.com", "--perm-expires", "2h"]))[0][2].perm)
+    .toEqual({ perms: "read-only", allow: ["eval,read-headers"], origin: ["example.com"], permExpires: "2h" });
+  expect(await run(["share", "perms", "alice"])).toEqual([["sharePerms", "alice", { allow: [] }]]);
+  expect(await run(["share", "perms", "alice", "--device", "d1", "--deny", "input", "--clear-origins"]))
+    .toEqual([["sharePerms", "alice", { allow: [], deny: ["input"], clearOrigins: true, device: "d1" }]]);
+  await expect(run(["share", "perms"])).rejects.toThrow(/Which share/);
+  await expect(run(["share", "approve", "alice", "--allow", "eval"])).rejects.toThrow(/share perms/);
+  await expect(run(["share", "my-profile", "--webrtc", "--device", "d1"])).rejects.toThrow(/--device go with/);
+  expect(await run(["share", "eval", "alice", "on"])).toEqual([["shareEdit", "eval", "alice", ["on"], { expires: undefined }]]);
   for (const action of ["deny", "rotate", "revoke", "rm"]) expect((await run(["share", action, "alice"]))[0].slice(0, 3)).toEqual(["shareEdit", action, "alice"]);
   await expect(run(["share", "revoke"])).rejects.toThrow(/Which share/);
 });
@@ -155,6 +167,8 @@ test("listener port, allow, deny, rotate-key and set", async () => {
   expect(await run(["listener", "rotate-key", "share"])).toEqual([["rotateKey", "share"]]);
   expect(await run(["listener", "set", "share", "--public-url", "https://h.ts.net/rechrome/"])).toEqual([["setListener", "share", { publicUrl: "https://h.ts.net/rechrome/", clearPublicUrl: undefined }]]);
   expect(await run(["listener", "set", "share", "--clear-public-url"])).toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: true }]]);
+  expect((await run(["listener", "set", "share", "--allow-eval"]))[0][2].evalCode).toBe(true);
+  expect((await run(["listener", "set", "share", "--no-allow-eval"]))[0][2].evalCode).toBe(false);
   await expect(run(["listener", "set", "share"])).rejects.toThrow(/public-url/);
   expect(await run(["listener", "set", "share", "--uploads"])).toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: undefined, uploads: true }]]);
   expect(await run(["listener", "set", "share", "--no-uploads"])).toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: undefined, uploads: false }]]);
@@ -772,4 +786,30 @@ test("listener page eval can be enabled and disabled explicitly", async () => {
     expect(calls[0][1]).toBe("qa");
     expect(calls[0][2]).toMatchObject({ evalCode: enabled });
   }
+});
+
+test("buildSharePermissions: presets, allow/deny on top of the current grant, origins and timed high-risk grants", () => {
+  const now = 1_800_000_000_000, H = 3_600_000;
+  // a new share starts from the default preset
+  expect(buildSharePermissions(undefined)).toEqual({ allow: ["view", "navigate", "input", "upload"] });
+  expect(buildSharePermissions({ allow: ["eval"] }).allow).toEqual(["view", "navigate", "input", "upload", "eval"]);
+  expect(buildSharePermissions({ perms: "read-only", origin: ["https://App.Example.com:8443/", "*.example.com"] }))
+    .toEqual({ allow: ["view"], origins: ["https://app.example.com", "*.example.com"] });
+  // editing keeps what is not named
+  const cur = { allow: ["view", "input"] as any, origins: ["example.com"] };
+  expect(buildSharePermissions({ deny: ["input"], allow: ["navigate"] }, cur)).toEqual({ allow: ["view", "navigate"], origins: ["example.com"] });
+  expect(buildSharePermissions({ clearOrigins: true }, cur)).toEqual({ allow: ["view", "input"] });
+  // --perm-expires times only the high-risk permissions granted by this command
+  const timed = buildSharePermissions({ allow: ["eval", "input"], permExpires: "2h" }, cur, now);
+  expect(timed.until).toEqual({ eval: now + 2 * H });
+  // a later unrelated edit keeps that expiry; granting eval again without it makes it permanent
+  expect(buildSharePermissions({ allow: ["navigate"] }, timed, now).until).toEqual({ eval: now + 2 * H });
+  expect(buildSharePermissions({ allow: ["eval"] }, timed, now).until).toBeUndefined();
+  // denying it drops its expiry too
+  expect(buildSharePermissions({ deny: ["eval"] }, timed, now).until).toBeUndefined();
+  expect(() => buildSharePermissions({ allow: ["input"], permExpires: "2h" }, cur, now)).toThrow(/none is granted/);
+  expect(() => buildSharePermissions({ allow: ["eval"], permExpires: "soon" }, cur, now)).toThrow(/uration/);
+  expect(() => buildSharePermissions({ allow: ["root"] })).toThrow();
+  expect(() => buildSharePermissions({ perms: "everything" })).toThrow();
+  expect(() => buildSharePermissions({ allow: ["eval"], deny: ["eval"] })).toThrow();
 });

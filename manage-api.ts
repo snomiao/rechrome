@@ -4,6 +4,7 @@
 // admin key), never through a share or a profile listener. Everything that needs the CLI module
 // (rechrome.ts) is injected through ManageCtx, so this file bundles on its own (bun build) and is
 // testable without a daemon.
+import { describePerms } from "./share-perms.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import {
@@ -89,7 +90,14 @@ export function listenerExposure(l: Pick<Listener, "profiles" | "eval" | "readSe
 }
 
 /** A share reaches through every transport it names; WebRTC devices get the base command set. */
-export function shareExposure(share: Pick<Share, "via">, config: ListenerConfig | null): Exposure {
+export function shareExposure(share: Pick<Share, "via"> & Partial<Pick<Share, "permissions" | "devices">>, config: ListenerConfig | null): Exposure {
+  // A share with its own permissions (share-perms.ts) is exposed by those, not its listeners'.
+  if (share.permissions) {
+    const perms = new Set([...share.permissions.allow, ...(share.devices ?? []).flatMap(d => d.permissions?.allow ?? [])]);
+    if (perms.has("read-secrets") || perms.has("read-cookies") || perms.has("read-headers")) return EXPOSURE[5]!;
+    if (perms.has("eval")) return EXPOSURE[4]!;
+    return EXPOSURE[3]!;
+  }
   let worst = EXPOSURE[3]!;
   for (const via of share.via) {
     const l = config?.listeners.find(x => x.name === via);
@@ -136,8 +144,9 @@ function shareView(s: Share, config: ListenerConfig | null, now: number) {
   return {
     id: s.id, label: s.label, profiles: s.profiles, via: s.via, createdAt: s.createdAt, expiresAt: s.expiresAt ?? null,
     maxDevices: s.maxDevices, approve: s.approve, reusable: !!s.reusable, redeemed: s.redeemed ?? 0, revokedAt: s.revokedAt ?? null,
+    permissions: s.permissions ?? null, permissionsSummary: describePerms(s.permissions, now),
     invite: inviteState(s, now), status: shareStatus(s, now), active: !shareProblem(s, now),
-    devices: s.devices.map(d => ({ id: d.id, name: d.name, approved: d.approved, addedAt: d.addedAt, lastSeen: d.lastSeen ?? null, version: d.version ?? null })),
+    devices: s.devices.map(d => ({ id: d.id, name: d.name, approved: d.approved, addedAt: d.addedAt, lastSeen: d.lastSeen ?? null, version: d.version ?? null, permissions: d.permissions ?? null })),
     exposure: shareExposure(s, config),
   };
 }
