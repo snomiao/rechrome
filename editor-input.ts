@@ -52,11 +52,12 @@ function operands(p: ReturnType<ReturnType<typeof commandParser>["parseSync"]>) 
 const scopedOptions: Record<string, {booleans?: string[]; strings?: string[]}> = {
   screenshot:{booleans:["full-page"]}, console:{booleans:["clear"]},
   "fill-secret":{booleans:["submit","totp"],strings:["allow-domain"]},
+  autofill:{booleans:["detect","submit"],strings:["allow-domain"]},
   "read-secret":{strings:["allow-domain"]}, "read-cookie":{strings:["allow-domain"]},
   "read-storage":{strings:["allow-domain","goto"]}, "read-headers":{strings:["allow-domain","seconds","goto"]},
   network:{booleans:["json"]}, record:{strings:["seconds","max-seconds","fps","quality","filename","format"]},
 };
-const internal = new Set(["record","upload","fill-secret","read-secret","read-cookie","read-storage","read-headers","network"]);
+const internal = new Set(["record","upload","fill-secret","autofill","read-secret","read-cookie","read-storage","read-headers","network"]);
 
 export function scopedWire(args: readonly string[]): string[] {
   const editor = parseEditor(args);

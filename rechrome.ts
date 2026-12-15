@@ -13,6 +13,7 @@ import { readExtensionTokenFromProfile } from "./extension-token.ts";
 import { redact } from "./redact.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
+import { AUTOFILL_USAGE, prepareAutofill } from "./autofill.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
 import { createHash, randomBytes } from "crypto";
@@ -2352,6 +2353,8 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     : remoteClientEnv(url, effectiveProfile);
   const effectiveEnv = { ...resolvedEnv, ...overrideEnv };
   let secret: string | undefined;
+  // Values to mask in this command's output besides `secret` (autofill's secret is a JSON login).
+  let scrubValues: string[] = [];
   let uploadResult: Awaited<ReturnType<typeof callServe>> | undefined;
   const cmdIdx = args.findIndex(a => !a.startsWith("-s="));
   if (args[cmdIdx] === "audio") {
@@ -2466,6 +2469,17 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${FILL_SECRET_USAGE}`);
       process.exit(2);
     }
+  } else if (args[cmdIdx] === "autofill") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(AUTOFILL_USAGE); process.exit(0); }
+    try {
+      const prepared = await prepareAutofill(args, a => callServe(url, a, overrideEnv, identity));
+      if ("status" in prepared) process.exit(prepared.status);
+      ({ args, secret } = prepared);
+      scrubValues = prepared.scrub;
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${AUTOFILL_USAGE}`);
+      process.exit(2);
+    }
   } else if (args.find(a => !/^-s=[a-zA-Z0-9_-]{1,64}$/.test(a)) === "upload") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(UPLOAD_USAGE); process.exit(0); }
     try {
@@ -2485,6 +2499,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   const scrub = (s: string) => {
     if (!s) return s;
     if (secret) s = s.replaceAll(secret, SECRET_MASK);
+    for (const v of scrubValues) if (v) s = s.replaceAll(v, SECRET_MASK);
     if (process.env.RECH_REDACT === "0") return s;
     try { return redact(s).text; } catch { return s; } // missing rules must not swallow output
   };
@@ -5466,6 +5481,9 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
                      commands (same tabs, same page) until \`rech session close <n>\`
   rech fill-secret <ref> --from-env VAR | --totp-from-env VAR [--env-file f] [--allow-domain '*.example.com']
                      type a password / TOTP code without it reaching argv, logs or output
+  rech autofill --book <file|-> [--user <name>] [--submit] [--same-site] [--dry-run]
+                     sign in to the active page with its login from a password book on this
+                     machine (browser CSV export or dotenv); only that login is sent, for its site
   rech read-secret <ref> --allow-domain <host> | <vault command>
                      copy a field's value (e.g. an API secret) into a pipe, never shown or logged
   rech read-cookie <name> <domain> --allow-domain <domain> | <command>

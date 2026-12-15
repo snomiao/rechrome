@@ -89,7 +89,7 @@ const SAFE_OPTIONS = new Set([
   "modifiers", "count", "delay", "timeout", "persistent", "extension", "json", "host",
 ]);
 /** Commands that handle secrets: recorded as events (names only), never with a value. */
-export const SECRET_COMMANDS = new Set(["fill-secret", "read-secret", "read-cookie", "read-storage", "read-headers", "upload"]);
+export const SECRET_COMMANDS = new Set(["fill-secret", "autofill", "read-secret", "read-cookie", "read-storage", "read-headers", "upload"]);
 const CODE_COMMANDS = new Set(["eval", "run-code"]);
 
 const typed = (value: string) => `[typed: ${[...value].length} chars]`;

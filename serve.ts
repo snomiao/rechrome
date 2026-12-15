@@ -39,7 +39,8 @@ import {
   rechromeVersion,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, domainGlobToRegExp, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { DETECT_MARKER, autofillOnSession, parseAutofillSecret, parseAutofillWire } from "./autofill.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
@@ -1246,6 +1247,37 @@ export async function serve() {
         } catch (error) {
           const message = secretMasker.mask(secret ? (error instanceof Error ? error.message : String(error)).replaceAll(secret, "***") : (error instanceof Error ? error.message : String(error)));
           log(`exit: 1 | fill-secret: ${message.split("\n")[0]}`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+        }
+      }
+
+      // autofill: `--detect` reports the page's origin and sign-in fields (no secret); otherwise
+      // the login arrives in body.secret like fill-secret's value, is typed by autofill-core's page
+      // driver (each field's own document host checked against --allow-domain), never logged, and
+      // masked in every later output. See autofill.ts.
+      if (filteredArgs[0] === "autofill") {
+        const secret = !Array.isArray(body) && typeof body.secret === "string" ? body.secret : "";
+        let login: ReturnType<typeof parseAutofillSecret> | undefined;
+        try {
+          const { detect, allowDomains, submit } = parseAutofillWire(filteredArgs);
+          const session = { socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir };
+          if (detect) {
+            const page = await autofillOnSession({ ...session, input: { allowHosts: [], detectOnly: true } });
+            log(`exit: 0 | autofill --detect on ${page.origin}`);
+            return Response.json({ status: 0, stdout: `${DETECT_MARKER}${JSON.stringify({ origin: page.origin, steps: [], frames: page.frames })}\n`, stderr: "", files: [] });
+          }
+          login = parseAutofillSecret(secret);
+          secretMasker.add(login.password, Infinity);
+          if (login.otp) secretMasker.add(login.otp);
+          const done = await autofillOnSession({ ...session, input: { ...login, allowHosts: allowDomains.map(d => domainGlobToRegExp(d).source), submit } });
+          const text = `autofill: ${done.steps.join(", ")} on ${done.host ?? new URL(done.origin).hostname}`;
+          log(`exit: 0 | ${text}`);
+          return Response.json({ status: 0, stdout: `${text}\n`, stderr: "", files: [] });
+        } catch (error) {
+          let message = error instanceof Error ? error.message : String(error);
+          for (const v of [secret, login?.password, login?.otp]) if (v) message = message.replaceAll(v, "***");
+          message = secretMasker.mask(message);
+          log(`exit: 1 | autofill: ${message.split("\n")[0]}`);
           return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
         }
       }

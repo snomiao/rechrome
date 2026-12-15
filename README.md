@@ -180,7 +180,7 @@ How WebRTC invites work:
 - **Peer-to-peer and end-to-end encrypted**: a signal server introduces the two machines, then traffic flows directly over a DTLS-bound AES-256-GCM DataChannel whose keys the signal server never sees. The first command after connecting spawns a detached loopback bridge (`~/.rechrome/bridges/`, idle exit after 15 minutes).
 - **Safe link preview**: opening an invite URL in a browser shows whether the host is online, the share expiry, invite state, allowed profiles, and open sessions without redeeming it. Only its **Connect** button redeems it, turning that browser into a device ([below](#let-an-online-agent-use-your-chrome)). The `#fragment` is never sent to the server or link-preview bots.
 - **Tokens and lifetimes**: `rech1_invite_…` is used up as devices redeem it (`--devices N`, default `1`; unused TTL defaults to `24h`). `rech1_reusable_…` (`--reusable`) lets multiple devices redeem until `--ttl` (default `7d`) or up to `--devices` (default `100`), or until rotated. Each redeemed machine stores its own `rech1_device_…` credential in `.rechrome/.env.local` (or `~/.rechrome/.env.local` with `rech connect --global`). WebRTC shares expire after `30d` by default unless renewed; LAN/Tailscale/HTTP shares default to `never`.
-- **Command scope**: WebRTC shares allow navigation, tabs, snapshots, screenshots, basic interactions, `fill-secret`, `record`, and image `upload` (no `eval`, `run-code`, `audio`, or host filesystem commands; see [Remote access](#remote-access)). If a share combines `--via <http-listener>,webrtc`, its exposure reflects the highest-exposure listener in `via`.
+- **Command scope**: WebRTC shares allow navigation, tabs, snapshots, screenshots, basic interactions, `fill-secret`, `autofill`, `record`, and image `upload` (no `eval`, `run-code`, `audio`, or host filesystem commands; see [Remote access](#remote-access)). If a share combines `--via <http-listener>,webrtc`, its exposure reflects the highest-exposure listener in `via`.
 - **NAT traversal and `node-datachannel`**: `node-datachannel` installs lazily on first use into `~/.rechrome/webrtc`. If a direct P2P path fails behind strict NAT, add TURN to a WebRTC listener (`--turn-env` keeps credentials out of shell history) or set `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` in the daemon's environment (Cloudflare TURN has a 1,000 GB/month free tier), or use `--tailscale`.
 
 ```bash
@@ -294,14 +294,14 @@ One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending appr
 The Audit tab shows what every client did with this computer's Chrome, newest first, and refreshes while it is open. Filter it by share, device and profile; each row links to its share, and a share's **Activity** button opens its rows. It records:
 
 - each browser command: when, which share and device (or which listener key), the transport (LAN, Tailscale, WebRTC, this machine, or a proxy) and address, the profile and session, the command with its non-secret arguments (refs, keys, URLs with query values masked), the page it acted on, and the result: ok, error, or refused with the reason (a revoked share, a device waiting for approval, a command the listener doesn't allow, an unknown key, an admin key);
-- secret-handling commands (`fill-secret`, `read-secret`, `read-cookie`, `read-storage`, `read-headers`, uploads) as events with names only;
+- secret-handling commands (`fill-secret`, `autofill`, `read-secret`, `read-cookie`, `read-storage`, `read-headers`, uploads) as events with names only;
 - share and admin-link changes: created, new invite, renewed, revoked, expired, deleted; an invite redeemed or refused (a second use means the link leaked); devices approved and removed; admin links made, opened and revoked; and every change an admin key makes, with which key.
 
 Never recorded: tokens, keys, passwords, cookie or storage values, the text typed with `fill`, `type` and the like (only its length), URL query values. The daemon's log uses the same masking. The trail stays on this computer in `~/.rechrome/audit.jsonl` (mode `0600`, append-only; it rotates at 8 MB and keeps three older files; entries older than 90 days are no longer shown). Only the settings window and admin keys can read it (`GET /api/audit?share=&device=&profile=&kind=&since=&before=&limit=`); share listeners and share rooms never serve it.
 
 ### Remote access
 
-Scoped HTTP listeners (`rech listener add`) allow navigation (`http://`, `https://`, `about:blank`), tabs, snapshots, screenshots, basic page interactions, `fill-secret`, `record`, `console`, `dialog-accept`/`dialog-dismiss`, and (by default) `upload`. They always reject `run-code`, `audio`, raw CDP, global session commands, and CLI/browser option overrides. Scoped output directories are isolated per profile (and per device on shares).
+Scoped HTTP listeners (`rech listener add`) allow navigation (`http://`, `https://`, `about:blank`), tabs, snapshots, screenshots, basic page interactions, `fill-secret`, `autofill`, `record`, `console`, `dialog-accept`/`dialog-dismiss`, and (by default) `upload`. They always reject `run-code`, `audio`, raw CDP, global session commands, and CLI/browser option overrides. Scoped output directories are isolated per profile (and per device on shares).
 
 Opt-in widening flags on `rech listener set <name>`:
 
@@ -337,6 +337,25 @@ printf '%s\n' "$PW" | rech fill-secret e7 --from-stdin
 - **Snapshot password scrubbing**: whenever a command returns a snapshot, the daemon inspects live `input[type=password]` fields across all frames (plus fields marked as passwords by `autocomplete` or name/id, covering "show password" toggles, and password-like textbox labels) and masks their values. If that check fails, the snapshot is withheld. Works on macOS, Linux, and Windows daemons.
 - **Output redaction**: all command `stdout`/`stderr` runs through built-in secret rules (including `url-secret-param`, `sk-key`, `otp-code`) unless `RECH_REDACT=0`.
 - **Limits**: snapshot masking stops accidental leaks, not someone with `--eval` or `run-code` deliberately reading a field back. Snapshot files are scrubbed immediately after creation (downloads wait for scrubbing). A page script replacing a neutrally labeled password field in the tiny window between snapshot and read can still slip past.
+
+### Sign in from a password book: `autofill`
+
+`fill-secret` needs you to find each field and name the right secret. `autofill` does both from a password book on the client: a browser's password export (Chrome's "Export passwords" CSV) or a dotenv file with one `<PREFIX>_URL` / `_USERNAME` / `_PASSWORD` (optional `_TOTP_SECRET`) group per login.
+
+```bash
+rech open https://app.example.com/login
+rech autofill --book ~/secrets/passwords.csv --dry-run      # which login, which fields; sends nothing
+rech autofill --book ~/secrets/passwords.csv --submit       # username (+ Next), password, submit, TOTP code
+rech autofill --book ~/secrets/.env.logins --user alice --submit
+dotenvx decrypt --stdout -f .env.logins.enc | rech autofill --book - --submit
+```
+
+- **The book stays on the client.** The daemon is asked only for the page's origin and which sign-in fields it sees; the client picks the login and sends only that one, through the same secret channel as `fill-secret` (never in args or logs, masked afterwards).
+- **Matching works like Chrome's**: same host and port first. A login saved for another host of the same site (e.g. `login.example.com` on `accounts.example.com`) is used only with `--same-site`. Hosting platforms (`*.pages.dev`, `*.github.io`, …) are separate sites. A login saved for `https` is never sent to an `http` page. Several logins for one site need `--user`; the list shows usernames, never passwords.
+- **Bound to the login's site**: every field is checked against the login's host in its **own frame** right before typing, so a login form in a cross-origin iframe, or a navigation in between, gets nothing.
+- **Forms**: one-step and two-step (username, then Next, then password) forms, open shadow DOM, iframes. With `--submit` and a TOTP seed, the code is computed on the client and typed when a code field appears.
+- **Encrypted books**: dotenvx-encrypted values are decrypted on the client if `@dotenvx/primitives` can be imported and a `DOTENV_PRIVATE_KEY_*` is in the environment or a `.env.keys` beside the book; otherwise decrypt first and pipe it in with `--book -`.
+- **Other browsers**: the book parsing, matching and the page-side driver are in [`autofill-core.ts`](autofill-core.ts), which imports nothing from rechrome: `autofillPage(page, …)` takes a Playwright page directly, and `detectLoginFields` runs in any driver's `evaluate`.
 
 ### Copy secrets, storage, cookies, or headers out
 
