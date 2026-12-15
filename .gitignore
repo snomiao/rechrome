@@ -10,6 +10,8 @@ daemon-manager.js
 extension-token.js
 listeners.js
 fill-secret.js
+autofill.js
+autofill-core.js
 serve.js
 audio-bridge.js
 audio-bridge-browser.js
