@@ -1637,7 +1637,7 @@ export async function serve() {
           policy: listener.uploads === false ? undefined : listener.uploads ?? {}, payload: body.upload, args: filteredArgs,
           audit: event => {
             log(`upload: ${JSON.stringify({ listener: listener.name, profile: scopedProfile ?? body.identity?.profile ?? null, ...event })}`);
-            rec.upload = { name: event.name, size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
+            rec.upload = { name: event.name, ...(event.contentType ? { contentType: event.contentType } : {}), size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
             if (event.origin) rec.url = event.origin;
             if (event.result === "rejected") rec.result = "refused";
           },
