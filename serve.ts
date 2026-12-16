@@ -1639,7 +1639,7 @@ export async function serve() {
             log(`upload: ${JSON.stringify({ listener: listener.name, profile: scopedProfile ?? body.identity?.profile ?? null, ...event })}`);
             // A multi-file drop audits each file; the entry keeps the first and names the others.
             if (rec.upload) rec.detail = `${rec.detail ? rec.detail + ", " : "same drop: "}${event.name}`;
-            else rec.upload = { name: event.name, size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
+            else rec.upload = { name: event.name, ...(event.contentType ? { contentType: event.contentType } : {}), size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
             if (event.origin) rec.url = event.origin;
             if (event.result === "rejected") rec.result = "refused";
           },

@@ -180,6 +180,18 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
     const on = await rech(["--profile", "qa", "upload", shot], clientEnv, client);
     expect(on.stdout).toContain("Uploaded shot.png");
     expect(on.stdout + on.stderr).not.toContain("rech-upload-");
+    // Any file type the client has, typed by its extension.
+    const report = join(client, "report.csv");
+    await writeFile(report, "id,name\n1,alpha\n");
+    expect((await rech(["--profile", "qa", "upload", report], clientEnv, client)).stdout).toContain("Uploaded report.csv");
+    // The host can narrow the types and cap the size; the refusal says what the listener takes.
+    expect((await rech(["listener", "set", "share-all", "--upload-types", "image/*", "--upload-max-bytes", "1m"], hostEnv)).stdout).toContain("share-all: uploads take image/*, up to 1048576 bytes each");
+    await Bun.sleep(1500); // the daemon reloads listeners.json about every second
+    const narrowed = await rech(["--profile", "qa", "upload", report], clientEnv, client);
+    expect(narrowed.code).not.toBe(0);
+    expect(narrowed.stdout + narrowed.stderr).toContain("Upload type text/csv is not allowed here; this listener takes image/*");
+    expect((await rech(["--profile", "qa", "upload", shot], clientEnv, client)).stdout).toContain("Uploaded shot.png");
+    expect((await rech(["listener", "set", "share-all", "--upload-types", "default", "--upload-max-bytes", "none"], hostEnv)).stdout).toContain("share-all: uploads take any file type");
     // --no-uploads turns them off, and the refusal says how to turn them back on.
     expect((await rech(["listener", "set", "share-all", "--no-uploads"], hostEnv)).stdout).toContain("uploads off");
     await Bun.sleep(1500); // the daemon reloads listeners.json about every second

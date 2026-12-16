@@ -11,7 +11,7 @@ import { playwrightCliEnv } from './serve.ts';
 // RECH_UPLOAD_TEST_CLI=/path/to/playwright-core/lib/tools/cli-client/cli.js bun test ./scoped-upload.browser.test.ts
 // (the vendored vendor/playwright-cli/playwright-cli.js works too; PLAYWRIGHT_MCP_EXECUTABLE_PATH picks a browser binary).
 // Creates its own headless Chromium profile; never attaches to the user's Chrome.
-const report = (how: string) => `document.querySelector('output').textContent='${how} '+f.name+' '+f.size+' bytes'`;
+const report = (how: string) => `document.querySelector('output').textContent='${how} '+f.name+' '+f.size+' bytes '+(f.type||'untyped')`;
 const PAGES: Record<string, string> = {
   // A button that opens a hidden input's file chooser (the common "pick an image" UI).
   '/chooser': `<button onclick="document.querySelector('input').click()">Choose icon</button><input type="file" hidden onchange="const f=this.files[0];${report('Uploaded')}">`,
@@ -98,7 +98,20 @@ test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated
     expect(pasted.stdout).toContain('the page handled it');
     await shows('Pasted icon.svg');
 
-    // 5. rech drop: hover first and read the page's feedback; drop only where the hover is accepted.
+    // 5. Any file type: the page gets a File with the right name, size and type.
+    const csvText = 'id,name\n1,alpha\n';
+    const pdf = Buffer.from('%PDF-1.7\n%%EOF\n');
+    await run(['goto', `${origin}/input`]);
+    await upload({ name: 'report.csv', contentType: 'text/csv', data: Buffer.from(csvText).toString('base64'), mode: 'into', target: '#avatar' });
+    await shows(`Uploaded report.csv ${csvText.length} bytes text/csv`);
+    await run(['goto', `${origin}/drop`]);
+    await upload({ name: 'doc.pdf', contentType: 'application/pdf', data: pdf.toString('base64'), mode: 'drop', target: '#zone' });
+    await shows(`Dropped doc.pdf ${pdf.length} bytes application/pdf`);
+    await run(['goto', `${origin}/paste`]);
+    await upload({ name: 'db.dump', contentType: 'application/octet-stream', data: Buffer.from([0, 1, 2]).toString('base64'), mode: 'paste', target: '#editor' });
+    await shows('Pasted db.dump 3 bytes application/octet-stream');
+
+    // 6. rech drop: hover first and read the page's feedback; drop only where the hover is accepted.
     const drop = async (args: string[]) => {
       const audits: UploadAudit[] = [];
       let last: UploadResult | undefined;

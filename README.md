@@ -40,7 +40,7 @@ rechrome bundles a patched Playwright CLI built from [snomiao/playwright](https:
 - **Flags widen it.** `--eval` lets the link read page data and copy it out (copies survive a
   revoke). `--read-secrets` (covering `rech read-secret` and `rech read-storage`), `--read-cookies`,
   and `--read-headers` let credentials leave, so a signed-in session can keep working after you
-  revoke. Image uploads (`rech upload`) are on unless the host runs `rech listener set <listener> --no-uploads`.
+  revoke. File uploads (`rech upload`) are on unless the host runs `rech listener set <listener> --no-uploads`.
 - **Admin access and the local management listener reach the whole computer**: any code, any file,
   every profile. They use their own keys and never go into a share link
   ([details](#the-settings-window-or-the-settings-page)).
@@ -183,7 +183,7 @@ How WebRTC invites work:
 - **Peer-to-peer and end-to-end encrypted**: a signal server introduces the two machines, then traffic flows directly over a DTLS-bound AES-256-GCM DataChannel whose keys the signal server never sees. The first command after connecting spawns a detached loopback bridge (`~/.rechrome/bridges/`, idle exit after 15 minutes).
 - **Safe link preview**: opening an invite URL in a browser shows whether the host is online, the share expiry, invite state, allowed profiles, and open sessions without redeeming it. Only its **Connect** button redeems it, turning that browser into a device ([below](#let-an-online-agent-use-your-chrome)). The `#fragment` is never sent to the server or link-preview bots.
 - **Tokens and lifetimes**: `rech1_invite_…` is used up as devices redeem it (`--devices N`, default `1`; unused TTL defaults to `24h`). `rech1_reusable_…` (`--reusable`) lets multiple devices redeem until `--ttl` (default `7d`) or up to `--devices` (default `100`), or until rotated. Each redeemed machine stores its own `rech1_device_…` credential in `.rechrome/.env.local` (or `~/.rechrome/.env.local` with `rech connect --global`). WebRTC shares expire after `30d` by default unless renewed; LAN/Tailscale/HTTP shares default to `never`.
-- **Command scope**: WebRTC shares allow navigation, tabs, snapshots, screenshots, basic interactions, `fill-secret`, `record`, and image `upload` (no `eval`, `run-code`, `audio`, or host filesystem commands; see [Remote access](#remote-access)). If a share combines `--via <http-listener>,webrtc`, its exposure reflects the highest-exposure listener in `via`.
+- **Command scope**: WebRTC shares allow navigation, tabs, snapshots, screenshots, basic interactions, `fill-secret`, `record`, and file `upload` (no `eval`, `run-code`, `audio`, or host filesystem commands; see [Remote access](#remote-access)). If a share combines `--via <http-listener>,webrtc`, its exposure reflects the highest-exposure listener in `via`.
 - **NAT traversal and `node-datachannel`**: `node-datachannel` installs lazily on first use into `~/.rechrome/webrtc`. If a direct P2P path fails behind strict NAT, add TURN to a WebRTC listener (`--turn-env` keeps credentials out of shell history) or set `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` in the daemon's environment (Cloudflare TURN has a 1,000 GB/month free tier), or use `--tailscale`.
 
 ```bash
@@ -313,6 +313,7 @@ Opt-in widening flags on `rech listener set <name>`:
 - `--read-cookies` / `--no-read-cookies` — allow `rech read-cookie` (can extract `HttpOnly` session cookies).
 - `--read-headers` / `--no-read-headers` — allow `rech read-headers`.
 - `--uploads` / `--no-uploads` — enable or disable `rech upload` (on by default).
+- `--upload-types <types>` — narrow uploads to these media types (`image/*,application/pdf`; `default` restores any type). `--upload-max-bytes <size>` — a per-file limit (`25m`; `none` removes it).
 - `--host-upload-dir <dir>` / `--no-host-uploads` — allow `rech upload --host <path>` from named host directories (off by default).
 - `--keep-downloads` / `--no-keep-downloads` — also retain browser downloads/recordings on the host (off by default).
 - `--public-url <url>` / `--clear-public-url` — record or clear the external proxy URL.
@@ -361,9 +362,9 @@ rech read-headers --allow-domain app.example.com --seconds 10 --goto https://app
 
 ## Upload, download, record, and audio
 
-### Uploading images: `rech upload`
+### Uploading files: `rech upload`
 
-Upload a local image from the client machine (only bytes cross the network) to a file chooser, `<input type=file>` (even hidden), drag-and-drop zone, or paste editor:
+Upload a local file of any type (images, PDF, CSV, ZIP, JSON, video, ...) from the client machine (only bytes cross the network) to a file chooser, `<input type=file>` (even hidden), drag-and-drop zone, or paste editor:
 
 ```bash
 rech upload ./shot.png                     # open chooser, else the page's only file input
@@ -372,14 +373,17 @@ rech upload ./shot.png --into e42          # file input or button that opens the
 rech upload ./shot.png --into 'input#avatar'
 rech upload ./shot.png --drop e17          # drag-and-drop zone
 rech upload ./shot.png --paste e9          # paste target (default: focused element)
+rech upload ./report.csv --into e42        # any file type: text/csv from the extension
 rech upload --name shot.png < ./shot.png   # read bytes from stdin (--content-type overrides MIME)
+rech upload ./db.dump --content-type application/vnd.example.dump
 rech upload --host /Users/you/shots/a.png  # opt-in host file inside --host-upload-dir
 ```
 
-- **Allowed image types** include PNG, JPEG, GIF, WebP, and SVG stream over HTTP or WebRTC. The host validates magic bytes or UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`; the host never renders SVGs.
+- **Types**: the media type comes from the file extension (`application/octet-stream` when unknown) or `--content-type` (a bare `type/subtype`). Files stream in 512 KiB parts over HTTP or WebRTC. Types with a fixed signature must match it: PNG, JPEG, GIF, WebP (magic bytes), SVG (UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`), PDF, ZIP-based formats (docx, xlsx, epub, ...) and gzip. The host never opens, renders or runs an uploaded file.
 - **Defaults & audit**: uploads are on for every listener (`--no-uploads` disables); each attempt writes an `upload:` JSON audit record (listener, profile, filename, size, SHA-256, mode, origin, result — never file bytes or URL paths/queries). Temporary files (`0700` dir, `0600` file) are deleted immediately after upload.
 - For a native chooser or file input, the host keeps a private copy while the browser session is live so the form can read it later. Disconnected sessions’ copies are eligible for cleanup after an hour. Paste and drop stream the file into browser-owned storage.
-- Listeners can narrow `uploads` in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"], "hostDirs": ["/path"] }` to set a per-file byte limit and allowed types.
+- Listeners can narrow `uploads` with `rech listener set <listener> --upload-types image/*,application/pdf --upload-max-bytes 2m`, or in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/*", "application/pdf"], "hostDirs": ["/path"] }`. With a narrowed list, the file name's extension must also name an allowed type, since a browser file input types the file by its name.
+- Files already on the host (`--host`, inside a `--host-upload-dir`) stay **images only** unless `contentTypes` lists more types (`*/*` for any), so a directory shared for screenshots doesn't start letting every other file in it leave the host.
 
 ### Dropping files: `rech drop`
 
