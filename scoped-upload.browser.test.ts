@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, open, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, open, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { reapInputFiles, receiveUpload, type UploadAudit, type UploadPayload } from './scoped-upload.ts';
+import { dropParts, reapInputFiles, receiveUpload, type UploadAudit, type UploadPayload, type UploadResult } from './scoped-upload.ts';
 import { pasteIntoPage } from "./editor-input.ts";
 import { playwrightCliEnv } from './serve.ts';
 
@@ -19,6 +19,22 @@ const PAGES: Record<string, string> = {
   '/input': `<input id="avatar" type="file" style="display:none" onchange="const f=this.files[0];${report('Uploaded')}">`,
   '/drop': `<div id="zone" style="width:200px;height:100px" ondragover="event.preventDefault()" ondrop="event.preventDefault();const f=event.dataTransfer.files[0];${report('Dropped')}">Drop here</div>`,
   '/paste': `<div id="editor" contenteditable="true" onpaste="event.preventDefault();const f=event.clipboardData.files[0];${report('Pasted')}">Write here</div>`,
+  // The common dropzone: dragenter shows a full-page overlay, which takes dragover and the drop.
+  '/overlay': `<div id="zone" style="width:300px;height:150px">Drop files here</div><script>
+    document.getElementById('zone').addEventListener('dragenter', () => {
+      if (document.getElementById('overlay')) return;
+      const o = Object.assign(document.createElement('div'), { id: 'overlay', textContent: 'Release to upload' });
+      o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.3)';
+      o.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+      o.addEventListener('dragleave', () => o.remove());
+      o.addEventListener('drop', e => { e.preventDefault(); o.remove();
+        document.querySelector('output').textContent = 'Dropped ' + [...e.dataTransfer.files].map(f => f.name + ':' + f.size + ':' + f.type).join(','); });
+      document.body.append(o);
+    });</script>`,
+  // Handles drop but never cancels dragover: a browser would not drop here.
+  '/plain': `<div id="plain" style="width:200px;height:100px" ondrop="const f=event.dataTransfer.files[0];${report('Got drop')}">No drop here</div>`,
+  // Cancels dragover but refuses this file type the way dropzone libraries do: dropEffect none.
+  '/refuse': `<div id="pdfs" style="width:200px;height:100px" ondragover="event.preventDefault();event.dataTransfer.dropEffect=[...event.dataTransfer.items].every(i=>i.type==='application/pdf')?'copy':'none'">PDFs only</div>`,
 };
 
 test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated page: chooser, input, button, drop, paste', async () => {
@@ -81,6 +97,54 @@ test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated
     const pasted = await upload({ mode: 'paste', target: '#editor' });
     expect(pasted.stdout).toContain('the page handled it');
     await shows('Pasted icon.svg');
+
+    // 5. rech drop: hover first and read the page's feedback; drop only where the hover is accepted.
+    const drop = async (args: string[]) => {
+      const audits: UploadAudit[] = [];
+      let last: UploadResult | undefined;
+      for await (const packet of dropParts(['drop', ...args])) {
+        last = await receiveUpload({ policy: {}, stagingKey: session, payload: packet.upload, args: ['upload'], run, audit: a => audits.push(a) });
+        if (last.status !== 0) break;
+      }
+      return { ...last!, audits };
+    };
+    const gif = Buffer.from('GIF89a' + 'x'.repeat(20));
+    await writeFile(join(root, 'one.svg'), svg);
+    await writeFile(join(root, 'two.gif'), gif);
+    const both = [join(root, 'one.svg'), join(root, 'two.gif')];
+    const page = async () => (await run(['eval', `() => document.querySelector('output').textContent + '|' + !!document.getElementById('overlay')`])).stdout;
+    await run(['goto', `${origin}/overlay`]);
+    const probe = await drop(['#zone', ...both, '--probe']);
+    expect(probe.stderr).toBe('');
+    expect(probe.status).toBe(0);
+    expect(probe.stdout).toContain('Hover over div#overlay: droppable (dragover canceled, dropEffect copy)');
+    expect(probe.stdout).toContain('Overlay: div#overlay appeared under the pointer and took the drag');
+    expect(probe.stdout).toContain('added div#overlay "Release to upload"');
+    expect(probe.stdout).toContain('Probe: left with dragleave, nothing dropped');
+    expect(await page()).toContain('"|false"');                  // the overlay went away; nothing dropped
+    expect(probe.audits.map(a => a.result)).toEqual(['probed', 'probed']);
+    const dropped = await drop(['#zone', ...both]);
+    expect(dropped.status).toBe(0);
+    expect(dropped.stdout).toContain('Dropped 2 files onto div#overlay; the page handled it');
+    await shows(`Dropped one.svg:${svg.length}:image/svg+xml,two.gif:${gif.length}:image/gif`);
+    expect(dropped.audits.map(a => [a.name, a.result])).toEqual([['two.gif', 'completed'], ['one.svg', 'completed']]);
+    await run(['goto', `${origin}/plain`]);
+    const refused = await drop(['#plain', both[0]!]);
+    expect(refused.status).toBe(1);
+    expect(refused.stdout).toContain('Hover over div#plain: not droppable (dragover not canceled)');
+    expect(refused.stdout).toContain('Feedback: nothing on the page changed while hovering');
+    expect(refused.stdout).toContain('Not dropped');
+    expect(await page()).toContain('"|false"');
+    expect((await drop(['#plain', both[0]!, '--probe'])).status).toBe(1);
+    const forced = await drop(['#plain', both[0]!, '--force']);
+    expect(forced.status).toBe(0);
+    expect(forced.stdout).toContain('Forced: dropping although the hover was not accepted');
+    await shows(`Got drop one.svg ${svg.length} bytes`);
+    await run(['goto', `${origin}/refuse`]);
+    const wrongType = await drop(['#pdfs', both[0]!, '--probe']);
+    expect(wrongType.status).toBe(1);
+    expect(wrongType.stdout).toContain('Hover over div#pdfs: not droppable (dragover canceled, but dropEffect none)');
+    await run(['goto', `${origin}/paste`]);   // the steps below use the paste editor
     // Editors can read a File after the command returns and the host removes its staged copy.
     // Cross Playwright's 50 MiB buffer threshold so this exercises its actual disk-file path.
     const largeSize = 52 * 1024 * 1024;

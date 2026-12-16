@@ -1719,6 +1719,20 @@
       "handback": "a client path of its own"
     },
     {
+      "name": "args: drop --help",
+      "args": [
+        "drop",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a client path of its own"
+    },
+    {
       "name": "args: record --help",
       "args": [
         "record",

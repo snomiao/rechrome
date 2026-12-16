@@ -22,7 +22,16 @@ export type UploadMode = typeof UPLOAD_MODES[number];
 /** hostDirs: opt-in, off by default. Lets a link holder upload a file that is already on the
  *  host, inside one of these directories (rech upload --host <path>). */
 export type UploadPolicy = { maxBytes?: number; contentTypes?: string[]; hostDirs?: string[] };
-export type UploadPayload = { name: string; contentType: string; data?: string; hostPath?: string; mode?: UploadMode; target?: string; part?: Part };
+/** One file of a multi-file `rech drop`: the host holds files 0..files-2, then drops them all with the last. */
+type Batch = { id: string; file: number; files: number };
+/** The most files one `rech drop` carries. */
+export const MAX_DROP_FILES = 32;
+/**
+ * batch, probe, force and size are `rech drop`'s (mode drop only). probe: hover the target with
+ * the file's name, type and size (no bytes) and leave without dropping. force: drop on the target
+ * itself even when the hover was not accepted.
+ */
+export type UploadPayload = { name: string; contentType: string; data?: string; hostPath?: string; mode?: UploadMode; target?: string; part?: Part; batch?: Batch; probe?: true; force?: true; size?: number };
 export type UploadResult = { status: number; stdout: string; stderr: string };
 export type UploadAudit = { name: string | null; size: number | null; sha256: string | null; origin: string | null; result: string; mode?: UploadMode; hostPath?: string };
 
@@ -169,6 +178,67 @@ export async function prepareUpload(args: string[], stdin: AsyncIterable<Uint8Ar
   return {args: parsed.args, upload: {...parsed.upload, data: bytes.toString('base64')}};
 }
 
+export const DROP_USAGE = `Usage: rech drop <ref|selector> <file...> [--probe | --force]   (files are read on this machine)
+Drags the files onto the target the way a person would: dragenter and dragover at the target's
+centre first, then a report of the page's droppable feedback (whether dragover was canceled, the
+dropEffect, what changed on the page), then the drop, only where the hover was accepted.
+  --probe          hover, then leave with dragleave without dropping; exits 1 if not droppable
+  --force          drop on the target itself even when the hover was not accepted
+  --path <file>    another file (playwright-cli's spelling); repeatable
+Up to ${MAX_DROP_FILES} files. A probe sends each file's name, type and size, never its bytes.
+Get refs from rech snapshot.`;
+
+type DropSource = { sessions: string[]; target: string; paths: string[]; probe: boolean; force: boolean };
+function parseDrop(args: string[]): DropSource {
+  const sessions = args.filter(a => /^-s=[a-zA-Z0-9_-]{1,64}$/.test(a));
+  const options = args.filter(a => !sessions.includes(a));
+  if (options.shift() !== 'drop') throw new Error('Expected drop command');
+  let target: string | undefined, probe = false, force = false;
+  const paths: string[] = [];
+  while (options.length) {
+    const option = options.shift()!;
+    if (option === '--probe' || option === '--dry-run') { probe = true; continue; }
+    if (option === '--force') { force = true; continue; }
+    const path = option.match(/^--path(?:=(.*))?$/);
+    if (path) {
+      const value = path[1] ?? options.shift();
+      if (!value || value.startsWith('-')) throw new Error('Missing value for --path.');
+      paths.push(value);
+      continue;
+    }
+    if (option.startsWith('-')) throw new Error(`Unknown option ${option}`);
+    if (target === undefined) target = option; else paths.push(option);
+  }
+  if (target === undefined || !validTarget(target)) throw new Error('drop needs a target first: a snapshot ref (e12) or a selector');
+  if (!paths.length) throw new Error('drop needs at least one file after the target');
+  if (paths.length > MAX_DROP_FILES) throw new Error(`One drop carries at most ${MAX_DROP_FILES} files`);
+  if (probe && force) throw new Error('Pick one of --probe and --force');
+  return { sessions, target, paths, probe, force };
+}
+
+/**
+ * Client side of `rech drop`: each file goes through upload's own checks and streaming, as
+ * `rech upload <file> --drop <target>`. Several files share a batch id; the host holds them and
+ * drops them together with the last. A probe sends names, types and sizes only.
+ */
+export async function* dropParts(args: string[], openLocal?: (path: string) => AsyncIterable<Uint8Array>,
+  sizeOf = async (path: string) => (await stat(path)).size): AsyncGenerator<OutgoingUpload> {
+  const drop = parseDrop(args);
+  const uploadArgs = (path: string) => ['upload', path, `--drop=${drop.target}`, ...drop.sessions];
+  // Check every file before sending any, so a bad last file doesn't leave the first ones staged.
+  const files = await Promise.all(drop.paths.map(async path => {
+    const { upload } = parseUpload(uploadArgs(path), null);
+    const size = await sizeOf(path).catch((e: NodeJS.ErrnoException) => { throw Error(`Cannot read ${path}: ${e.code === 'ENOENT' ? 'no such file' : e.message}`); });
+    return { path, upload, size };
+  }));
+  const id = files.length > 1 ? randomBytes(16).toString('hex') : undefined;
+  for (const [index, { path, upload, size }] of files.entries()) {
+    const extra = { ...(id ? { batch: { id, file: index, files: files.length } } : {}), ...(drop.probe ? { probe: true as const } : {}), ...(drop.force ? { force: true as const } : {}) };
+    if (drop.probe) { yield { args: ['upload', ...drop.sessions], upload: { ...upload, ...extra, size } }; continue; }
+    for await (const packet of uploadParts(uploadArgs(path), null, openLocal)) yield { args: packet.args, upload: { ...packet.upload, ...extra } };
+  }
+}
+
 /** @deprecated stdin form only; kept for callers of the old name. */
 export const prepareStdinUpload = (args: string[], input: AsyncIterable<Uint8Array>) => prepareUpload(args, input, () => Promise.reject(new Error('stdin only')));
 
@@ -203,6 +273,7 @@ export function uploadScript(mode: Exclude<UploadMode, 'chooser'>, target: strin
   await target.click();
   return ${JSON.stringify(CLICKED)};
 }`;
+  if (mode === 'drop') return dropScript(target!, [{ path: file, name: payload.name, contentType: payload.contentType }], {});
   // Chromium can construct a disk-backed File from a staged path. A detached input transfers
   // that File into the event without a base64 string in the page, CDP message, or runner script.
   return `async page => {
@@ -218,15 +289,129 @@ export function uploadScript(mode: Exclude<UploadMode, 'chooser'>, target: strin
         return dt;
       }, ${JSON.stringify({name:payload.name,contentType:payload.contentType})});
       try {
-        ${mode === 'drop' ? `const target = ${locatorFor(target!)};
-        for (const type of ['dragenter', 'dragover', 'drop']) await target.dispatchEvent(type, {dataTransfer: transfer});
-        return 'Dropped onto the target';` : `${target ? `const target = ${locatorFor(target)}; await target.focus(); const element = await target.elementHandle();` : 'const element = await page.evaluateHandle(() => document.activeElement || document.body);'}
+        ${target ? `const target = ${locatorFor(target)}; await target.focus(); const element = await target.elementHandle();` : 'const element = await page.evaluateHandle(() => document.activeElement || document.body);'}
         const handled = await element.evaluate((el, dt) =>
           !el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})), transfer);
-        return handled ? 'Pasted; the page handled it' : 'Pasted, but nothing on the page handled the paste: try --drop or --into';`}
+        return handled ? 'Pasted; the page handled it' : 'Pasted, but nothing on the page handled the paste: try --drop or --into';
       } finally { await transfer.dispose(); }
     } finally { await input.dispose(); }
   }`;
+}
+
+// Runs in the page (element.evaluate). Kept as source text: it must not close over anything here.
+const IN_PAGE_DROP = String.raw`async (el, [input, files, opts]) => {
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 30)));
+  const clip = (text, max) => { const s = String(text ?? '').replace(/\s+/g, ' ').trim(); return s.length > max ? s.slice(0, max - 1) + '…' : s; };
+  const describe = node => {
+    if (!node || node.nodeType !== 1) return 'the page';
+    let d = node.tagName.toLowerCase() + (node.id ? '#' + node.id : '');
+    const classes = typeof node.className === 'string' ? node.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
+    if (classes.length) d += '.' + classes.join('.');
+    const label = !node.id && !classes.length && (node.getAttribute('aria-label') || node.getAttribute('role'));
+    return clip(label ? d + '[' + clip(label, 30) + ']' : d, 80);
+  };
+  // What a desktop file drag carries: typed Files, every effect allowed. A staged file is read into
+  // the browser's own storage first, so the host can delete its copy.
+  const dt = new DataTransfer();
+  for (let i = 0; i < files.length; i++) {
+    const blob = input ? await new Response(input.files[i].stream()).blob() : new Blob([]);
+    dt.items.add(new File([blob], files[i].name, { type: files[i].contentType }));
+  }
+  // Chromium ignores effectAllowed and dropEffect on a DataTransfer made by script, the page's
+  // writes too. Keep them as a desktop file drag has them: every effect allowed, each dragenter and
+  // dragover starting at copy, and the page free to choose (none refuses, as a dropzone does for a
+  // file type it won't take). The event's dataTransfer is this same object, so the page sees these.
+  let effect = 'none';
+  Object.defineProperty(dt, 'effectAllowed', { configurable: true, get: () => 'all', set: () => {} });
+  Object.defineProperty(dt, 'dropEffect', { configurable: true, get: () => effect, set: value => { if (['none', 'copy', 'link', 'move'].includes(value)) effect = value; } });
+  const rect = el.getBoundingClientRect();
+  const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+  const onScreen = rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+  // A real drag lands on whatever is topmost at the pointer; --force aims at the target itself.
+  const under = () => (!opts.force && onScreen && document.elementFromPoint(x, y)) || el;
+  const fire = (node, type, related) => {
+    // The browser starts each dragenter/dragover at "copy" for a drag that allows every effect.
+    if (type === 'dragenter' || type === 'dragover') dt.dropEffect = 'copy';
+    return !node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: type !== 'dragleave', composed: true, dataTransfer: dt,
+      clientX: x, clientY: y, screenX: screenX + x, screenY: screenY + y, relatedTarget: related || null }));
+  };
+  const records = [];
+  const observer = new MutationObserver(list => records.push(...list));
+  observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeOldValue: true });
+  const first = under();
+  let over = first;
+  fire(over, 'dragenter');
+  await frame();
+  // An overlay the page showed on dragenter now takes the drag, as it would under a real pointer.
+  const now = under();
+  if (now !== over) { fire(now, 'dragenter', over); fire(over, 'dragleave', now); over = now; }
+  let canceled = false;
+  for (let i = 0; i < 2; i++) { canceled = fire(over, 'dragover'); await frame(); }
+  records.push(...observer.takeRecords());
+  observer.disconnect();
+  const accepted = canceled && dt.dropEffect !== 'none';
+  // The page's visible reaction while hovered: changed attributes and elements that appeared.
+  const attrs = new Map(), added = new Set();
+  for (const r of records) {
+    if (r.type === 'attributes') {
+      const seen = attrs.get(r.target) ?? new Map();
+      if (!seen.has(r.attributeName)) seen.set(r.attributeName, r.oldValue);
+      attrs.set(r.target, seen);
+    } else for (const n of r.addedNodes) if (n.nodeType === 1) added.add(n);
+  }
+  const feedback = [];
+  for (const n of added) if (n.isConnected && ![...added].some(o => o !== n && o.contains(n)))
+    feedback.push('added ' + describe(n) + (clip(n.innerText, 40) ? ' "' + clip(n.innerText, 40) + '"' : ''));
+  for (const [node, seen] of attrs) {
+    if ([...added].some(a => a.contains(node))) continue;
+    for (const [name, old] of seen) {
+      const value = node.getAttribute(name);
+      if (value !== old) feedback.push(name + ' on ' + describe(node) + ': ' + JSON.stringify(clip(old, 40)) + ' -> ' + JSON.stringify(clip(value, 40)));
+    }
+  }
+  const lines = ['Hover over ' + describe(over) + ': ' + (accepted ? 'droppable (dragover canceled, dropEffect ' + dt.dropEffect + ')'
+    : canceled ? 'not droppable (dragover canceled, but dropEffect none)' : 'not droppable (dragover not canceled)')];
+  if (first !== el && !el.contains(first) && !first.contains(el)) lines.push('Note: ' + describe(first) + ' covers the target at its centre, so the drag landed there');
+  if (now !== first) lines.push([...added].some(a => a.contains(now)) ? 'Overlay: ' + describe(now) + ' appeared under the pointer and took the drag'
+    : 'After dragenter, ' + describe(now) + ' was under the pointer and took the drag');
+  lines.push('Feedback: ' + (feedback.length ? feedback.slice(0, 6).join('; ') + (feedback.length > 6 ? '; +' + (feedback.length - 6) + ' more' : '') : 'nothing on the page changed while hovering'));
+  if (opts.probe || (!accepted && !opts.force)) {
+    fire(over, 'dragleave');
+    await frame();
+    if (opts.probe) return { ok: accepted, text: [...lines, 'Probe: left with dragleave, nothing dropped'].join('\n') };
+    return { ok: false, text: [...lines, 'Not dropped: a browser drops only where dragover is canceled. To drop anyway: rech drop <target> <file> --force'].join('\n') };
+  }
+  if (!accepted) lines.push('Forced: dropping although the hover was not accepted');
+  const handled = fire(over, 'drop');
+  const what = files.length === 1 ? files[0].name : files.length + ' files';
+  lines.push('Dropped ' + what + ' onto ' + describe(over) + (handled ? '; the page handled it' : ', but the page did not cancel the drop event'));
+  return { ok: true, text: lines.join('\n') };
+}`;
+
+/**
+ * The run-code script for a drop, mirroring a person dragging files in from the desktop: dragenter
+ * and dragover at the target's centre, a look at the page's droppable feedback (dragover canceled,
+ * dropEffect, what changed on the page), then drop, only where the hover was accepted (a browser
+ * drops nowhere else) unless force. probe: dragleave instead of dropping. Staged files reach the
+ * page as disk-backed Files through a detached input; a probe carries empty Files with the same
+ * names and types. Every value is embedded with JSON.stringify; paths are server-owned.
+ */
+export function dropScript(target: string, files: { path?: string; name: string; contentType: string }[], opts: { probe?: boolean; force?: boolean }): string {
+  const paths = files.flatMap(f => f.path === undefined ? [] : [f.path]);
+  if (paths.length && paths.length !== files.length) throw new Error('A drop is either all staged files or a probe');
+  return `async page => {
+  const target = ${locatorFor(target)};
+  const paths = ${JSON.stringify(paths)};
+  const input = paths.length ? await page.evaluateHandle(() => Object.assign(document.createElement('input'), {type: 'file', multiple: true})) : null;
+  try {
+    if (input) await input.setInputFiles(paths);
+    await target.scrollIntoViewIfNeeded().catch(() => {});
+    const element = await target.elementHandle();
+    const result = await element.evaluate(${IN_PAGE_DROP}, [input, ${JSON.stringify(files.map(f => ({ name: f.name, contentType: f.contentType })))}, ${JSON.stringify({ probe: !!opts.probe, force: !!opts.force })}]);
+    if (!result.ok) throw new Error(result.text);
+    return result.text;
+  } finally { await input?.dispose(); }
+}`;
 }
 
 export function currentPageOrigin(output: string): string {
@@ -397,26 +582,66 @@ type Stage = { dir: string; descriptor: string; next: number; size: number; time
 const stages = new Map<string, Stage>();
 const active = new Set<string>();
 const STAGE_TTL_MS = 5 * 60_000;
+/** The files of a multi-file drop received so far: each staged (or, for a probe, described) and checked. */
+type HeldFile = { dir: string; path?: string; name: string; contentType: string; record: UploadAudit };
+type DropBatch = { descriptor: string; next: number; files: HeldFile[]; timer?: ReturnType<typeof setTimeout> };
+const batches = new Map<string, DropBatch>();
+function discardBatch(slot: string, audit?: (event: UploadAudit) => void) {
+  const batch = batches.get(slot);
+  if (!batch) return;
+  batches.delete(slot);
+  if (batch.timer) clearTimeout(batch.timer);
+  for (const file of batch.files) {
+    void rm(file.dir, { recursive: true, force: true }).catch(() => {});
+    audit?.({ ...file.record, result: 'rejected' });
+  }
+}
+/** The text a drop script returned, instead of its JSON string (it has several lines). */
+const decodeResult = (text: string) => text.replace(/^(### Result\r?\n)("(?:[^"\\\r\n]|\\.)*")[ \t]*$/m, (whole, head: string, json: string) => {
+  try { return head + JSON.parse(json); } catch { return whole; }
+});
 
 export async function receiveUpload(options: UploadOptions): Promise<UploadResult> {
   const record: UploadAudit = { name: null, size: null, sha256: null, origin: null, result: 'rejected' };
   const p = options.payload as UploadPayload;
   let inputLease: string | undefined;
-  let dir: string | undefined, key: string | undefined, intermediate = false;
+  let dir: string | undefined, key: string | undefined, intermediate = false, partPending = false;
+  let batchKey: string | undefined, heldFiles: HeldFile[] = [];
   try {
     if (!options.policy) throw new Error('Uploads are disabled on this listener');
     validateUploadPolicy(options.policy);
     if (options.args.length !== 1 || options.args[0] !== 'upload') throw new Error('Upload takes file bytes, not host paths or CLI options');
     const fromHost = p?.hostPath !== undefined;
-    if (!p || !validName(p.name) || typeof p.contentType !== 'string' || (fromHost ? p.data !== undefined || p.part !== undefined || typeof p.hostPath !== 'string' : typeof p.data !== 'string')
-      || Object.keys(p).some(k => !['name', 'contentType', 'data', 'hostPath', 'mode', 'target', 'part'].includes(k))
+    if (!p || !validName(p.name) || typeof p.contentType !== 'string' || (fromHost ? p.data !== undefined || p.part !== undefined || typeof p.hostPath !== 'string' : p.probe === true ? p.data !== undefined || p.part !== undefined : typeof p.data !== 'string')
+      || Object.keys(p).some(k => !['name', 'contentType', 'data', 'hostPath', 'mode', 'target', 'part', 'batch', 'probe', 'force', 'size'].includes(k))
       || (p.mode !== undefined && !UPLOAD_MODES.includes(p.mode)) || (p.target !== undefined && !validTarget(p.target))
       || ((p.mode === 'into' || p.mode === 'drop') && p.target === undefined) || ((p.mode === 'auto' || p.mode === 'chooser') && p.target !== undefined))
+      throw new Error('Invalid upload payload');
+    // rech drop's fields: a drop only. A probe carries a size and no bytes, and is never forced.
+    const batch = p.batch, probe = p.probe === true;
+    if (((batch !== undefined || p.probe !== undefined || p.force !== undefined || p.size !== undefined) && p.mode !== 'drop')
+      || (p.probe !== undefined && p.probe !== true) || (p.force !== undefined && p.force !== true) || (probe && (p.force !== undefined || fromHost))
+      || (probe ? !Number.isSafeInteger(p.size) || p.size! < 0 : p.size !== undefined)
+      || (batch !== undefined && (!batch || typeof batch !== 'object' || Object.keys(batch).some(k => !['id', 'file', 'files'].includes(k))
+        || typeof batch.id !== 'string' || !/^[0-9a-f]{32}$/.test(batch.id) || !Number.isSafeInteger(batch.files) || batch.files < 1 || batch.files > MAX_DROP_FILES
+        || !Number.isSafeInteger(batch.file) || batch.file < 0 || batch.file >= batch.files || !options.stagingKey)))
       throw new Error('Invalid upload payload');
     record.name = p.name;
     if (p.mode) record.mode = p.mode;
     if (!(options.policy.contentTypes ?? UPLOAD_TYPES).includes(p.contentType)) throw new Error('Upload content type is not allowed or does not match the bytes');
     const limit = options.policy.maxBytes ?? Infinity;
+    // A multi-file drop: this file must be the batch's next one, for the same target and options.
+    const dropDescriptor = JSON.stringify([p.target, probe, p.force === true, batch?.files]);
+    let held: DropBatch | undefined;
+    if (batch) {
+      // A request refused here leaves the batch as it is.
+      const slot = JSON.stringify([options.stagingKey, 'drop', batch.id]);
+      if (active.has(slot)) throw new Error('Drop file is already in progress');
+      held = batches.get(slot);
+      if (batch.file !== (held?.next ?? 0) || (held && held.descriptor !== dropDescriptor)) throw new Error('Drop file is missing, out of order, or changed');
+      if (!held && stages.size + active.size + batches.size >= 32) throw new Error('Too many concurrent uploads; retry shortly');
+      active.add(slot); batchKey = slot;
+    }
     const part = p.part;
     let stage: Stage | undefined;
     if (part !== undefined) {
@@ -426,7 +651,7 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
       if (active.has(slot)) throw new Error('Upload part is already in progress');
       stage = stages.get(slot);
       if (part.index !== (stage?.next ?? 0)) throw new Error('Upload part is missing or out of order');
-      if (!stage && stages.size + active.size >= 32) throw new Error('Too many concurrent uploads; retry shortly');
+      if (!stage && stages.size + active.size + batches.size >= 32) throw new Error('Too many concurrent uploads; retry shortly');
       active.add(slot); key = slot;
       if (stage?.timer) clearTimeout(stage.timer);
     }
@@ -435,7 +660,10 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
     const path = join(dir, p.name);
     if (stage && stage.descriptor !== descriptor) throw new Error('Upload metadata changed');
     let bytes: Buffer | undefined;
-    if (fromHost) {
+    if (probe) {
+      // Nothing is staged: the page gets an empty File with this name and type.
+      if (!p.size || p.size > limit) throw new Error('Upload is empty or exceeds maxBytes');
+    } else if (fromHost) {
       record.hostPath = p.hostPath!.slice(0,512);
       if (basename(p.hostPath!) !== p.name) throw new Error("Host upload name must be the file's own name");
       await writeFile(path, hostFileBytes(p.hostPath!, options.policy.hostDirs, limit), { mode:0o600, flag:'wx' });
@@ -451,13 +679,35 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
         const slot = key!;
         saved.timer = setTimeout(() => { stages.delete(slot); void rm(saved.dir,{recursive:true,force:true}).catch(() => {}); },STAGE_TTL_MS);
         saved.timer.unref();
-        stages.set(slot,saved); intermediate = true; dir = undefined;
+        stages.set(slot,saved); intermediate = true; partPending = true; dir = undefined;
         return {status:0,stdout:'',stderr:''};
       }
     }
-    const checked = await checkStagedFile(path, p.contentType);
-    record.size = checked.size; record.sha256 = checked.sha256;
-    if (!checked.valid || !record.size) throw new Error('Upload content type is not allowed or does not match the bytes');
+    if (probe) record.size = p.size!;
+    else {
+      const checked = await checkStagedFile(path, p.contentType);
+      record.size = checked.size; record.sha256 = checked.sha256;
+      if (!checked.valid || !record.size) throw new Error('Upload content type is not allowed or does not match the bytes');
+    }
+    let dropFiles: { path?: string; name: string; contentType: string }[] = [{ path: probe ? undefined : path, name: p.name, contentType: p.contentType }];
+    if (batch) {
+      if (held && batches.get(batchKey!) !== held) throw new Error('This drop expired before its last file arrived; run rech drop again');
+      const entry: DropBatch = held ?? { descriptor: dropDescriptor, next: 0, files: [] };
+      entry.files.push({ dir, path: probe ? undefined : path, name: p.name, contentType: p.contentType, record: { ...record } });
+      entry.next = batch.file + 1;
+      if (entry.timer) clearTimeout(entry.timer);
+      if (batch.file < batch.files - 1) {
+        // Hold it with the others; the last file drops them all.
+        const slot = batchKey!;
+        entry.timer = setTimeout(() => discardBatch(slot), STAGE_TTL_MS);
+        entry.timer.unref();
+        batches.set(slot, entry); intermediate = true; dir = undefined;
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      batches.delete(batchKey!);
+      heldFiles = entry.files.slice(0, -1);
+      dropFiles = entry.files.map(f => ({ path: f.path, name: f.name, contentType: f.contentType }));
+    }
     const tabs = await options.run(['tab-list']);
     if (tabs.status !== 0) throw new Error('Could not inspect the upload page');
     record.origin = currentPageOrigin(tabs.stdout);
@@ -472,7 +722,8 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
     }
     const script = async (mode: Exclude<UploadMode, 'chooser'>) => {
       const file = join(dir!, randomBytes(8).toString('hex') + '.js');
-      await writeFile(file, uploadScript(mode, p.target, browserPath, p), { mode: 0o600, flag: 'wx' });
+      const source = mode === 'drop' ? dropScript(p.target!, dropFiles, { probe, force: p.force === true }) : uploadScript(mode, p.target, browserPath, p);
+      await writeFile(file, source, { mode: 0o600, flag: 'wx' });
       return options.run(['run-code', '--filename', file]);
     };
     let result = mode === 'auto' || mode === 'chooser' ? await options.run(['upload', browserPath]) : await script(mode);
@@ -490,18 +741,30 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
         ? { status: 1, stdout: '', stderr: `Clicking ${p.target} opened no file chooser. Point --into at the file input or the button that opens it (see rech snapshot).\n` }
         : filled;
     }
-    record.result = failed(result) ? 'failed' : 'completed';
+    record.result = failed(result) ? 'failed' : probe ? 'probed' : 'completed';
     if (record.result === 'completed') inputLease = undefined;
-    return { ...result, status: record.result === 'completed' ? 0 : 1,
-      stdout: cleanOutput(result.stdout, browserPath, dir, p.name), stderr: cleanOutput(result.stderr, browserPath, dir, p.name) };
+    // Neither the private staging dirs nor their paths reach the client, for any file of a drop.
+    const clean = (text: string) => heldFiles.reduce((t, f) => cleanOutput(t, f.path ?? f.dir, f.dir, f.name), cleanOutput(text, browserPath, dir!, p.name));
+    return { ...result, status: record.result === 'failed' ? 1 : 0,
+      stdout: clean(mode === 'drop' ? decodeResult(result.stdout) : result.stdout), stderr: clean(result.stderr) };
   } catch (error) {
+    if (batchKey && !intermediate) discardBatch(batchKey, options.audit);
     return { status: 1, stdout: '', stderr: (error instanceof Error ? error.message : 'Upload failed') + '\n' };
   } finally {
     try {
       if (inputLease) await rm(inputLease, {recursive:true, force:true});
       if (dir) await rm(dir, {recursive:true, force:true});
+      for (const file of heldFiles) await rm(file.dir, {recursive:true, force:true});
     }
-    finally { if (key) { active.delete(key); if (!intermediate) stages.delete(key); } if (!intermediate) options.audit(record); }
+    finally {
+      if (key) { active.delete(key); if (!partPending) stages.delete(key); }
+      if (batchKey) active.delete(batchKey);
+      if (!intermediate) {
+        options.audit(record);
+        // The files held for this drop share its page and outcome.
+        for (const file of heldFiles) options.audit({ ...file.record, origin: record.origin, result: record.result });
+      }
+    }
   }
 }
 
