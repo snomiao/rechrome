@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { editorWire, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
-import { uploadParts, UPLOAD_USAGE, type UploadPayload } from "./scoped-upload.ts";
+import { uploadParts, UPLOAD_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
@@ -3846,14 +3846,14 @@ async function rotateKey(name: string): Promise<void> {
   console.log(`New key for ${name}; URLs carrying the old key stop working now. Print new ones with: rech share <profile> --listener ${name}`);
 }
 
-async function setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void> {
+async function setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; uploadTypes?: string[] | null; uploadMaxBytes?: number | null; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void> {
   const config = await requireListeners();
   let listener = config.listeners.find(l => l.name === name);
   if (!listener) throw new Error(`Unknown listener "${name}". See rech listener ls.`);
   if (opts.publicUrl !== undefined || opts.clearPublicUrl) listener = setPublicUrl(config, name, opts.clearPublicUrl ? null : opts.publicUrl ?? null);
   if (opts.uploads !== undefined) {
     if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: uploads are always on there.`);
-    // {} = the defaults (every supported image type, the full size cap); hand-tuned limits stay.
+    // {} = the defaults (any file type the link holder sends, no size cap); hand-tuned limits stay.
     if (opts.uploads) listener.uploads = listener.uploads || {}; else listener.uploads = false;
   }
   if (opts.hostUploadDirs?.length || opts.noHostUploads) {
@@ -3862,6 +3862,15 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
     const policy = listener.uploads ?? {};
     if (opts.noHostUploads) delete policy.hostDirs;
     else policy.hostDirs = [...new Set([...(policy.hostDirs ?? []), ...opts.hostUploadDirs!.map(d => realpathSync(resolve(d)))])];
+    listener.uploads = policy;
+  }
+  if (opts.uploadTypes !== undefined || opts.uploadMaxBytes !== undefined) {
+    if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: its uploads take any file type at any size.`);
+    if (listener.uploads === false) throw new Error(`Uploads are off on "${name}"; turn them on first: rech listener set ${name} --uploads`);
+    const policy = listener.uploads ?? {};
+    if (opts.uploadTypes === null) delete policy.contentTypes; else if (opts.uploadTypes) policy.contentTypes = opts.uploadTypes;
+    if (opts.uploadMaxBytes === null) delete policy.maxBytes; else if (opts.uploadMaxBytes !== undefined) policy.maxBytes = opts.uploadMaxBytes;
+    validateUploadPolicy(policy);
     listener.uploads = policy;
   }
   if (opts.readSecrets !== undefined) {
@@ -3892,7 +3901,8 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
     const dirs = (listener.uploads || {}).hostDirs;
     console.log(dirs?.length ? `${name}: host-path uploads allowed from ${dirs.join(", ")} (rech upload --host <path>; each is logged)` : `${name}: host-path uploads off`);
   }
-  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; images${(listener.uploads && listener.uploads.maxBytes) ? " up to " + listener.uploads.maxBytes + " bytes" : ", no configured size limit"})` : `${name}: uploads off`);
+  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; ${describeUploadPolicy(listener.uploads)})` : `${name}: uploads off`);
+  else if (opts.uploadTypes !== undefined || opts.uploadMaxBytes !== undefined) console.log(`${name}: uploads take ${describeUploadPolicy(listener.uploads)}`);
 }
 
 const hideKey = (url: string) => url.replace(/([#&?]key=)[^&]*/, "$1…");
@@ -5451,7 +5461,7 @@ export type RechHandlers = {
   allowListener(name: string, profiles: string[]): Promise<void>;
   denyListener(name: string, profiles: string[]): Promise<void>;
   rotateKey(name: string): Promise<void>;
-  setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void>;
+  setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; uploadTypes?: string[] | null; uploadMaxBytes?: number | null; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void>;
   setup(opts: SetupOptions): Promise<void>;
   tray(action?: string): Promise<void>;
   provisionProfile(name: string, opts: { headed: boolean; experimental: boolean }): Promise<void>;
@@ -5683,7 +5693,9 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
         .positional("name", { type: "string", demandOption: true })
         .option("public-url", { type: "string", requiresArg: true, describe: "e.g. https://host.example.ts.net/rechrome/" })
         .option("clear-public-url", { type: "boolean", conflicts: "public-url" })
-        .option("uploads", { type: "boolean", describe: "Uploads of images the link holder sends (rech upload) are on by default; --no-uploads turns them off" })
+        .option("uploads", { type: "boolean", describe: "Uploads of files the link holder sends (rech upload) are on by default; --no-uploads turns them off" })
+        .option("upload-types", { type: "string", array: true, requiresArg: true, describe: "Narrow uploads to these media types, comma-separated or repeated (image/*,application/pdf; */* also lets --host-upload-dir files of any type out). 'default' restores the default: any type the link holder sends, images only from --host-upload-dir" })
+        .option("upload-max-bytes", { type: "string", requiresArg: true, describe: "Per-file upload limit in bytes, or with a k/m/g (KiB/MiB/GiB) suffix such as 25m; 'none' removes it" })
         .option("host-upload-dir", { type: "string", array: true, requiresArg: true, describe: "Off by default. Also let links upload files already on this host, from inside this directory (rech upload --host <path>); repeatable" })
         .option("read-secrets", { type: "boolean", describe: "Off by default. Let this listener's links copy any field's value (saved passwords too) or localStorage/sessionStorage value (app tokens) into a pipe (rech read-secret, read-storage): only for links you trust with those accounts. --no-read-secrets turns it off" })
         .option("read-cookies", { type: "boolean", describe: "Off by default. Let this listener's links copy any cookie, HttpOnly session cookies too (rech read-cookie): enough to take over the profiles' signed-in sessions, so only for links you trust with those accounts. --no-read-cookies turns it off" })
@@ -5691,8 +5703,8 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
         .option("eval", { type: "boolean", describe: "Off by default. Allow JavaScript in browser pages: clients can read page data and act as signed-in accounts. Does not grant host-process run-code, raw CDP or CLI overrides. --no-eval turns it off" })
         .option("keep-downloads", { type: "boolean", describe: "Off by default: browser downloads go to the client, then are deleted here. --keep-downloads also keeps them on this host" })
         .option("host-uploads", { type: "boolean", describe: "--no-host-uploads turns host-path uploads off again" })
-        .check(a => a.publicUrl !== undefined || a.clearPublicUrl || a.uploads !== undefined || a.hostUploadDir?.length || a.hostUploads === false || a.readSecrets !== undefined || a.readCookies !== undefined || a.readHeaders !== undefined || a.keepDownloads !== undefined || a.eval !== undefined ? true : "Pass --public-url <url>, --clear-public-url, --uploads/--no-uploads, --host-upload-dir/--no-host-uploads, --read-secrets/--read-cookies/--read-headers, --eval/--no-eval, or --keep-downloads"),
-        a => handlers.setListener(a.name, { publicUrl: a.publicUrl, clearPublicUrl: a.clearPublicUrl, ...(a.uploads !== undefined ? { uploads: a.uploads } : {}), ...(a.hostUploadDir?.length ? { hostUploadDirs: a.hostUploadDir as string[] } : {}), ...(a.hostUploads === false ? { noHostUploads: true } : {}), ...(a.readSecrets !== undefined ? { readSecrets: a.readSecrets } : {}), ...(a.readCookies !== undefined ? { readCookies: a.readCookies } : {}), ...(a.readHeaders !== undefined ? { readHeaders: a.readHeaders } : {}), ...(a.keepDownloads !== undefined ? { keepDownloads: a.keepDownloads } : {}), ...(a.eval !== undefined ? { evalCode: a.eval } : {}) }))
+        .check(a => a.publicUrl !== undefined || a.clearPublicUrl || a.uploads !== undefined || a.uploadTypes?.length || a.uploadMaxBytes !== undefined || a.hostUploadDir?.length || a.hostUploads === false || a.readSecrets !== undefined || a.readCookies !== undefined || a.readHeaders !== undefined || a.keepDownloads !== undefined || a.eval !== undefined ? true : "Pass --public-url <url>, --clear-public-url, --uploads/--no-uploads, --upload-types, --upload-max-bytes, --host-upload-dir/--no-host-uploads, --read-secrets/--read-cookies/--read-headers, --eval/--no-eval, or --keep-downloads"),
+        a => handlers.setListener(a.name, { publicUrl: a.publicUrl, clearPublicUrl: a.clearPublicUrl, ...(a.uploads !== undefined ? { uploads: a.uploads } : {}), ...(a.uploadTypes?.length ? { uploadTypes: parseUploadTypes(a.uploadTypes as string[]) } : {}), ...(a.uploadMaxBytes !== undefined ? { uploadMaxBytes: parseByteSize(a.uploadMaxBytes) } : {}), ...(a.hostUploadDir?.length ? { hostUploadDirs: a.hostUploadDir as string[] } : {}), ...(a.hostUploads === false ? { noHostUploads: true } : {}), ...(a.readSecrets !== undefined ? { readSecrets: a.readSecrets } : {}), ...(a.readCookies !== undefined ? { readCookies: a.readCookies } : {}), ...(a.readHeaders !== undefined ? { readHeaders: a.readHeaders } : {}), ...(a.keepDownloads !== undefined ? { keepDownloads: a.keepDownloads } : {}), ...(a.eval !== undefined ? { evalCode: a.eval } : {}) }))
       .command("port [name]", "Print a listener's port (for a proxy command)", y => y.positional("name", { type: "string" }),
         a => handlers.listenerPort(a.name))
       .command("rotate-key <name>", "Give a listener a new key (old URLs stop working)", y => y.positional("name", { type: "string", demandOption: true }),

@@ -69,7 +69,7 @@ export type AuditEntry = {
   host?: string;
   /** A secret-handling command: recorded as an event, never with its value. */
   secret?: true;
-  upload?: { name: string | null; size: number | null; sha256: string | null; mode?: string };
+  upload?: { name: string | null; contentType?: string; size: number | null; sha256: string | null; mode?: string };
   files?: string[];
   ms?: number;
   detail?: string;
