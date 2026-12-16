@@ -20,6 +20,12 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
     console.log('Profile: ' + process.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY + ' Session: ' + session);
     if (process.argv.includes('tab-list')) console.log('- 0: (current) [Page](https://example.com/form)');
     if (process.argv.includes('upload')) console.log('Uploaded ' + require('path').basename(process.argv[process.argv.indexOf('upload') + 1]));
+    if (process.argv.includes('run-code')) {
+      // A drop script: answer with the staged files it would hand the page.
+      const code = require('fs').readFileSync(process.argv[process.argv.indexOf('--filename') + 1], 'utf8');
+      const paths = JSON.parse(code.match(/const paths = (\\[.*\\]);/)?.[1] ?? '[]');
+      console.log('### Result\\n' + JSON.stringify('Hover over div#zone: droppable\\nDropped ' + paths.map(p => require('path').basename(p) + ':' + require('fs').readFileSync(p).length).join(',')));
+    }
     if (process.argv.includes('download-me')) {
       require('fs').mkdirSync('.playwright-cli', { recursive: true });
       require('fs').writeFileSync('.playwright-cli/download-report.csv', 'a,b\\n1,2\\n');
@@ -197,6 +203,18 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
     expect(bad.code).toBe(2);
     expect(bad.stderr).toContain("no such file");
     expect(bad.stderr).toContain("Usage: rech upload <file>");
+    // rech drop: several files over the same upload path, held on the host and dropped together.
+    await Bun.sleep(1500); // uploads were just turned back on
+    const second = join(client, "second.png");
+    await writeFile(second, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jI1sAAAAASUVORK5CYII=", "base64"));
+    const size = (await readFile(shot)).length;
+    const dropped = await rech(["--profile", "qa", "drop", "e17", shot, second], clientEnv, client);
+    expect(dropped.code).toBe(0);
+    expect(dropped.stdout).toContain(`Hover over div#zone: droppable\nDropped shot.png:${size},second.png:${size}`);
+    expect(dropped.stdout + dropped.stderr).not.toContain("rech-upload-");
+    const noTarget = await rech(["--profile", "qa", "drop", shot], clientEnv, client);
+    expect(noTarget.code).toBe(2);
+    expect(noTarget.stderr).toContain("Usage: rech drop <ref|selector> <file...>");
 
     // A browser download (any type) goes to the client, then is deleted on the host.
     const dl = await rech(["--profile", "qa", "click", "download-me"], clientEnv, client);

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { stat, readFile } from 'node:fs/promises';
 import { dirname, basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { prepareUpload, prepareStdinUpload, uploadParts, uploadScript, receiveUpload, readHostFile, validateUploadPolicy, currentPageOrigin, readRequestJson, typeForName, parseUploadTypes, parseByteSize, describeUploadPolicy, MAX_REQUEST_BYTES, type UploadAudit, type UploadPolicy } from './scoped-upload.ts';
+import { prepareUpload, prepareStdinUpload, uploadParts, uploadScript, dropScript, dropParts, receiveUpload, readHostFile, validateUploadPolicy, currentPageOrigin, readRequestJson, typeForName, parseUploadTypes, parseByteSize, describeUploadPolicy, MAX_REQUEST_BYTES, MAX_DROP_FILES, type UploadAudit, type UploadPayload, type UploadPolicy } from './scoped-upload.ts';
 import { authorizeProfileRequest, type Listener } from './listeners.ts';
 const tenMiB = 10 * 1024 * 1024;
 const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>');
@@ -380,4 +380,136 @@ test('listener set parses --upload-types and --upload-max-bytes; the host sees t
   for (const bad of ['0', '-1', '1.5m', 'lots', '', '99999999999999999g']) expect(() => parseByteSize(bad)).toThrow('--upload-max-bytes');
   expect(describeUploadPolicy({})).toBe('any file type (files already on this host: images only), no configured size limit');
   expect(describeUploadPolicy({ contentTypes: ['image/*', 'application/pdf'], maxBytes: 1024 })).toBe('image/*, application/pdf, up to 1024 bytes each');
+});
+
+// ---- rech drop ----------------------------------------------------------------------------------
+
+const gif = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'latin1');
+const files: Record<string, Buffer> = { './a.svg': svg, './b.gif': gif };
+const openLocal = (path: string) => (async function* () { yield files[path]!; })();
+const sizeOf = async (path: string) => { if (!files[path]) throw Object.assign(new Error('x'), { code: 'ENOENT' }); return files[path]!.length; };
+const packets = async (args: string[]) => { const out = []; for await (const p of dropParts(args, openLocal, sizeOf)) out.push(p); return out; };
+
+test('rech drop: each file goes over the upload path; several share one batch', async () => {
+  const one = await packets(['drop', 'e5', './a.svg', '-s=qa']);
+  expect(one).toEqual([{ args: ['upload', '-s=qa'], upload: { ...payload, name: 'a.svg', mode: 'drop', target: 'e5' } }]);
+  const two = await packets(['drop', '#zone', './a.svg', '--path', './b.gif']);
+  expect(two).toHaveLength(2);
+  const id = two[0]!.upload.batch!.id;
+  expect(id).toMatch(/^[0-9a-f]{32}$/);
+  expect(two.map(p => p.upload.batch)).toEqual([{ id, file: 0, files: 2 }, { id, file: 1, files: 2 }]);
+  expect(two.map(p => [p.upload.name, p.upload.contentType, p.upload.mode, p.upload.target])).toEqual([['a.svg', 'image/svg+xml', 'drop', '#zone'], ['b.gif', 'image/gif', 'drop', '#zone']]);
+  expect(Buffer.from(two[1]!.upload.data!, 'base64')).toEqual(gif);
+  expect((await packets(['drop', 'e5', './a.svg', '--force']))[0]!.upload.force).toBe(true);
+  // A probe sends what the page would see while hovering: names, types, sizes, never bytes.
+  const probe = await packets(['drop', 'e5', './a.svg', './b.gif', '--probe']);
+  expect(probe.map(p => p.upload.data)).toEqual([undefined, undefined]);
+  expect(probe.map(p => [p.upload.probe, p.upload.size])).toEqual([[true, svg.length], [true, gif.length]]);
+  expect((await packets(['drop', 'e5', './a.svg', '--dry-run']))[0]!.upload.probe).toBe(true);
+});
+
+test('rech drop: arguments are checked before anything is sent', async () => {
+  for (const [args, message] of [
+    [['drop'], 'needs a target'], [['drop', 'e5'], 'at least one file'], [['drop', 'e5', './a.svg', '--probe', '--force'], 'Pick one'],
+    [['drop', 'e5', './a.svg', '--into', 'e6'], 'Unknown option'], [['drop', 'e5', '--path'], 'Missing value'],
+    [['drop', 'e5', ...Array(MAX_DROP_FILES + 1).fill('./a.svg')], `at most ${MAX_DROP_FILES}`],
+    // Each file passes upload's own checks; a missing one stops the drop before the first is sent.
+    [['drop', 'e5', './a.svg', './missing.png'], 'Cannot read ./missing.png: no such file'],
+    [['drop', 'e5', './a.svg', './-x.svg'], 'plain name'],
+  ] as const) await expect(packets([...args])).rejects.toThrow(message);
+});
+
+test('drop scripts embed the target and files as data, hover before dropping, and can probe', () => {
+  const evil = `'); require('child_process').exec('x'); ('`;
+  const files = [{ path: '/tmp/rech-upload-x/a.svg', name: 'a.svg', contentType: 'image/svg+xml' }, { path: '/tmp/rech-upload-y/b.gif', name: evil, contentType: 'image/gif' }];
+  for (const opts of [{}, { force: true }, { probe: true }]) {
+    const code = dropScript(evil, opts.probe ? files.map(({ name, contentType }) => ({ name, contentType })) : files, opts);
+    expect(code).toContain(JSON.stringify(evil));
+    expect(new Function('return ' + code)).not.toThrow();
+    expect(code.indexOf("'dragenter'")).toBeLessThan(code.indexOf("'drop')"));
+    expect(code).toContain(JSON.stringify({ probe: !!opts.probe, force: !!(opts as any).force }));
+    expect(code).toContain(opts.probe ? 'const paths = [];' : JSON.stringify(files.map(f => f.path)));
+  }
+  expect(() => dropScript('e1', [files[0]!, { name: 'b.gif', contentType: 'image/gif' }], {})).toThrow();
+  // upload --drop is the same hover-first drop of one file.
+  expect(uploadScript('drop', 'e7', '/f', payload)).toBe(dropScript('e7', [{ path: '/f', name: payload.name, contentType: payload.contentType }], {}));
+});
+
+test('a multi-file drop is held until its last file, then dropped together and audited per file', async () => {
+  const calls: string[][] = [];
+  let script = '';
+  const audit: UploadAudit[] = [];
+  const run = async (args: string[]) => {
+    calls.push(args);
+    if (args[0] === 'tab-list') return tabs;
+    script = await readFile(args[2]!, 'utf8');
+    return { status: 0, stdout: '### Ran Playwright code\n```js\nsecret script\n```\n### Result\n"Hover over div#zone: droppable (dragover canceled, dropEffect copy)\\nDropped 2 files onto div#zone; the page handled it"\n', stderr: '' };
+  };
+  const all = await packets(['drop', '#zone', './a.svg', './b.gif']);
+  const send = (upload: UploadPayload, stagingKey = 'device') => receiveUpload({ policy: {}, stagingKey, payload: upload, args: ['upload'], audit: a => audit.push(a), run });
+  const first = await send(all[0]!.upload);
+  expect(first).toEqual({ status: 0, stdout: '', stderr: '' });
+  expect(calls).toEqual([]);                      // nothing reaches the page before the last file
+  expect(audit).toEqual([]);
+  // Another sender can't add to (or finish) this batch.
+  expect((await send(all[1]!.upload, 'other device')).status).toBe(1);
+  const last = await send(all[1]!.upload);
+  expect(last.status).toBe(0);
+  expect(calls.map(c => c[0])).toEqual(['tab-list', 'run-code']);
+  // The page gets both staged files in one drop; the client gets readable lines, not the script.
+  const paths = JSON.parse(script.match(/const paths = (\[.*\]);/)![1]!) as string[];
+  expect(paths.map(p => basename(p))).toEqual(['a.svg', 'b.gif']);
+  expect(last.stdout).toContain('### Result\nHover over div#zone: droppable (dragover canceled, dropEffect copy)\nDropped 2 files onto div#zone; the page handled it');
+  expect(last.stdout).not.toContain('secret script');
+  for (const path of paths) await expect(stat(dirname(path))).rejects.toThrow();
+  expect(audit.filter(a => a.result === 'completed').map(a => [a.name, a.size, a.mode, a.origin])).toEqual([
+    ['b.gif', gif.length, 'drop', 'https://api.slack.com'], ['a.svg', svg.length, 'drop', 'https://api.slack.com']]);
+});
+
+test('a drop batch refuses files out of order or changed, and a failure discards what it holds', async () => {
+  const run = async (args: string[]) => args[0] === 'tab-list' ? tabs : { status: 0, stdout: 'dropped', stderr: '' };
+  const send = (upload: any) => receiveUpload({ policy: {}, stagingKey: 'device', payload: upload, args: ['upload'], audit: () => {}, run });
+  const [a, b] = await packets(['drop', '#zone', './a.svg', './b.gif']);
+  expect((await send(b!.upload)).stderr).toContain('missing, out of order');
+  expect((await send(a!.upload)).status).toBe(0);
+  expect((await send({ ...b!.upload, target: '#elsewhere' })).stderr).toContain('missing, out of order, or changed');
+  expect((await send(b!.upload)).status).toBe(0);
+  // A file that fails its checks ends the batch: the held first file is deleted, not dropped later.
+  const [c, d] = await packets(['drop', '#zone', './a.svg', './b.gif']);
+  const audit: UploadAudit[] = [];
+  let ran = false;
+  const strict = (upload: any) => receiveUpload({ policy: {}, stagingKey: 'device', payload: upload, args: ['upload'], audit: e => audit.push(e), run: async () => { ran = true; return tabs; } });
+  expect((await strict(c!.upload)).status).toBe(0);
+  expect((await strict({ ...d!.upload, data: svg.toString('base64') })).status).toBe(1);   // not a GIF
+  expect(ran).toBe(false);
+  expect(audit.map(e => [e.name, e.result])).toEqual([['a.svg', 'rejected'], ['b.gif', 'rejected']]);
+  expect((await strict(d!.upload)).stderr).toContain('missing, out of order');            // the batch is gone
+  // A batch, probe, force or size belongs to a drop.
+  for (const bad of [{ ...payload, probe: true, size: 1 }, { ...payload, force: true }, { ...payload, size: 3 }, { ...payload, batch: c!.upload.batch },
+    { ...payload, mode: 'drop', target: 'e1', probe: true, size: 1, force: true }, { ...payload, mode: 'drop', target: 'e1', probe: true },
+    { ...payload, mode: 'drop', target: 'e1', batch: { ...c!.upload.batch!, files: MAX_DROP_FILES + 1 } }, { ...payload, mode: 'drop', target: 'e1', batch: { ...c!.upload.batch!, file: 2 } }])
+    expect((await receiveUpload({ policy: {}, stagingKey: 'device', payload: bad, args: ['upload'], audit: () => {}, run: async () => { throw Error('must not run'); } })).stderr).toBe('Invalid upload payload\n');
+});
+
+test('a probe hovers with names, types and sizes only, under the listener\'s limits', async () => {
+  const [probe] = await packets(['drop', 'e5', './a.svg', '--probe']);
+  let script = '';
+  const audit: UploadAudit[] = [];
+  const run = (stdout: string) => async (args: string[]) => {
+    if (args[0] === 'tab-list') return tabs;
+    script = await readFile(args[2]!, 'utf8');
+    return { status: 0, stdout, stderr: '' };
+  };
+  const ok = await receiveUpload({ policy: {}, payload: probe!.upload, args: ['upload'], audit: a => audit.push(a), run: run('### Result\n"Hover over div#zone: droppable\\nProbe: left with dragleave, nothing dropped"') });
+  expect(ok.status).toBe(0);
+  expect(ok.stdout).toContain('Probe: left with dragleave, nothing dropped');
+  expect(script).toContain('const paths = [];');
+  expect(script).toContain('"probe":true');
+  expect(audit).toEqual([{ name: 'a.svg', contentType: 'image/svg+xml', size: svg.length, sha256: null, origin: 'https://api.slack.com', result: 'probed', mode: 'drop' }]);
+  const no = await receiveUpload({ policy: {}, payload: probe!.upload, args: ['upload'], audit: () => {}, run: run('### Error\nError: Hover over div: not droppable (dragover not canceled)') });
+  expect(no.status).toBe(1);
+  expect(no.stdout).toContain('not droppable');
+  for (const policy of [{ maxBytes: svg.length - 1 }, { contentTypes: ['image/png'] }])
+    expect((await receiveUpload({ policy, payload: probe!.upload, args: ['upload'], audit: () => {}, run: async () => { throw Error('must not run'); } })).status).toBe(1);
+  expect((await receiveUpload({ policy: {}, payload: { ...probe!.upload, size: 0 }, args: ['upload'], audit: () => {}, run: async () => { throw Error('must not run'); } })).stderr).toContain('empty');
 });

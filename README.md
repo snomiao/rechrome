@@ -66,6 +66,7 @@ rechrome bundles a patched Playwright CLI built from [snomiao/playwright](https:
 | Site permission requests (location, notifications, camera, microphone) | Chrome's own prompt; rechrome can't answer it. What the profile already allows a site applies to whoever drives it |
 | HTTP basic-auth sign-in | Not supported yet: the page fails to load |
 | File pickers | `rech upload` |
+| Drag-and-drop zones | `rech drop` (hovers first, like a person dragging files in) |
 
 ## Tutorial
 
@@ -383,6 +384,22 @@ rech upload --host /Users/you/shots/a.png  # opt-in host file inside --host-uplo
 - For a native chooser or file input, the host keeps a private copy while the browser session is live so the form can read it later. Disconnected sessions’ copies are eligible for cleanup after an hour. Paste and drop stream the file into browser-owned storage.
 - Listeners can narrow `uploads` with `rech listener set <listener> --upload-types image/*,application/pdf --upload-max-bytes 2m`, or in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/*", "application/pdf"], "hostDirs": ["/path"] }`. With a narrowed list, the file name's extension must also name an allowed type, since a browser file input types the file by its name.
 - Files already on the host (`--host`, inside a `--host-upload-dir`) stay **images only** unless `contentTypes` lists more types (`*/*` for any), so a directory shared for screenshots doesn't start letting every other file in it leave the host.
+
+### Dropping files: `rech drop`
+
+Drag one or more local files onto a drag-and-drop zone the way a person would: rechrome hovers first, reports how the page reacts, and drops only where a browser would.
+
+```bash
+rech drop e17 ./report.png                 # hover, then drop (one file)
+rech drop '#zone' ./a.png ./b.png          # several files in one drop
+rech drop e17 ./a.png --probe              # hover and leave: is it droppable? (exit 1 if not)
+rech drop e17 ./a.png --force              # drop on the target itself even if the hover wasn't accepted
+```
+
+- **Hover first**: `dragenter`, then `dragover` at the target's centre on whatever element is topmost there. An overlay the page shows on `dragenter` takes the drag, just as it would under a real pointer. The drag carries typed `File`s and allows every effect, with `dropEffect` starting at `copy` as in a desktop file drag.
+- **Feedback** (printed): whether `dragover` was canceled, the `dropEffect` the page chose (`none` means it refuses, as dropzones do for a file type they won't take), an element covering the target, an overlay that appeared, and what changed on the page while hovering (added elements, changed classes or attributes).
+- **Drop** follows only when the hover was accepted (a browser drops nowhere else), then `drop` is dispatched on the same element. Otherwise rechrome sends `dragleave` and exits 1; `--force` drops on the target itself anyway. `--probe` (alias `--dry-run`) always leaves with `dragleave`, and sends only each file's name, type and size, never its bytes.
+- Files travel exactly as with `rech upload` (same types, signature checks, listener on/off and limits, audit per file); up to 32 per drop. `rech upload <file> --drop <ref>` is the same hover-first drop of one file.
 
 ### Downloading files
 

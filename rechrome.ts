@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { editorWire, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
-import { uploadParts, UPLOAD_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
+import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
@@ -2477,6 +2477,18 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       }
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${UPLOAD_USAGE}`);
+      process.exit(2);
+    }
+  } else if (args.find(a => !/^-s=[a-zA-Z0-9_-]{1,64}$/.test(a)) === "drop") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(DROP_USAGE); process.exit(0); }
+    try {
+      // The files are read here and go over the upload path (mode drop); several share one batch.
+      for await (const packet of dropParts(args)) {
+        uploadResult = await callServe(url, packet.args, overrideEnv, identity, false, packet.upload);
+        if (uploadResult.status !== 0) break;
+      }
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${DROP_USAGE}`);
       process.exit(2);
     }
   }

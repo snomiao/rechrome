@@ -191,7 +191,7 @@ back("args: --help", "yargs writes the help", ["--help"]);
 back("args: -H", "yargs writes the help", ["-H"]);
 back("args: no arguments", "yargs writes the help", []);
 back("args: a rech command", "rech's own commands are not ported", ["Listener"]);
-for (const special of ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "record"])
+for (const special of ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "drop", "record"])
   back(`args: ${special} --help`, "a client path of its own", [special, "--help"]);
 back("args: a special word anywhere", "the check is a superset", ["click", "upload"]);
 
