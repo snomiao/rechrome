@@ -15,6 +15,7 @@ import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAG
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
+import { parseDurationMs } from "./session-tabs.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
@@ -5145,10 +5146,13 @@ async function resolveSessionName(url: string, name: string): Promise<string> {
   return pickSessionName(name, known);
 }
 
-async function sessionCommand(action: string, name?: string): Promise<void> {
+async function sessionCommand(action: string, name?: string, opts: { idle?: string; dryRun?: boolean } = {}): Promise<void> {
   const raw = process.env[ENV_KEY];
   if (!raw) throw new Error(notConnectedMessage());
+  if (action === "prune" && name) throw new Error("rech session prune closes every idle session; to close one: rech session close <name>");
+  const idleMs = action === "prune" ? parseDurationMs(opts.idle ?? "1h") : 0;
   const url = await transportUrl(raw);
+  if (action === "prune") return pruneSessions(url, idleMs, opts.idle ?? "1h", !!opts.dryRun);
   if (action === "close") {
     if (!name) throw new Error("Which session? rech session close <name>   (see rech session ls)");
     // A named isolated session closes by its --isolate name too (`login` for iso_login).
@@ -5161,6 +5165,24 @@ async function sessionCommand(action: string, name?: string): Promise<void> {
   for (const s of body.sessions) rows.push([s.session, s.profile ?? "-", s.client ?? "-", versionCell(s.version), fmtDate(s.lastUsed), s.live ? "open" : "closed"]);
   printTable(rows);
   console.log(`\nUse one: rech -s=<session> open https://example.com (an ${NAMED_ISO_PREFIX}<name> session: rech --isolate=<name> …) · close it: rech session close <session>`);
+}
+
+/** `rech session prune`: the host closes this link's sessions idle at least `idleMs`, with their tabs. */
+async function pruneSessions(url: string, idleMs: number, idleText: string, dryRun: boolean): Promise<void> {
+  const res = await fetch(serviceUrl(url, "sessions/prune"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${parseUrl(url).key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ idleMs, dryRun }),
+    signal: AbortSignal.timeout(300_000), // each session's tabs close one at a time
+  });
+  const body = await res.json().catch(() => null) as { pruned?: SessionRow[]; stderr?: string } | null;
+  if (!res.ok || !Array.isArray(body?.pruned)) throw new Error(body?.stderr?.trim() || `The host can't prune sessions (HTTP ${res.status}); it may run an older rech.`);
+  if (!body.pruned.length) { console.log(`No open sessions unused for ${idleText} or more.`); return; }
+  const rows = [["SESSION", "PROFILE", "CLIENT", "LAST USED"]];
+  for (const s of body.pruned) rows.push([s.session, s.profile ?? "-", s.client ?? "-", fmtDate(s.lastUsed)]);
+  printTable(rows);
+  const n = `${body.pruned.length} session${body.pruned.length === 1 ? "" : "s"}`;
+  console.log(dryRun ? `\nWould close ${n} and their tabs. Run it without --dry-run to close them.` : `\nClosed ${n} and their tabs.`);
 }
 
 async function signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void> {
@@ -5438,7 +5460,7 @@ export type RechHandlers = {
   shareList(): Promise<void>;
   shareDevices(name: string, remove?: string): Promise<void>;
   shareEdit(action: string, name: string, args: string[], opts?: { expires?: string }): Promise<void>;
-  session(action: string, name?: string): Promise<void>;
+  session(action: string, name?: string, opts?: { idle?: string; dryRun?: boolean }): Promise<void>;
   signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void>;
   bridge(): Promise<void>;
   clientDaemon(): Promise<void>;
@@ -5461,9 +5483,10 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
   rech [--profile <p>] [--isolate[=<name>]] <browser-command> [args]
       open, goto, click, fill, screenshot, eval, tab-list…  (\`rech pw --help\` lists all)
       --profile <p>  as another registered profile (email, name or folder); put it first
-      --isolate      in a throwaway session (a new one per command)
+      --isolate      in a throwaway session (a new one per command; closed after 15 idle minutes)
       --isolate=<n>  in the named isolated session <n>: made on first use, reused by later
                      commands (same tabs, same page) until \`rech session close <n>\`
+  rech close [--keep-tabs]   end this session; its tabs close with it unless --keep-tabs
   rech fill-secret <ref> --from-env VAR | --totp-from-env VAR [--env-file f] [--allow-domain '*.example.com']
                      type a password / TOTP code without it reaching argv, logs or output
   rech read-secret <ref> --allow-domain <host> | <vault command>
@@ -5677,10 +5700,12 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .command("remove <name>", "Remove a listener", y => y.positional("name", { type: "string", demandOption: true }),
         a => handlers.removeListener(a.name))
       .demandCommand(1).strict())
-    .command(["session [action] [name]", "sessions [action] [name]"], "This link's browser sessions on the host: ls (default) | close <name> (also an --isolate=<name> session)", y => y
-      .positional("action", { type: "string", choices: ["ls", "list", "close"], default: "ls" })
-      .positional("name", { type: "string", describe: "With close: the session (as `rech session ls` shows it)" }),
-      a => handlers.session(a.action === "list" ? "ls" : a.action!, a.name))
+    .command(["session [action] [name]", "sessions [action] [name]"], "This link's browser sessions on the host: ls (default) | close <name> (also an --isolate=<name> session) | prune (close idle ones, with their tabs)", y => y
+      .positional("action", { type: "string", choices: ["ls", "list", "close", "prune"], default: "ls" })
+      .positional("name", { type: "string", describe: "With close: the session (as `rech session ls` shows it)" })
+      .option("idle", { type: "string", requiresArg: true, describe: "With prune: close sessions unused for this long (default 1h; 90s, 15m, 2d, 0 = every session)" })
+      .option("dry-run", { type: "boolean", describe: "With prune: only list the sessions it would close" }),
+      a => a.action === "prune" ? handlers.session("prune", a.name, { idle: a.idle, dryRun: a.dryRun }) : handlers.session(a.action === "list" ? "ls" : a.action!, a.name))
     .command("signal [action]", "Run a WebRTC signal server for your own shares (see docs/signal-selfhost.md)", y => y
       .positional("action", { type: "string", choices: ["serve"], default: "serve" })
       .option("host", { type: "string", requiresArg: true, describe: "Address to bind (default 127.0.0.1; put HTTPS in front)" })
