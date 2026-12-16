@@ -110,6 +110,8 @@ rech --isolate open https://accounts.example.com           # throwaway session p
 rech --isolate=login open https://accounts.example.com     # named isolated session (reused)
 rech --isolate=login fill-secret e12 --from-env PASSWORD
 rech session close login                                   # close it (rech session ls lists open ones)
+rech close                                                 # end this session; its tabs close with it
+rech session prune --idle 2h                               # close sessions unused for 2 hours, with their tabs
 ```
 
 - Any [playwright-cli](https://github.com/snomiao/playwright-cli) command works after `rech` (`rech pw --help` lists them all).
@@ -473,6 +475,8 @@ Each rech, daemon and bridge says which rechrome it runs and which protocol it s
 - `RECH_IDENTITY=branch` restores `<remote>/tree/<branch>` keying; `RECH_IDENTITY=cwd` keys on the exact directory.
 - `-s=<name>` opens a named sub-session within the project; `--isolate` / `--isolated` opens a throwaway session (`iso-<hex>`, reaped after 15 minutes idle, configurable via `RECH_ISOLATE_TTL_MS`); `--isolate=<name>` / `--isolated=<name>` reuses a named isolated session (`iso_<name>`) until `rech session close <name>`.
 - Note that an isolated session is still a tab group inside the same Chrome profile (sharing cookies and logins), so scoped listeners still enforce command restrictions there.
+- **Ending a session closes its tabs.** `rech close`, `rech session close`, `rech session prune`, the idle reaper and a revoked share each close the tabs in that session's own tab group first; tabs in other sessions and your own tabs are never touched. Without this, Chrome kept every ended session's tabs open (ungrouped), so long-running automation piled up tabs and renderer memory. `rech close --keep-tabs` leaves them open. On Windows and Linux, where closing Chrome's last window quits it, the session's last tab stays on `about:blank` unless another session holds a Chrome window open (`RECH_CLOSE_TABS`).
+- **Idle sessions**: bare `--isolate` sessions are closed after 15 minutes without a command; other sessions stay until closed unless the daemon sets `RECH_SESSION_TTL` (e.g. `24h`). An idle close leaves a tab you are looking at (the active tab of a window on screen) and tries again later. `rech session prune [--idle <duration>] [--dry-run]` closes this link's sessions unused for that long (default `1h`).
 - Share devices get sessions namespaced by share and device; `rech session ls` lists sessions for the current link.
 
 ## Configuration
@@ -527,7 +531,9 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `RECH_ICE_SERVERS` | JSON array of STUN/TURN servers replacing the built-in public STUN servers | Built-in public STUN |
 | `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN` | Host Cloudflare TURN credentials for short-lived ICE servers | — |
 | `RECH_BRIDGE_IDLE_MS` | Detached WebRTC bridge idle exit timeout (ms) | `900000` (15 min) |
-| `RECH_ISOLATE_TTL_MS` | Idle TTL (ms) for bare `--isolate` sessions | `900000` (15 min) |
+| `RECH_ISOLATE_TTL_MS` | Idle TTL for bare `--isolate` sessions (ms, or `90s`/`15m`/`24h`; `0` never) | `900000` (15 min) |
+| `RECH_SESSION_TTL` | Idle TTL for every other session (ms, or `90s`/`15m`/`24h`; `0` never) | `0` (kept until closed) |
+| `RECH_CLOSE_TABS` | What ending a session does to its tabs: `auto`, `all`, `keep-last` (one stays on `about:blank`), `off` (leave them open) | `auto` (all; off macOS the last one stays when no other session holds Chrome open) |
 | `RECH_DAEMON_MANAGER`, `RECH_OXMGR` | Force `oxmgr` or `pm2`, or specify `oxmgr` binary path | `oxmgr` (POSIX) / auto |
 | `RECH_SERVE_MANAGED`, `RECH_SERVE_IDLE_TIMEOUT_MS` | `RECH_SERVE_MANAGED=1` disables orphan idle exit; timeout ms (`0` disables) | `300000` (5 min) |
 | `RECH_SESSION_CLOSE_TIMEOUTS`, `RECH_WATCHDOG_TIMEOUTS` | Consecutive relay timeouts before closing session / exiting daemon | `2` / `3` |
