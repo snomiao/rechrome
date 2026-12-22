@@ -241,3 +241,323 @@ export function idleSessions(activity: ReadonlyMap<string, number>, now: number,
     .sort((a, b) => a[1] - b[1])
     .map(([session]) => session);
 }
+
+// ---------- non-focus-stealing tab control (open --bg, tab-select, focus) ----------
+
+export const FOCUS_USAGE = `Usage: rech focus [index]
+  Bring the current tab (or the tab at <index>, 0-based) to the foreground via bringToFront().
+  When <index> is given, Playwright's active target tab also switches to <index>.`;
+
+/**
+ * Strip `--bg` / `--background` from `open` or `tab-new` args (stopping at `--`).
+ * Keeps all other flags and positionals intact so downstream CLIs never see unknown flags.
+ */
+export function extractBackgroundFlag(args: readonly string[]): { args: string[]; background: boolean } {
+  const out: string[] = [];
+  let background = false;
+  let literal = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") literal = true;
+    if (!literal && i > 0 && (a === "--bg" || a === "--background")) {
+      background = true;
+      continue;
+    }
+    out.push(a);
+  }
+  return { args: out, background };
+}
+
+/**
+ * Parse `tab-select <index> [--json]` when invoked with a concrete tab index.
+ * Returns undefined for `--help` or malformed invocations so playwright-cli handles usage/errors.
+ */
+export function parseTabSelectArgs(args: readonly string[]): { index: number; json: boolean } | undefined {
+  if (args[0] !== "tab-select") return undefined;
+  let indexStr: string | undefined;
+  let json = false;
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--help" || a === "-h") return undefined;
+    if (a === "--json") { json = true; continue; }
+    if (a.startsWith("-")) return undefined;
+    if (indexStr !== undefined) return undefined;
+    indexStr = a;
+  }
+  if (!indexStr || !/^\d+$/.test(indexStr)) return undefined;
+  const index = Number(indexStr);
+  if (!Number.isSafeInteger(index)) return undefined;
+  return { index, json };
+}
+
+/** Parse `focus [index]`. Throws a usage error on unknown flags or invalid indices. */
+export function parseFocusArgs(args: readonly string[]): { index?: number } {
+  if (args[0] !== "focus") throw new Error("Expected focus");
+  let index: number | undefined;
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]!;
+    if (/^-\d+$/.test(a)) throw new Error(`focus: tab index must be a non-negative integer (got "${a}")`);
+    if (a.startsWith("-")) throw new Error(`focus: unknown option "${a}"`);
+    if (index !== undefined) throw new Error(`focus: unexpected argument "${a}"`);
+    if (!/^\d+$/.test(a)) throw new Error(`focus: tab index must be a non-negative integer (got "${a}")`);
+    const parsed = Number(a);
+    if (!Number.isSafeInteger(parsed)) throw new Error(`focus: tab index out of range (got "${a}")`);
+    index = parsed;
+  }
+  return { index };
+}
+
+export type TabSummary = { index: number; current: boolean; url: string; title: string };
+
+export type BackgroundOpenResult = {
+  targetId: string | null;
+  index: number;
+  url: string;
+  tabs: TabSummary[];
+};
+
+export type FocusTabResult = {
+  index: number;
+  url: string;
+  title: string;
+};
+
+/** Unwrap the JSON payload returned by cliDaemon's `run-code --json`. */
+function unwrapRunCodeJson(text: string): unknown {
+  let out: unknown = text;
+  try {
+    const parsed = JSON.parse(text);
+    out = parsed && typeof parsed === "object" && "result" in parsed ? (parsed as { result: unknown }).result : parsed;
+  } catch {
+    out = text.match(/### Result\n([^\n]*)/)?.[1];
+  }
+  for (let i = 0; i < 3 && typeof out === "string"; i++) {
+    try { out = JSON.parse(out); } catch { return undefined; }
+  }
+  return out;
+}
+
+/**
+ * Run-code snippet that opens a new tab in the background via CDP
+ * `Target.createTarget({ url, background: true })` without activating it or changing
+ * Playwright's currently selected tab. Uses `browser.newBrowserCDPSession()` with a
+ * fallback to `context.newCDPSession(page)`.
+ */
+export function buildOpenBackgroundTabCode(url: string): string {
+  const targetUrl = JSON.stringify(url || "about:blank");
+  return `async page => {
+  const url = ${targetUrl};
+  const ctx = page.context();
+  const before = new Set(ctx.pages());
+  let browserContextId;
+  try {
+    const pageCdp = await ctx.newCDPSession(page);
+    try {
+      const info = await pageCdp.send("Target.getTargetInfo");
+      if (info && info.targetInfo && typeof info.targetInfo.browserContextId === "string" && info.targetInfo.browserContextId) {
+        browserContextId = info.targetInfo.browserContextId;
+      }
+    } finally {
+      await pageCdp.detach().catch(() => {});
+    }
+  } catch {}
+  const browser = typeof ctx.browser === "function" ? ctx.browser() : null;
+  const cdp = browser && typeof browser.newBrowserCDPSession === "function"
+    ? await browser.newBrowserCDPSession()
+    : await ctx.newCDPSession(page);
+  let targetId = null;
+  try {
+    const params = browserContextId ? { url, background: true, browserContextId } : { url, background: true };
+    let res;
+    try {
+      res = await cdp.send("Target.createTarget", params);
+    } catch (err) {
+      if (!browserContextId) throw err;
+      res = await cdp.send("Target.createTarget", { url, background: true });
+    }
+    targetId = res && typeof res.targetId === "string" ? res.targetId : null;
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+  let created = null;
+  for (let i = 0; i < 40; i++) {
+    const pages = ctx.pages();
+    created = pages.find(p => !before.has(p)) || null;
+    if (created) break;
+    await page.waitForTimeout(50);
+  }
+  const pages = ctx.pages();
+  const index = created ? pages.indexOf(created) : Math.max(0, pages.length - 1);
+  const tabs = await Promise.all(pages.map(async (p, i) => ({
+    index: i,
+    current: p === page,
+    url: p.url(),
+    title: await p.title().catch(() => ""),
+  })));
+  return { targetId, index, url: created ? created.url() : url, tabs };
+}`;
+}
+
+export function parseBackgroundOpenResult(text: string): BackgroundOpenResult | undefined {
+  const out = unwrapRunCodeJson(text);
+  if (!out || typeof out !== "object") return undefined;
+  const o = out as Record<string, unknown>;
+  const index = typeof o.index === "number" && Number.isFinite(o.index) && o.index >= 0 ? o.index : 0;
+  const url = typeof o.url === "string" ? o.url : "about:blank";
+  const targetId = typeof o.targetId === "string" ? o.targetId : null;
+  const rawTabs = Array.isArray(o.tabs) ? o.tabs : [];
+  const tabs: TabSummary[] = rawTabs.flatMap((t, i) => {
+    if (!t || typeof t !== "object") return [];
+    const r = t as Record<string, unknown>;
+    return [{
+      index: typeof r.index === "number" && Number.isFinite(r.index) ? r.index : i,
+      current: Boolean(r.current),
+      url: typeof r.url === "string" ? r.url : "",
+      title: typeof r.title === "string" ? r.title : "",
+    }];
+  });
+  return { targetId, index, url, tabs };
+}
+
+export function formatTabsMarkdown(tabs: readonly TabSummary[]): string {
+  const lines = ["### Open tabs"];
+  for (const t of tabs) {
+    const cur = t.current ? "(current) " : "";
+    const label = t.title || t.url || "about:blank";
+    lines.push(`- ${t.index}: ${cur}[${label}](${t.url})`);
+  }
+  return lines.join("\n");
+}
+
+export function formatBackgroundOpenResult(res: BackgroundOpenResult): string {
+  const header = `Opened background tab ${res.index}: ${res.url}`;
+  return res.tabs.length ? `${header}\n${formatTabsMarkdown(res.tabs)}\n` : `${header}\n`;
+}
+
+/**
+ * Temporarily suppresses `page.bringToFront()` on every page in the context so that
+ * Playwright MCP's `Context.selectTab()` updates `_currentTab` without sending
+ * `Page.bringToFront` / `Target.activateTarget` and stealing OS/Chrome focus.
+ */
+export function buildSuppressBringToFrontCode(): string {
+  return `async page => {
+  const KEY = "__rechOrigBringToFront";
+  const OWN = "__rechBringToFrontOwn";
+  const pages = page.context().pages();
+  for (const p of pages) {
+    if (!p[KEY]) {
+      p[OWN] = Object.prototype.hasOwnProperty.call(p, "bringToFront");
+      p[KEY] = p.bringToFront;
+    }
+    p.bringToFront = async function() {};
+  }
+  return { suppressed: pages.length };
+}`;
+}
+
+/** Restores `page.bringToFront()` on every page patched by `buildSuppressBringToFrontCode`. */
+export function buildRestoreBringToFrontCode(): string {
+  return `async page => {
+  const KEY = "__rechOrigBringToFront";
+  const OWN = "__rechBringToFrontOwn";
+  let restored = 0;
+  for (const p of page.context().pages()) {
+    if (p[KEY]) {
+      if (p[OWN]) p.bringToFront = p[KEY];
+      else delete p.bringToFront;
+      delete p[KEY];
+      delete p[OWN];
+      restored++;
+    }
+  }
+  return { restored };
+}`;
+}
+
+/**
+ * Explicitly calls the real `page.bringToFront()` on the currently selected tab
+ * (restoring first if a prior suppression marker is somehow still attached).
+ */
+export function buildFocusTabCode(): string {
+  return `async page => {
+  const KEY = "__rechOrigBringToFront";
+  const OWN = "__rechBringToFrontOwn";
+  if (page[KEY]) {
+    if (page[OWN]) page.bringToFront = page[KEY];
+    else delete page.bringToFront;
+    delete page[KEY];
+    delete page[OWN];
+  }
+  await page.bringToFront();
+  const pages = page.context().pages();
+  const index = Math.max(0, pages.indexOf(page));
+  return { index, url: page.url(), title: await page.title().catch(() => "") };
+}`;
+}
+
+export function parseFocusTabResult(text: string): FocusTabResult | undefined {
+  const out = unwrapRunCodeJson(text);
+  if (!out || typeof out !== "object") return undefined;
+  const o = out as Record<string, unknown>;
+  const index = typeof o.index === "number" && Number.isFinite(o.index) && o.index >= 0 ? o.index : 0;
+  const url = typeof o.url === "string" ? o.url : "";
+  const title = typeof o.title === "string" ? o.title : "";
+  return { index, url, title };
+}
+
+export function formatFocusResult(res: FocusTabResult): string {
+  const label = res.title || res.url || "about:blank";
+  return `Focused tab ${res.index}: [${label}](${res.url})\n`;
+}
+
+/** Open a URL in a new background tab inside a live session without stealing focus. */
+export async function openTabInBackground(
+  target: SessionTarget & { url: string; timeoutMs?: number },
+): Promise<{ ended: true } | { ended: false; isError: true; text: string } | ({ ended: false; isError: false } & BackgroundOpenResult)> {
+  const timeoutMs = target.timeoutMs ?? 30_000;
+  const res = await runOnSession(target, ["run-code", buildOpenBackgroundTabCode(target.url)], { json: true, timeoutMs });
+  if (res.ended) return { ended: true };
+  if (res.isError) return { ended: false, isError: true, text: res.text.trim() || "failed to open background tab" };
+  const parsed = parseBackgroundOpenResult(res.text);
+  if (!parsed) return { ended: false, isError: true, text: "the session gave no answer" };
+  return { ended: false, isError: false, ...parsed };
+}
+
+/**
+ * Switch Playwright's active target page to `index` without calling `page.bringToFront()`
+ * or `Target.activateTarget`, so OS/Chrome focus is never stolen.
+ */
+export async function selectTabWithoutFocus(
+  target: SessionTarget & { index: number; json?: boolean; timeoutMs?: number },
+): Promise<{ ended: true } | { ended: false; isError: boolean; text: string }> {
+  const timeoutMs = target.timeoutMs ?? 30_000;
+  const suppress = await runOnSession(target, ["run-code", buildSuppressBringToFrontCode()], { json: true, timeoutMs });
+  if (suppress.ended) return { ended: true };
+  if (suppress.isError) return { ended: false, isError: true, text: suppress.text };
+  try {
+    return await runOnSession(target, ["tab-select", String(target.index)], { json: target.json, timeoutMs });
+  } finally {
+    await runOnSession(target, ["run-code", buildRestoreBringToFrontCode()], { json: true, timeoutMs: 5_000 }).catch(() => {});
+  }
+}
+
+/**
+ * Explicitly bring the current tab (or tab at `index`, selecting it first) to the foreground
+ * via `page.bringToFront()`.
+ */
+export async function focusSessionTab(
+  target: SessionTarget & { index?: number; timeoutMs?: number },
+): Promise<{ ended: true } | { ended: false; isError: true; text: string } | ({ ended: false; isError: false } & FocusTabResult)> {
+  const timeoutMs = target.timeoutMs ?? 30_000;
+  if (target.index !== undefined) {
+    const sel = await selectTabWithoutFocus({ ...target, index: target.index, timeoutMs });
+    if (sel.ended) return { ended: true };
+    if (sel.isError) return { ended: false, isError: true, text: sel.text.trim() || `Tab ${target.index} not found` };
+  }
+  const res = await runOnSession(target, ["run-code", buildFocusTabCode()], { json: true, timeoutMs });
+  if (res.ended) return { ended: true };
+  if (res.isError) return { ended: false, isError: true, text: res.text.trim() || "failed to focus tab" };
+  const parsed = parseFocusTabResult(res.text);
+  if (!parsed) return { ended: false, isError: true, text: "the session gave no answer" };
+  return { ended: false, isError: false, ...parsed };
+}

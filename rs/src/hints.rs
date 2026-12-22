@@ -72,7 +72,7 @@ fn edit_distance(a: &[u16], b: &[u16]) -> usize {
 pub fn unknown_command_hint(output: &[u16]) -> Option<Vec<u16>> {
     let unknown = unknown_command(output)?;
     let mut candidates: Vec<Vec<u16>> = Vec::new();
-    for c in RECH_COMMANDS.iter().map(|c| units(c)).chain(std::iter::once(units("audio"))).chain(browser_commands(output)) {
+    for c in RECH_COMMANDS.iter().map(|c| units(c)).chain(["audio", "focus"].into_iter().map(units)).chain(browser_commands(output)) {
         if !candidates.contains(&c) {
             candidates.push(c);
         }

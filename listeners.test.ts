@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { validateListeners, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, normalizePublicUrl, canonicalProfileKeys, resolveAllowedProfile, planProfileRemoval, type Listener, type ListenerConfig } from "./listeners.ts";
+import { validateListeners, authorizeProfileCommand, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, normalizePublicUrl, canonicalProfileKeys, resolveAllowedProfile, planProfileRemoval, type Listener, type ListenerConfig } from "./listeners.ts";
 
 test("normalizes prefixes and preserves them in credential-free API URLs", () => {
   for (const value of ["rechrome", "/rechrome", "/rechrome/"]) expect(normalizePrefix(value)).toBe("/rechrome/");
@@ -178,4 +178,14 @@ test("page eval is opt-in and preserves all scoped escape-route checks", () => {
 test("eval grant must be a boolean", () => {
   for (const value of ["true", 1, null])
     expect(() => validateListeners({ version: 1, listeners: [{ ...listener, eval: value }] })).toThrow(/eval must be true or false/);
+});
+
+test("scoped listeners allow open --bg/--background, tab-new --bg, and focus while still guarding navigation schemes", () => {
+  expect(authorizeProfileCommand(listener, request(["open", "--bg", "https://example.test"])).args).toEqual(["open", "https://example.test", "--bg"]);
+  expect(authorizeProfileCommand(listener, request(["open", "--background"])).args).toEqual(["open", "--background"]);
+  expect(authorizeProfileCommand(listener, request(["tab-new", "--bg", "https://example.test"])).args).toEqual(["tab-new", "https://example.test", "--bg"]);
+  expect(authorizeProfileCommand(listener, request(["focus"])).args).toEqual(["focus"]);
+  expect(authorizeProfileCommand(listener, request(["focus", "2"])).args).toEqual(["focus", "2"]);
+  expect(() => authorizeProfileCommand(listener, request(["open", "--bg", "file:///etc/passwd"]))).toThrow(/Scoped navigation accepts only HTTP\(S\) or about:blank/);
+  expect(() => authorizeProfileCommand(listener, request(["tab-new", "--background", "chrome://settings"]))).toThrow(/Scoped navigation accepts only HTTP\(S\) or about:blank/);
 });

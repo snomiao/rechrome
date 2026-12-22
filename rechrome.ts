@@ -15,7 +15,7 @@ import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAG
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
-import { parseDurationMs } from "./session-tabs.ts";
+import { FOCUS_USAGE, parseDurationMs, parseFocusArgs } from "./session-tabs.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
@@ -2171,7 +2171,7 @@ export async function probeSetupBridge(
   }
 }
 
-const BOOLEAN_OPEN_FLAGS = new Set(["--headed", "--persistent", "--in-memory", "--extension"]);
+const BOOLEAN_OPEN_FLAGS = new Set(["--headed", "--persistent", "--in-memory", "--extension", "--bg", "--background"]);
 
 export function normalizeCommandArgs(args: string[]): string[] {
   const normalized = [...args];
@@ -2308,7 +2308,7 @@ export function unknownCommandHint(output: string, rechCommands: Iterable<string
   const unknown = output.match(/^Unknown command: (\S+)/m)?.[1];
   if (!unknown) return null;
   const browser = [...output.matchAll(/^ {2}([a-z][a-z0-9-]+) /gm)].map(m => m[1]);
-  const candidates = [...new Set([...rechCommands, "audio", ...browser])];
+  const candidates = [...new Set([...rechCommands, "audio", "focus", ...browser])];
   const scored = candidates.map(c => ({ c, d: editDistance(unknown.toLowerCase(), c) })).sort((x, y) => x.d - y.d);
   const best = scored[0] && scored[0].d <= Math.max(1, Math.floor(unknown.length / 3)) ? scored[0].c : null;
   return [
@@ -2449,6 +2449,15 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
   }
+  if (args[cmdIdx] === "focus") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(FOCUS_USAGE); process.exit(0); }
+    try {
+      parseFocusArgs(args.filter(a => !a.startsWith("-s=")));
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${FOCUS_USAGE}`);
+      process.exit(2);
+    }
+  }
   if (args[cmdIdx] === "network") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(NETWORK_USAGE); process.exit(0); }
     try {
@@ -2512,9 +2521,10 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     return run(url, args, overrideEnv, { ...opts, bridgeRetried: true });
   }
 
-  const isOpenWithUrl = args[0] === "open" && args.length > 1;
+  const openCmdArgs = args.filter(a => !a.startsWith("-s="));
+  const isOpenWithUrl = openCmdArgs[0] === "open" && openCmdArgs.slice(1).some(a => !a.startsWith("-"));
   if (existingSession && isOpenWithUrl) {
-    return run(url, ["goto", ...args.slice(1)], overrideEnv, opts);
+    return run(url, [...args.filter(a => a.startsWith("-s=")), "goto", ...openCmdArgs.slice(1).filter(a => a !== "--bg" && a !== "--background")], overrideEnv, opts);
   }
 
   if (existingSession)
@@ -5509,6 +5519,11 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
       --isolate=<n>  in the named isolated session <n>: made on first use, reused by later
                      commands (same tabs, same page) until \`rech session close <n>\`
   rech close [--keep-tabs]   end this session; its tabs close with it unless --keep-tabs
+  rech open [--bg|--background] [url]
+                     open a session, or open a new background tab without stealing focus
+  rech tab-select <index>
+                     switch Playwright's active tab without stealing Chrome/OS focus
+  rech focus [index] bring the current (or specified) tab to the foreground
   rech fill-secret <ref> --from-env VAR | --totp-from-env VAR [--env-file f] [--allow-domain '*.example.com']
                      type a password / TOTP code without it reaching argv, logs or output
   rech read-secret <ref> --allow-domain <host> | <vault command>
@@ -5773,7 +5788,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
 export async function runRechromeCli(args = process.argv.slice(2)) {
   const cmd = args[0]?.toLowerCase();
 
-  const usage = pasteHelp(args);
+  const usage = pasteHelp(args) ?? (cmd === "focus" && args.slice(1).some(a => a === "--help" || a === "-h") ? FOCUS_USAGE : undefined);
   if (usage) {
     console.log(usage);
     envWatcher?.close();
