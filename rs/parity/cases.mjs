@@ -265,6 +265,13 @@ native("redact: RECH_REDACT=0", ["snapshot"], { env: { RECH_REDACT: "0", PARITY_
 native("redact: a Kelvin sign", ["snapshot"], withStub({ "*": [ok("KEY=1 and 20K\n")] }));
 native("redact: lone surrogates with a keyword", ["snapshot"], { ...BYTES, ...withStub({ "*": [{ status: 200, raw: '{"status":0,"stdout":"pin \\ud800 123456\\n"}' }] }) });
 native("redact: a long base64 run", ["snapshot"], withStub({ "*": [ok(`code 654321 ${"QUJD".repeat(1200)} otp 111222\n`)] }));
+// rs/src/redact.rs starts redact.ts only where a rule could match: near misses, and what it must not miss.
+native("redact: a page full of keywords", ["snapshot"], withStub({ "*": [ok("- link \"API keys\" [ref=e7]:\n  - /url: /settings/api-keys\n- text: tokens, secrets and passwords; Author: Ann. code 1234567, sk-short, eyes. key: something-54\n")] }));
+native("redact: a key as an assignment", ["snapshot"], withStub({ "*": [ok("MY_SERVICE_TOKEN = \"q8Zr2mXw7LpT4nKc\"\n", "api_key: 'Lp4Tn8Kc2Yb6Hs0J'\n")] }));
+native("redact: a key on the line after its name", ["snapshot"], withStub({ "*": [ok("password:\n\n  q8Zr2mXw7LpT4nKc")] }));
+native("redact: letters that fold to ASCII", ["snapshot"], withStub({ "*": [ok("\u0130stanbul \u212aEY: q8Zr2mXw7LpT4nKc \u017fecret=Lp4Tn8Kc2Yb6Hs0J KEY=Yb6Hs0JLp4Tn8Kc2\n")] }));
+native("redact: a code cut by a long run", ["snapshot"], withStub({ "*": [ok(`otp 111222${"A".repeat(4096)}\notp ${"-".repeat(4096)}333444 otp 555666\n`)] }));
+native("redact: a secret in a long page", ["snapshot"], withStub({ "*": [ok(`${"- link \"API keys and tokens\" [ref=e7]\n".repeat(3000)}?token=abcdefghijkl\n`)] }));
 
 // ---- the 70 s timeout -------------------------------------------------------------------
 native("answer: no answer in 70 s", ["snapshot"], { timeout: 110, ...withStub({ "*": [{ status: 200, json: { status: 0 }, delay: 80000 }] }) });
