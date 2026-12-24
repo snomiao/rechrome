@@ -1111,12 +1111,22 @@ async function ensureExtensionDistInstalled(): Promise<string> {
       ? LEGACY_EXTENSION_DIST_DIR
       : null;
   if (!source) return EXTENSION_DIST_DIR;
-  const sourceManifest = await file(join(source, "manifest.json")).text().catch(() => "");
-  const destManifest = await file(join(EXTENSION_DIST_DIR, "manifest.json")).text().catch(() => "");
-  if (sourceManifest && sourceManifest === destManifest) return EXTENSION_DIST_DIR;
-  mkdirSync(EXTENSION_DIST_DIR, { recursive: true });
-  cpSync(source, EXTENSION_DIST_DIR, { recursive: true, force: true });
+  syncExtensionDist(source, EXTENSION_DIST_DIR);
   return EXTENSION_DIST_DIR;
+}
+
+export function syncExtensionDist(source: string, dest: string): void {
+  // Workers and UI assets can change without a manifest change. Leave
+  // Chrome-managed metadata and unchanged files alone.
+  mkdirSync(dest, { recursive: true });
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, entry.name), to = join(dest, entry.name);
+    if (entry.isDirectory()) {
+      syncExtensionDist(from, to);
+    } else if (entry.isFile() && (!existsSync(to) || !readFileSync(from).equals(readFileSync(to)))) {
+      cpSync(from, to, { force: true });
+    }
+  }
 }
 
 async function findInstalledExtension(
