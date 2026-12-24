@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { REUSABLE_MAX_DEVICES, authorizeCredential, createShare, credentialForBearer, inviteLink, inviteState, shareSessions, parseDuration, readShares, redeemInvite, updateShares, webrtcCredentials, type ShareConfig } from "./shares.ts";
+import { REUSABLE_MAX_DEVICES, authorizeCredential, createShare, decideConnection, credentialForBearer, inviteLink, inviteState, shareSessions, parseDuration, readShares, redeemInvite, updateShares, webrtcCredentials, type ShareConfig } from "./shares.ts";
 import { bearerOf, formatToken, newToken, parseToken } from "./secret.ts";
 
 const empty = (): ShareConfig => ({ version: 1, shares: [] });
@@ -186,4 +186,41 @@ test("tokens say what they are: invite, reusable, and each device's own credenti
   expect(inviteLink(many, "https://sig.example/")).toBe(`https://sig.example/share/#${many.invite}`);
   const device = redeemInvite(config, once.id, "mbp", NOW);
   expect(parseToken(device.token)).toMatchObject({ ok: true, kind: "device" });
+});
+
+test("a host decision applies once and only to the pending device's exact IDs", () => {
+  const c = empty();
+  const s = createShare(c, { label: "qa", profiles: ["qa"], via: ["local"], approve: true, maxDevices: 2 });
+  const first = redeemInvite(c, s.id, "browser");
+  const second = redeemInvite(c, s.id, first.id);
+  const credential = () => credentialForBearer(c, bearerOf(first.token))!;
+  expect(authorizeCredential(credential(), "local", "run")?.pending).toBe(true);
+  expect(() => decideConnection(c, s.label, first.id, "approve")).toThrow();
+  expect(() => decideConnection(c, s.id, "browser", "approve")).toThrow();
+  decideConnection(c, s.id, first.id, "approve");
+  expect(authorizeCredential(credential(), "local", "run")).toBeNull();
+  expect(() => decideConnection(c, s.id, first.id, "deny")).toThrow(/no longer pending/);
+  expect(second.approved).toBe(false);
+  s.expiresAt = 1;
+  expect(() => decideConnection(c, s.id, second.id, "approve")).toThrow(/expired/);
+  delete s.expiresAt;
+  s.revokedAt = 1;
+  expect(() => decideConnection(c, s.id, second.id, "approve")).toThrow(/revoked/);
+});
+
+test("denying a connection drops its credential and preserves limited-use invite consumption", () => {
+  for (const reusable of [false, true]) {
+    const c = empty();
+    const s = createShare(c, { label: "qa", profiles: ["qa"], via: ["local"], approve: true, reusable, maxDevices: 1 });
+    const d = redeemInvite(c, s.id, "browser");
+    decideConnection(c, s.id, d.id, "deny");
+    expect(credentialForBearer(c, bearerOf(d.token))).toBeNull();
+    expect(() => decideConnection(c, s.id, d.id, "approve")).toThrow();
+    if (reusable) {
+      expect(redeemInvite(c, s.id, "replacement").approved).toBe(false);
+    } else {
+      expect(inviteState(s).state).toBe("used");
+      expect(() => redeemInvite(c, s.id, "replacement")).toThrow(/already used/);
+    }
+  }
 });

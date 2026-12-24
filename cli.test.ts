@@ -103,6 +103,11 @@ test("listener subcommands, with repeatable --profile", async () => {
 test("tray and provision-profile", async () => {
   expect(await run(["tray"])).toEqual([["tray", undefined]]);
   expect(await run(["tray", "hide"])).toEqual([["tray", "hide"]]);
+  for (const action of ["approve", "deny"]) {
+    expect(await run(["tray", action, "0123", "00000002"])).toEqual([["tray", action, "0123", "00000002"]]);
+    await expect(run(["tray", action, "0123"])).rejects.toThrow();
+  }
+  await expect(run(["tray", "stop", "0123", "00000002"])).rejects.toThrow();
   await expect(run(["tray", "explode"])).rejects.toThrow();
   expect(await run(["provision-profile", "qa", "--experimental"])).toEqual([["provisionProfile", "qa", { headed: false, experimental: true }]]);
   await expect(run(["provision-profile"])).rejects.toThrow();
