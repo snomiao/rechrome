@@ -265,6 +265,13 @@ native("redact: RECH_REDACT=0", ["snapshot"], { env: { RECH_REDACT: "0", PARITY_
 native("redact: a Kelvin sign", ["snapshot"], withStub({ "*": [ok("KEY=1 and 20K\n")] }));
 native("redact: lone surrogates with a keyword", ["snapshot"], { ...BYTES, ...withStub({ "*": [{ status: 200, raw: '{"status":0,"stdout":"pin \\ud800 123456\\n"}' }] }) });
 native("redact: a long base64 run", ["snapshot"], withStub({ "*": [ok(`code 654321 ${"QUJD".repeat(1200)} otp 111222\n`)] }));
+// rs/src/redact.rs starts redact.ts only where a rule could match: near misses, and what it must not miss.
+native("redact: a page full of keywords", ["snapshot"], withStub({ "*": [ok("- link \"API keys\" [ref=e7]:\n  - /url: /settings/api-keys\n- text: tokens, secrets and passwords; Author: Ann. code 1234567, sk-short, eyes. key: something-54\n")] }));
+native("redact: a key as an assignment", ["snapshot"], withStub({ "*": [ok("MY_SERVICE_TOKEN = \"q8Zr2mXw7LpT4nKc\"\n", "api_key: 'Lp4Tn8Kc2Yb6Hs0J'\n")] }));
+native("redact: a key on the line after its name", ["snapshot"], withStub({ "*": [ok("password:\n\n  q8Zr2mXw7LpT4nKc")] }));
+native("redact: letters that fold to ASCII", ["snapshot"], withStub({ "*": [ok("\u0130stanbul \u212aEY: q8Zr2mXw7LpT4nKc \u017fecret=Lp4Tn8Kc2Yb6Hs0J KEY=Yb6Hs0JLp4Tn8Kc2\n")] }));
+native("redact: a code cut by a long run", ["snapshot"], withStub({ "*": [ok(`otp 111222${"A".repeat(4096)}\notp ${"-".repeat(4096)}333444 otp 555666\n`)] }));
+native("redact: a secret in a long page", ["snapshot"], withStub({ "*": [ok(`${"- link \"API keys and tokens\" [ref=e7]\n".repeat(3000)}?token=abcdefghijkl\n`)] }));
 
 // ---- the 70 s timeout -------------------------------------------------------------------
 native("answer: no answer in 70 s", ["snapshot"], { timeout: 110, ...withStub({ "*": [{ status: 200, json: { status: 0 }, delay: 80000 }] }) });
@@ -335,7 +342,8 @@ native("v1: gzip members one after another, then other bytes", ["snapshot"], wit
 native("v1: a coding bun does not know", ["snapshot"], withStub({ "*": [encoded("foo", Buffer.from(JSON.stringify({ status: 0, stdout: "as is\n", stderr: "" })))] }));
 native("v1: a Content-Encoding header that is empty", ["click", "e1"], withStub({ "*": [{ status: 200, raw: JSON.stringify({ status: 0, stdout: "plain\n" }), headers: { "Content-Encoding": "" } }] }));
 native("v1: many response headers", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "h\n" }, headers: Object.fromEntries(Array.from({ length: 140 }, (_, i) => [`X-H${i}`, "v"])) }] }));
-native("v1: more response headers than bun takes", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "h\n" }, headers: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`X-H${i}`, "v"])) }] }));
+const HEADERS = "bun 1.4 refuses more than 256 response headers, as the binary does; bun 1.5.0 takes them";
+native("v1: more response headers than bun takes", ["click", "e1"], { skip: { linux: HEADERS, darwin: HEADERS, win32: HEADERS }, ...withStub({ "*": [{ status: 200, json: { status: 0, stdout: "h\n" }, headers: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`X-H${i}`, "v"])) }] }) });
 native("v1: Transfer-Encoding with two codings", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "te\n" }, headers: { "Transfer-Encoding": "identity, chunked" } }] }));
 native("v1: a Transfer-Encoding bun refuses", ["click", "e1"], withStub({ "*": [{ status: 200, json: { status: 0, stdout: "te\n" }, headers: { "Transfer-Encoding": "chunked, identity" } }] }));
 native("v1: HTTP 300 with a JSON body", ["click", "e1"], withStub({ "*": [{ status: 300, json: { status: 0, stdout: "three hundred\n", stderr: "" } }] }));
@@ -732,11 +740,12 @@ native("r7: through the client daemon", ["snapshot"], versioned("1.3.0", { "*": 
 const shot = (name) => ({ ...withStub({ "*": [ok("saved\n", "", 0, { files: [name] })] }, { [name]: { status: 200, raw: "PNG" } }), after: ["ls -A .rechrome/output 2>&1 || true"] });
 native("r8: a download named with a backslash", ["screenshot"], shot("dir\\shot.png"));
 native("r8: a download named with a drive", ["screenshot"], shot("C:shot.png"));
-native("r8: a download named with a trailing dot", ["screenshot"], shot("shot.png."));
+const AS_GIVEN = { skip: { win32: "bun 1.4 leaves the name to Windows, which changes it, as the binary does; bun 1.5.0 writes the name as given" } };
+native("r8: a download named with a trailing dot", ["screenshot"], { ...AS_GIVEN, ...shot("shot.png.") });
 native("r8: a download named with a question mark", ["screenshot"], shot("a?b.png"));
 native("r8: a download named with a colon", ["screenshot"], shot("dir/a:b.png"));
-native("r8: a download named with a trailing space", ["screenshot"], shot("shot.png "));
-native("r8: a download named NUL", ["screenshot"], shot("NUL"));
+native("r8: a download named with a trailing space", ["screenshot"], { ...AS_GIVEN, ...shot("shot.png ") });
+native("r8: a download named NUL", ["screenshot"], { ...AS_GIVEN, ...shot("NUL") });
 native("r8: a download named con.png", ["screenshot"], shot("con.png"));
 native("r8: identity in a directory whose name has spaces and non-ASCII", ["snapshot"], { env: { PARITY_CD: "my dir \u00e9" }, setup: ["mkdir -p 'my dir \u00e9'"] });
 local("r8: USERPROFILE with a ..", ["--version"], { env: { USERPROFILE: "<ROOT>/missing/../home" }, handback: { win32: "a USERPROFILE that is not a drive's plain path (here . or .. parts, and / that the placeholder writes), which path.join would rewrite" } });

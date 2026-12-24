@@ -16,6 +16,7 @@ import { applyIsolateArg, extractGlobalProfileArg, normalizeCommandArgs, normali
 import { serviceUrl } from "../../listeners.ts";
 import { bearerOf, formatToken } from "../../secret.ts";
 import { redact } from "../../redact.ts";
+import { pack, Samples } from "./redact-samples.ts";
 
 const out = path.join(import.meta.dir, "corpus.json");
 const source = fs.readFileSync(path.join(import.meta.dir, "..", "..", "rechrome.ts"), "utf8");
@@ -124,6 +125,18 @@ for (let i = 0; i < 1500; i++) {
   add("redact", [t, r !== t]);
 }
 if (changed < 50) throw new Error(`only ${changed} redaction inputs change; the corpus would prove little`);
+// The same for each rule: texts it finds something in, texts changed at random, and which
+// rules find something in each (redact-samples.ts).
+const samples = new Samples(rand);
+samples.rules.forEach((rule, r) => {
+  const texts = Array.from({ length: 3 }, () => {
+    const text = samples.match(r);
+    if (text === undefined) throw new Error(`no text found that ${rule.id} matches`);
+    return text;
+  });
+  texts.push(samples.among(texts[0]!), ...[0, 1, 2, 0, 1, 2].map(i => samples.change(texts[i]!)), samples.beside(texts[1]!));
+  for (const t of texts) add("redact_rule", [pack(t), samples.answer(t)]);
+});
 
 const json = `${JSON.stringify(corpus)}\n`;
 if (process.argv.includes("--check")) {
