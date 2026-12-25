@@ -2,11 +2,11 @@
 name: ci extension update
 on:
   push:
-    branches: [ci/extension-update]
+    branches: ['ci/extension-update-*']
 permissions:
   contents: read
 concurrency:
-  group: ci-extension-update
+  group: ci-extension-update-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   suite:
@@ -67,4 +67,4 @@ jobs:
       - env:
           RECH_TEST_TAB_LEAK: '1'
           SESSIONS: ${{ matrix.sessions }}
-        run: xvfb-run -a bun test ./zz-measure.browser.test.ts -t "measure: an update"
+        run: xvfb-run -a bun test ./zz-measure.browser.test.ts -t "an update with many sessions"
