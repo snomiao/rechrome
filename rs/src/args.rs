@@ -83,7 +83,7 @@ pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result
     Ok(rest)
 }
 
-const BOOLEAN_OPEN_FLAGS: [&str; 4] = ["--headed", "--persistent", "--in-memory", "--extension"];
+const BOOLEAN_OPEN_FLAGS: [&str; 6] = ["--headed", "--persistent", "--in-memory", "--extension", "--bg", "--background"];
 
 pub fn normalize_command_args(args: &[String]) -> Vec<String> {
     let mut normalized = args.to_vec();
@@ -211,6 +211,8 @@ mod tests {
         }
         assert_eq!(normalize_command_args(&v(&["open", "--profile", "p", "x.com"])), v(&["open", "--profile", "p", "https://x.com"]));
         assert_eq!(normalize_command_args(&v(&["open", "--headed", "x.com"])), v(&["open", "--headed", "https://x.com"]));
+        assert_eq!(normalize_command_args(&v(&["open", "--bg", "x.com"])), v(&["open", "--bg", "https://x.com"]));
+        assert_eq!(normalize_command_args(&v(&["open", "--background", "localhost:3000"])), v(&["open", "--background", "http://localhost:3000"]));
         assert_eq!(normalize_command_args(&v(&["tabs"])), v(&["tab-list"]));
     }
 

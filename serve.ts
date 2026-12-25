@@ -44,7 +44,28 @@ import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
 import { PROTOCOL, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
-import { closeSessionTabs, describeCloseTabs, envDurationMs, idleSessions, isRechSession, keepLastTab, sessionDisplayName, sessionOfSocket, tabPolicy, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, type CloseTabsReport } from "./session-tabs.ts";
+import {
+  closeSessionTabs,
+  describeCloseTabs,
+  envDurationMs,
+  extractBackgroundFlag,
+  focusSessionTab,
+  formatBackgroundOpenResult,
+  formatFocusResult,
+  idleSessions,
+  isRechSession,
+  keepLastTab,
+  openTabInBackground,
+  parseFocusArgs,
+  parseTabSelectArgs,
+  selectTabWithoutFocus,
+  sessionDisplayName,
+  sessionOfSocket,
+  tabPolicy,
+  ISO_SESSION_TTL_DEFAULT_MS,
+  SESSION_TTL_DEFAULT_MS,
+  type CloseTabsReport,
+} from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -1520,10 +1541,101 @@ export async function serve() {
         }
       }
 
-      // For open commands, default to about:blank to avoid leaving connect.html visible
+      // Explicit foreground focus: `rech focus [index]` brings the current (or specified) tab to
+      // the foreground via page.bringToFront().
+      if (filteredArgs[0] === "focus") {
+        try {
+          const { index } = parseFocusArgs(filteredArgs);
+          const res = await focusSessionTab({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, index });
+          if (res.ended) {
+            return Response.json({ status: 1, stdout: "", stderr: `Browser '${namespacedSession}' is not open.\n`, files: [] });
+          }
+          if (res.isError) {
+            const errText = secretMasker.mask(res.text);
+            log(`exit: 1 | focus${index !== undefined ? ` ${index}` : ""}: ${errText.split("\n")[0]}`);
+            return Response.json({ status: 1, stdout: "", stderr: errText.endsWith("\n") ? errText : `${errText}\n`, files: [] });
+          }
+          const out = secretMasker.mask(formatFocusResult(res));
+          log(`exit: 0 | focus ${res.index}`);
+          return Response.json({ status: 0, stdout: out, stderr: "", files: [] });
+        } catch (error) {
+          const message = secretMasker.mask(error instanceof Error ? error.message : String(error));
+          log(`exit: 1 | focus: ${message.split("\n")[0]}`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+        }
+      }
+
+      // Non-focus-stealing `rech tab-select <idx>`: suppresses Playwright MCP's internal
+      // page.bringToFront() call during Context.selectTab() so agent tab switching never raises
+      // Chrome or steals OS focus.
+      if (filteredArgs[0] === "tab-select") {
+        const sel = parseTabSelectArgs(filteredArgs);
+        if (sel) {
+          try {
+            const res = await selectTabWithoutFocus({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, index: sel.index, json: sel.json });
+            if (res.ended) {
+              return Response.json({ status: 1, stdout: "", stderr: `Browser '${namespacedSession}' is not open.\n`, files: [] });
+            }
+            const text = secretMasker.mask(res.text);
+            const normalized = text.endsWith("\n") ? text : `${text}\n`;
+            const status = res.isError ? 1 : 0;
+            log(`exit: ${status} | tab-select ${sel.index} (no-focus)`);
+            return Response.json(res.isError ? { status: 1, stdout: "", stderr: normalized, files: [] } : { status: 0, stdout: normalized, stderr: "", files: [] });
+          } catch (error) {
+            const message = secretMasker.mask(error instanceof Error ? error.message : String(error));
+            log(`exit: 1 | tab-select ${sel.index}: ${message.split("\n")[0]}`);
+            return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+          }
+        }
+      }
+
+      // For open / tab-new commands, extract `--bg` / `--background` before forwarding.
+      // For open commands, default to about:blank to avoid leaving connect.html visible.
       const isOpenCmd = filteredArgs[0] === "open";
-      const isOpenNoUrl = isOpenCmd && filteredArgs.length === 1;
+      const isTabNewCmd = filteredArgs[0] === "tab-new";
+      const bgFlag = (isOpenCmd || isTabNewCmd) ? extractBackgroundFlag(filteredArgs) : undefined;
+      const openBackground = !!bgFlag?.background;
+      if (bgFlag?.background) {
+        filteredArgs.splice(0, filteredArgs.length, ...bgFlag.args);
+      }
+      const OPEN_BOOL = new Set(["--headed", "--persistent", "--in-memory", "--extension", "--bg", "--background"]);
+      const firstPositionalUrl = (a: readonly string[]) => {
+        for (let i = 1; i < a.length; i++) {
+          const cur = a[i]!;
+          if (cur === "--") return a[i + 1];
+          if (cur.startsWith("-")) {
+            if (!cur.includes("=") && !OPEN_BOOL.has(cur)) i++;
+            continue;
+          }
+          return cur;
+        }
+        return undefined;
+      };
+      const openTargetUrl = (isOpenCmd || isTabNewCmd) ? firstPositionalUrl(filteredArgs) : undefined;
+      const isOpenNoUrl = isOpenCmd && !openTargetUrl;
       if (isOpenNoUrl) filteredArgs.push("about:blank");
+
+      if (isTabNewCmd && openBackground) {
+        try {
+          const bgUrl = openTargetUrl ?? "about:blank";
+          const bgRes = await openTabInBackground({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, url: bgUrl });
+          if (bgRes.ended) {
+            return Response.json({ status: 1, stdout: "", stderr: `Browser '${namespacedSession}' is not open.\n`, files: [] });
+          }
+          if (bgRes.isError) {
+            const errText = secretMasker.mask(bgRes.text);
+            log(`exit: 1 | tab-new --bg: ${errText.split("\n")[0]}`);
+            return Response.json({ status: 1, stdout: "", stderr: `[rech] tab-new --bg: ${errText}\n`, files: [] });
+          }
+          const out = secretMasker.mask(formatBackgroundOpenResult(bgRes));
+          log(`exit: 0 | tab-new --bg ${bgUrl} (tab ${bgRes.index})`);
+          return Response.json({ status: 0, stdout: out, stderr: "", files: [] });
+        } catch (error) {
+          const message = secretMasker.mask(error instanceof Error ? error.message : String(error));
+          log(`exit: 1 | tab-new --bg: ${message.split("\n")[0]}`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+        }
+      }
 
       // Merge passthrough env: server .env.local defaults, then client overrides
       const passthroughEnv: Record<string, string | undefined> = {};
@@ -1588,19 +1700,34 @@ export async function serve() {
             ),
           ]);
           if (listStatus === 0 && listOut.trim()) {
-            if (isOpenNoUrl) {
-              log(`session ${namespacedSession} already has tabs, returning tab-list hint`);
-              return Response.json({
-                status: 0,
-                stdout: listOut,
-                stderr: `[rech] session "${namespacedSession}" already has open tabs:\n`,
-                files: [],
-                existingSession: true,
-              });
+            if (openBackground) {
+              const bgUrl = openTargetUrl ?? "about:blank";
+              const bgRes = await openTabInBackground({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, url: bgUrl });
+              if (!bgRes.ended) {
+                if (bgRes.isError) {
+                  const errText = secretMasker.mask(bgRes.text);
+                  log(`exit: 1 | open --bg: ${errText.split("\n")[0]}`);
+                  return Response.json({ status: 1, stdout: "", stderr: `[rech] open --bg: ${errText}\n`, files: [] });
+                }
+                const out = secretMasker.mask(formatBackgroundOpenResult(bgRes));
+                log(`exit: 0 | open --bg ${bgUrl} (tab ${bgRes.index})`);
+                return Response.json({ status: 0, stdout: out, stderr: "", files: [] });
+              }
+            } else {
+              if (isOpenNoUrl) {
+                log(`session ${namespacedSession} already has tabs, returning tab-list hint`);
+                return Response.json({
+                  status: 0,
+                  stdout: listOut,
+                  stderr: `[rech] session "${namespacedSession}" already has open tabs:\n`,
+                  files: [],
+                  existingSession: true,
+                });
+              }
+              // URL specified: navigate to it instead of returning tab-list
+              log(`session ${namespacedSession} already has tabs, converting open to goto`);
+              filteredArgs[0] = "goto";
             }
-            // URL specified: navigate to it instead of returning tab-list
-            log(`session ${namespacedSession} already has tabs, converting open to goto`);
-            filteredArgs[0] = "goto";
           }
         } catch (e) {
           log(`tab-list check failed: ${e}`);
@@ -1610,6 +1737,7 @@ export async function serve() {
       const childEnv: Record<string, string | undefined> = {
         ...(clientName ? { PLAYWRIGHT_MCP_CLIENT_NAME: shortClientLabel(clientName) } : {}),
         ...passthroughEnv,
+        ...(openBackground ? { PLAYWRIGHT_MCP_BACKGROUND: "1" } : {}),
         // Enable extension bridge when credentials are present
         ...(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_ID && passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN
           ? { PLAYWRIGHT_MCP_EXTENSION: "1" }

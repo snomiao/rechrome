@@ -189,7 +189,7 @@ export async function writeListeners(config: ListenerConfig): Promise<void> {
 
 // Restricted listeners deliberately exclude arbitrary code, host filesystem access,
 // attachment/config overrides, and commands that manage all browser sessions.
-const SCOPED_COMMANDS = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "snapshot", "screenshot", "click", "dblclick", "fill", "type", "paste", "press", "hover", "select", "check", "uncheck", "go-back", "go-forward", "reload", "resize", "close", "fill-secret", "console", "dialog-accept", "dialog-dismiss", "record"]);
+const SCOPED_COMMANDS = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "focus", "snapshot", "screenshot", "click", "dblclick", "fill", "type", "paste", "press", "hover", "select", "check", "uncheck", "go-back", "go-forward", "reload", "resize", "close", "fill-secret", "console", "dialog-accept", "dialog-dismiss", "record"]);
 // The CLI options each scoped command may carry (everything else is refused). record uses a
 // start/stop subcommand (a positional) plus these capture/output knobs (record.ts RECORD_OPTIONS).
 export function authorizeProfileRequest(listener: Listener, body: any): string {
@@ -218,7 +218,10 @@ export function authorizeProfileCommand(listener: Listener, body: any): {profile
   if (args[0] === "network" && listener.readHeaders !== true)
     throw new Error(`network is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-headers`);
   if (args[0] !== "upload" && args[0] !== "read-secret" && args[0] !== "read-cookie" && args[0] !== "read-storage" && args[0] !== "read-headers" && args[0] !== "network" && !(args[0] === "eval" && listener.eval === true) && !SCOPED_COMMANDS.has(args[0])) throw new Error("Command is unavailable on profile-scoped listeners; use the local management listener for arbitrary code or host access");
-  if (["open", "goto", "tab-new"].includes(args[0]) && args[1] && !/^https?:\/\//i.test(args[1]) && args[1] !== "about:blank") throw new Error("Scoped navigation accepts only HTTP(S) or about:blank");
+  if (["open", "goto", "tab-new"].includes(args[0])) {
+    const target = args.slice(1).find(a => !a.startsWith("-"));
+    if (target && !/^https?:\/\//i.test(target) && target !== "about:blank") throw new Error("Scoped navigation accepts only HTTP(S) or about:blank");
+  }
   // Upload is handled by the byte-only receiver; the caller cannot supply host paths.
   if (args[0] === "upload" && (args.length !== 1 || !body.upload)) throw new Error("Upload requires stdin bytes; host paths are unavailable");
   if (args[0] !== "upload" && body.upload !== undefined) throw new Error("Unexpected upload payload");
