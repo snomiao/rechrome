@@ -40,6 +40,9 @@ fi
 rm -rf "$SRC"
 mkdir -p "$SRC"
 cp "$WRAPPER_SRC" "$SRC/playwright-cli.js"
+# The Apache License wants these two in every copy. They are in the fork's top folder only: playwright's own release script
+# copies them into each package, which git ignores there.
+cp "$ROOT/lib/playwright/LICENSE" "$ROOT/lib/playwright/NOTICE" "$CORE_SRC/"
 TGZ="$(cd "$CORE_SRC" && npm pack --pack-destination "$SRC" --silent | tail -1)"
 mv "$SRC/$TGZ" "$SRC/playwright-core.tgz"
 for sub in playwright playwright-cli; do
