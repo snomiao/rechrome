@@ -1,4 +1,4 @@
-// rustify updates template v6. Copy this file into the package as
+// rustify updates template v7. Copy this file into the package as
 // `updates.mjs`, next to package.json, and list it in package.json "files".
 // Its Rust half is templates/updates/update_check.rs. The standard it
 // implements is rustify's docs/updates.md: levels U1 (tell the user), U3 (an
@@ -20,6 +20,16 @@
 // - At level "auto", the background check also installs the update. The new
 //   version runs from the next start.
 //
+// v7 (from v6):
+// - An install gets the variables that the user's own npm configuration names
+//   as ${NAME} (a registry token, say), with the values the user started this
+//   with (`npmNames`). A check that installs nothing does not get them.
+// - Under npx, bunx or a package script, a project's .npmrc stops updates only
+//   when a setting it names was handed on and could matter (`handedOn`).
+// - The user's NODE_USE_SYSTEM_CA and NIX_SSL_CERT_FILE count, as the other
+//   certificate settings do.
+// - `childEnv` spells PATH that way on Windows, where it is often `Path`.
+//
 // v6 (from v5): the directory a command runs in never decides where an update
 // comes from, which program installs it, or where it is written.
 // - `updateEnv` tells the user's own variables from those a .env file of that
@@ -35,8 +45,8 @@
 //   variable UPDATES_ENV, which that process reads. Importing this file marks
 //   process.env; Bun.spawn does not pass that on by itself, so it needs
 //   `env: markEnv()`.
-// - Started by npm (npx, npm run) in a project that has a .npmrc: no check,
-//   because npm hands that file's settings on as variables.
+// - npm (npx, npm run) hands the settings of a project's .npmrc on as
+//   variables, and those do not count either (narrowed in v7).
 //
 // v5 (from v4): `onStart` returns `{ finish }`, the JavaScript twin of the
 // Rust half's `Updates::finish()`. A long-running process, such as a server
@@ -99,7 +109,7 @@ import { userInfo } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const TEMPLATE = "rustify updates template v6";
+export const TEMPLATE = "rustify updates template v7";
 export const DAY = 24 * 60 * 60 * 1000;
 
 const set = (v) => typeof v === "string" && v !== "";
@@ -150,7 +160,8 @@ const STEER_EXACT = new Set(
   (
     "HOME USERPROFILE HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA PROGRAMDATA TMPDIR TEMP TMP " +
     "PATH PATHEXT SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PNPM_HOME N_PREFIX " +
-    "HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR"
+    "HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY NODE_EXTRA_CA_CERTS NODE_USE_SYSTEM_CA " +
+    "SSL_CERT_FILE SSL_CERT_DIR NIX_SSL_CERT_FILE"
   ).split(" "),
 );
 const STEER_PREFIX = ["XDG_", "NPM_CONFIG_", "BUN_INSTALL", "BUN_CONFIG_", "COREPACK_", "VOLTA_", "ASDF_", "MISE_", "FNM_", "NVM_", "NODENV_"];
@@ -161,7 +172,7 @@ export function steers(name) {
   return STEER_EXACT.has(n) || STEER_PREFIX.some((p) => n.startsWith(p));
 }
 
-/** Whether the variable `name` reaches the background check and the package manager. */
+/** Whether the variable `name` reaches the background check and the package manager, whatever the user's npm configuration names. */
 export function passes(name) {
   const n = name.toUpperCase();
   return steers(n) || SWITCH_EXACT.has(n) || n.startsWith("LC_") || SWITCH_SUFFIX.some((s) => n.endsWith(s));
@@ -187,13 +198,24 @@ export function ownPath(value, platform = process.platform) {
     .join(sep);
 }
 
-/** `env` without what the background check and the package manager must not get. */
-export function childEnv(env = process.env) {
-  return Object.fromEntries(
-    Object.entries(env)
-      .filter(([k, v]) => v !== undefined && passes(k))
-      .map(([k, v]) => [k, k.toUpperCase() === "PATH" ? ownPath(v) : v]),
-  );
+/**
+ * `env` without what the background check and the package manager must not
+ * get. With `install` (the default), also the variables that the user's own
+ * npm configuration names, as the user has them. On Windows the PATH is
+ * `PATH` in it, however `env` spells it.
+ */
+export function childEnv(env = process.env, { install = true, platform = process.platform } = {}) {
+  const own = install ? updateEnv(env) : null;
+  const names = own && !own.blocked ? npmNames(Object.entries(own.env)) : new Set();
+  const child = {};
+  for (const [name, given] of Object.entries(env)) {
+    const value = names.has(fold(name)) ? own.env[name] : passes(name) ? given : undefined;
+    if (value === undefined) continue;
+    if (name.toUpperCase() !== "PATH") child[name] = value;
+    else if (platform !== "win32") child[name] = ownPath(value, platform);
+    else if (name === "PATH" || env.PATH === undefined) child.PATH = ownPath(value, platform);
+  }
+  return child;
 }
 
 // ─── whose variables these are ────────────────────────────────────────────
@@ -289,6 +311,54 @@ function besideReason(files, name) {
   return of ? `./${of} sets ${files.names.has(fold(name)) ? name : MARK}` : null;
 }
 
+// ${NAME} in the user's npm configuration never stands for one of these: a
+// package manager or a shell sets them from the project or the directory it
+// runs in, or they are options that run code.
+const NPM_NAMES_NEVER = new Set("NODE_OPTIONS BUN_OPTIONS NODE EDITOR INIT_CWD PWD OLDPWD".split(" "));
+// Nor for what package managers set for a script. In lower case, except on
+// Windows, where case makes no difference: NPM_TOKEN is the user's.
+const NPM_SETS = new RegExp("^npm_(?:(?:package|config|lifecycle)_|(?:command|execpath|node_execpath)$)", process.platform === "win32" ? "i" : "");
+
+/** An npm setting's name, by which npm's spellings of its variable are one (`npm_config_save-exact` is SAVE_EXACT); null for any other variable. */
+const setting = (name) => (/^npm_config_./i.test(name) ? name.slice(11).replace(/-/g, "_").toUpperCase() : null);
+const settingsIn = (vars) => new Map([...vars].filter(([name]) => setting(name)).map(([name, value]) => [setting(name), value]));
+
+/**
+ * The variables (as `fold` gives them) that the npm configuration files of
+ * the user with the variables `vars` name as ${NAME}: ~/.npmrc, or the file
+ * their npm_config_userconfig says, and the one npm_config_globalconfig says.
+ * A project's .npmrc is never read for this.
+ */
+function npmNames(vars) {
+  const all = new Map([...vars].filter(([, value]) => value !== undefined).map(([name, value]) => [fold(name), value]));
+  const settings = settingsIn(all);
+  const home = all.get(process.platform === "win32" ? "USERPROFILE" : "HOME");
+  const names = new Set();
+  for (let file of [settings.get("USERCONFIG") || "~/.npmrc", settings.get("GLOBALCONFIG")]) {
+    if (/^~[\\/]/.test(file ?? "") && isAbsolute(home)) file = path.join(home, file.slice(2));
+    if (!isAbsolute(file)) continue;
+    let text;
+    try {
+      if (!statSync(file).isFile()) continue;
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split(/[\r\n]+/)) {
+      if (/^\s*[;#]/.test(line)) continue;
+      // As npm reads them (an odd number of backslashes before it: plain
+      // text), with npm's ${NAME?} and pnpm's ${NAME-default}.
+      for (const [, escapes, body] of line.matchAll(/(?<!\\)(\\*)\$\{([^${}]+)\}/g)) {
+        if (escapes.length % 2) continue;
+        for (const name of [body, /^([^:?-]+)(?::?-|\?$)/.exec(body)?.[1]]) {
+          if (name && !NPM_SETS.test(name) && !NPM_NAMES_NEVER.has(name.toUpperCase())) names.add(fold(name));
+        }
+      }
+    }
+  }
+  return names;
+}
+
 // What a process this program starts must know of the variables it inherits:
 // `-NAME`, a file's or the program's, and `?NAME`, perhaps the user's, one
 // after the other with a space between. update_check.rs reads and writes the same.
@@ -315,10 +385,11 @@ function startedAs(own, loaded) {
 export function markEnv(env = process.env, { own = startEnv(), loaded = AT_LOAD, dir } = {}) {
   const { known, marks } = startedAs(own, loaded);
   const files = own ? null : dir === undefined ? besideStart() : dotenvNames(dir);
+  const names = npmNames(known);
   const words = [];
   for (const [name, value] of Object.entries(env)) {
     // What the caller gives itself is its own decision.
-    if (value === undefined || !steers(name) || value !== process.env[name]) continue;
+    if (value === undefined || !(steers(name) || names.has(fold(name))) || value !== process.env[name]) continue;
     const mine = known.get(fold(name));
     let sign = marks.get(fold(name));
     if (mine === undefined) sign ??= "-";
@@ -334,48 +405,128 @@ try {
   markEnv();
 } catch {}
 
+// Settings that say nothing about where a global install comes from, what runs
+// in it or where it goes. One that a project's .npmrc names is left out of
+// what the check and the install get; any other one handed on stops them.
+const NPM_INERT = new Set(
+  (
+    "ENGINE_STRICT SAVE SAVE_EXACT SAVE_PREFIX SAVE_WORKSPACE_PROTOCOL PACKAGE_LOCK FUND AUDIT AUDIT_LEVEL PROGRESS LOGLEVEL " +
+    "COLOR UNICODE HEADING MESSAGE GIT_TAG_VERSION TAG_VERSION_PREFIX UPDATE_NOTIFIER LEGACY_PEER_DEPS STRICT_PEER_DEPS " +
+    "AUTO_INSTALL_PEERS STRICT_PEER_DEPENDENCIES PREFER_WORKSPACE_PACKAGES LINK_WORKSPACE_PACKAGES RESOLUTION_MODE NODE_LINKER " +
+    "SHAMEFULLY_HOIST HOIST HOIST_PATTERN PUBLIC_HOIST_PATTERN ACCESS PROVENANCE"
+  ).split(" "),
+);
+// What pnpm sets of its own accord for the commands it starts (and bun, inside one of its scripts).
+const PNPM_OWN = new Set("USER_AGENT NODE_GYP LOCAL_PREFIX".split(" "));
+
 /**
- * Why npm's settings may be a project's, or null. npm hands every setting to
- * the command it starts (npx, npm run) as npm_config_*, those of the project's
- * .npmrc among them, and does not say which are whose.
+ * What the package manager that started this process (npx, bunx, a package
+ * script) handed on of a project's settings: `{ reason, drop }`. `reason`
+ * says why the npm_config_* variables may be a project's, or is null; `drop`
+ * holds the settings to leave out. Measured with npm 9.2, 10.9 and 11.19, bun
+ * 1.3.14 to 1.4.5 and pnpm 11.7:
+ * - npm sets npm_config_* for every setting that is not npm's default, those
+ *   of the project's .npmrc among them, except names that begin with `@`, `/`
+ *   or `_` (a scope's registry, tokens). It always names itself in
+ *   npm_execpath, and the project in npm_config_local_prefix.
+ * - An npm, npx or bun that such a command starts in another directory hands
+ *   the first project's settings on too, but names only its own project.
+ *   What still shows the first one: npm puts its node_modules/.bin in PATH,
+ *   and a --prefix that chose it stays in npm_config_prefix. So the .npmrc
+ *   beside each of those counts as well.
+ * - bun hands on nothing from .npmrc or bunfig.toml. Inside another package
+ *   manager's script it leaves that one's npm_execpath as it is.
+ * - pnpm 11 hands on nothing either. Older ones may; then there are more
+ *   variables than its own.
  */
-function npmReason(known) {
+function handedOn(known) {
   const get = (name) => known.get(fold(name));
-  if (!set(get("npm_command")) && !set(get("npm_execpath"))) return null;
+  const drop = new Set();
+  const because = (reason) => ({ reason, drop });
+  const by = get("npm_execpath");
+  if (!set(get("npm_command")) && !set(by)) return because(null);
+  const agent = /^[\w.-]+\/[\w.-]+/.exec(get("npm_config_user_agent") ?? "")?.[0] ?? "";
+  if (agent.startsWith("bun/") && /(^|[\\/])bunx?(\.exe)?$/i.test(by ?? "")) return because(null);
+  const handed = settingsIn(known);
   const project = get("npm_config_local_prefix");
-  if (!isAbsolute(project)) return "a package manager started this with settings of its own";
-  try {
-    statSync(path.join(project, ".npmrc"));
-  } catch (e) {
-    if (e?.code === "ENOENT") return null;
+  if (!handed.has("GLOBAL_PREFIX") || !isAbsolute(project)) {
+    // Not npm.
+    for (const name of handed.keys()) if (NPM_INERT.has(name)) drop.add(name);
+    if (agent.startsWith("pnpm/") && [...handed.keys()].every((name) => PNPM_OWN.has(name) || drop.has(name))) return because(null);
+    return because("a package manager started this and may have handed on a project's settings");
   }
   const home = get(process.platform === "win32" ? "USERPROFILE" : "HOME");
-  if (isAbsolute(home) && realpathOr(home) === realpathOr(project)) return null; // the user's own ~/.npmrc
-  return `npm started this with the settings of ${path.join(project, ".npmrc")}`;
+  for (const dir of new Set([project, handed.get("PREFIX"), ...binOwners(get("PATH") ?? "")])) {
+    if (!isAbsolute(dir)) continue;
+    const file = path.join(dir, ".npmrc");
+    const from = `npm ${dir === project ? "started" : "may have started"} this with the settings of ${file}`;
+    let text;
+    try {
+      if (!statSync(file).isFile()) throw new Error("not a regular file");
+      text = readFileSync(file, "utf8");
+    } catch (e) {
+      if (e?.code === "ENOENT") continue;
+      return because(`${from}, which cannot be read`);
+    }
+    if (isAbsolute(home) && realpathOr(home) === realpathOr(dir)) continue; // the user's own ~/.npmrc
+    for (const line of text.split(/[\r\n]+/)) {
+      const key = /^[ \t]*([^=]*)/.exec(line)[1];
+      if (/^[;#@/_]/.test(key) || /^[ \t]*$/.test(line)) continue;
+      // Anything but a plain name (a quoted one, ${NAME}, a [section]) is npm's to read, not guessed at.
+      const plain = /^([\w.-]+)(\[\])?[ \t]*$/.exec(key)?.[1];
+      if (!plain) return because(`${from}, and not all of its lines are plain`);
+      const name = plain.replace(/-/g, "_").toUpperCase();
+      if (NPM_INERT.has(name)) drop.add(name);
+      else if (handed.has(name) || ["PREFIX", "USERCONFIG", "GLOBALCONFIG"].includes(name)) return because(`${from}, which sets ${plain}`);
+    }
+  }
+  return because(null);
+}
+
+/** The directories whose node_modules/.bin is in the PATH `value`. */
+function binOwners(value) {
+  return value
+    .split(path.delimiter)
+    .map((entry) => (process.platform === "win32" ? entry.replace(/"/g, "") : entry))
+    .filter((dir) => isAbsolute(dir) && /[\\/]node_modules[\\/]+\.bin[\\/]*$/i.test(dir))
+    .map((dir) => path.dirname(path.dirname(dir)));
 }
 
 /**
  * `{ env, blocked }`: `env` with only the user's own values for what steers
- * an update (`steers`). `blocked` is null, or says why that cannot be told;
- * then nothing may be checked or installed. A value that differs from
- * process.env's was given by the caller and stays. With `beside`, the .env
- * files are read on Linux too.
+ * an update (`steers`), and for what the user's npm configuration names.
+ * `blocked` is null, or says why that cannot be told; then nothing may be
+ * checked or installed. A value that differs from process.env's was given by
+ * the caller and stays. With `beside`, the .env files are read on Linux too.
  */
 export function updateEnv(env = process.env, { own = startEnv(), loaded = AT_LOAD, dir, beside = false } = {}) {
   const kept = { ...env };
   const { known, marks } = startedAs(own, loaded);
   const files = own && !beside ? null : dir === undefined ? besideStart() : dotenvNames(dir);
-  for (const [name, value] of Object.entries(env)) {
-    if (value === undefined || !steers(name) || value !== process.env[name]) continue;
+  let handed;
+  /** Puts the user's own value into `kept`, or none; returns why it cannot be told. */
+  const settle = (name) => {
     if (!known.has(fold(name))) {
       delete kept[name];
-      continue;
+      return null;
     }
     kept[name] = known.get(fold(name));
-    const blocked =
-      (marks.get(fold(name)) === "?" ? `${name} may come from a file of the directory this was first started in` : null) ??
-      besideReason(files, name) ??
-      (name.toUpperCase().startsWith("NPM_CONFIG_") ? npmReason(known) : null);
+    if (marks.get(fold(name)) === "?") return `${name} may come from a file of the directory this was first started in`;
+    const reason = besideReason(files, name);
+    if (reason || !setting(name)) return reason;
+    handed ??= handedOn(known);
+    if (handed.drop.has(setting(name))) delete kept[name];
+    return handed.reason;
+  };
+  const inherited = Object.entries(env).filter(([name, value]) => value !== undefined && value === process.env[name]);
+  for (const [name] of inherited) {
+    const blocked = steers(name) ? settle(name) : null;
+    if (blocked) return { env: kept, blocked };
+  }
+  // Only now: which files these are follows from the variables above.
+  const names = npmNames(Object.entries(kept));
+  for (const [name] of inherited) {
+    const blocked = !steers(name) && names.has(fold(name)) ? settle(name) : null;
     if (blocked) return { env: kept, blocked };
   }
   return { env: kept, blocked: null };
@@ -869,14 +1020,14 @@ export function noticeFor({ tool, current, state }) {
   return lines.join("\n");
 }
 
-/** Starts `updates.mjs check …` in the state directory, with only `childEnv`. `env` is settled already. */
+/** Starts `updates.mjs check …` in the state directory, with only `childEnv`; for a check that installs nothing, less. `env` is settled already. */
 function startCheck({ runtime, script, pkg, tool, current, root, auto, timeout, env, detached }) {
   const dir = path.dirname(stateFile(tool, env, process.platform, root));
   mkdirSync(dir, { recursive: true });
   const args = [script, "check", "--package", pkg, "--tool", tool, "--current", current, "--root", root];
   if (auto) args.push("--auto");
   if (timeout) args.push("--timeout", String(timeout));
-  return spawn(runtime, args, { detached, stdio: "ignore", windowsHide: true, cwd: dir, env: childEnv(env) });
+  return spawn(runtime, args, { detached, stdio: "ignore", windowsHide: true, cwd: dir, env: childEnv(env, { install: !!auto }) });
 }
 
 /**
@@ -1068,7 +1219,7 @@ export async function upgrade({
   }
   const settled = updateEnv(env);
   if (settled.blocked) {
-    warn(`${tool} upgrade: ${settled.blocked}, so a project's file could choose where ${tool} is installed from. Nothing was done; run it by itself, from another directory.`);
+    warn(`${tool} upgrade: ${settled.blocked}, so a project's file could choose where ${tool} is installed from. Nothing was done. Run it by itself (not through npx, bunx or a package script) from another directory, such as your home directory.`);
     return 1;
   }
   env = settled.env;
