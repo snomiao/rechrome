@@ -1,7 +1,9 @@
 // #183 end to end through a real daemon and the real `rech` client: ending a session closes the
 // tabs it drives. playwright-cli is a stand-in whose "browser" (the session's cliDaemon socket)
 // runs the daemon's actual close-tabs run-code against stand-in tabs kept in a state file, and
-// hangs up when its last tab closes, as the real one does.
+// hangs up when its last tab closes, as the real one does. With `modern` the pair stands for a CLI
+// and an extension from #184 on: it closes tabs itself, says why a session ends, and a session that
+// opens again takes back the tabs a killed browser process left.
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
@@ -16,34 +18,47 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { dirname, join } from "path";
 const argv = process.argv.slice(2);
 const session = (argv.find(a => a.startsWith("-s=")) ?? "-s=default").slice(3);
-const [cmd, ...params] = argv.filter(a => !a.startsWith("-s="));
+// Like the real CLI, it takes options before the command too.
+const rest = argv.filter(a => !a.startsWith("-s="));
+const at = rest.findIndex(a => !a.startsWith("-"));
+const cmd = rest[at], params = rest.filter((_, i) => i !== at);
+const operand = params.find(a => !a.startsWith("-"));
 const root = dirname(process.env.PLAYWRIGHT_SOCKETS_DIR);
 const sockDir = join(process.env.PLAYWRIGHT_SOCKETS_DIR, "cli");
 mkdirSync(sockDir, { recursive: true });
 // As the real CLI names it: <workspace hash>-<session>.sock
 const sock = join(sockDir, "0123456789abcdef-" + session + ".sock");
 const stateFile = join(root, "state", session + ".json");
-appendFileSync(join(root, "cli.log"), JSON.stringify({ t: Date.now(), cmd, params, session }) + "\n");
+const modern = existsSync(join(root, "modern"));
+const extension = process.env.PLAYWRIGHT_MCP_EXTENSION_SESSION;
+appendFileSync(join(root, "cli.log"), JSON.stringify({ t: Date.now(), cmd, params, session, extension }) + "\n");
 let st = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : null;
 const save = () => writeFileSync(stateFile, JSON.stringify(st));
 const out = s => process.stdout.write(s + "\n");
 const list = () => st.tabs.map((t, i) => "- " + i + ": " + (i === st.current ? "(current) " : "") + "[" + t.url + "](" + t.url + ")").join("\n");
+const json = params.includes("--json");
+const alive = () => { try { process.kill(st.pid, 0); return true; } catch { return false; } };
+let tookBack = 0;
+if (st?.pid && !alive()) { if (cmd === "open") tookBack = st.tabs.length; else st = null; rmSync(sock, { force: true }); }
 if (cmd === "close") {
-  if (!st) { out("Browser '" + session + "' is not open."); process.exit(0); }
+  if (!st) { out(json ? JSON.stringify({ session, status: "not-open" }) : "Browser '" + session + "' is not open."); process.exit(0); }
   rmSync(stateFile, { force: true }); rmSync(sock, { force: true });
-  out("Browser '" + session + "' closed\n"); process.exit(0);
+  out(json ? JSON.stringify({ session, status: "closed" }) : "Browser '" + session + "' closed\n"); process.exit(0);
 }
-if (cmd === "open" && !st) {
-  st = { tabs: [{ url: params[0] ?? "about:blank" }], current: 0 }; save();
-  const browser = Bun.spawn([process.execPath, join(root, "fake-browser.ts"), sock, stateFile, join(root, "browser.log"), session], { stdio: ["ignore", "ignore", "ignore"] });
+if (cmd === "open" && (!st || tookBack)) {
+  if (!tookBack) { st = { tabs: [{ url: operand ?? "about:blank" }], current: 0 }; save(); }
+  else if (!process.env.PLAYWRIGHT_MCP_EXTENSION_RESUME) { st.tabs[st.current].url = operand; save(); }
+  const browser = Bun.spawn([process.execPath, join(root, "fake-browser.ts"), sock, stateFile, join(root, "browser.log"), session, String(modern), String(tookBack)], { stdio: ["ignore", "ignore", "ignore"] });
   browser.unref();
   appendFileSync(join(root, "pids"), browser.pid + "\n");
+  if (modern) { st.pid = browser.pid; save(); }
   for (let i = 0; i < 200 && !existsSync(sock); i++) Bun.sleepSync(20);
   out("### Browser " + session + " opened"); out(list()); process.exit(0);
 }
 if (!st) { process.stderr.write("The browser '" + session + "' is not open, please run open first\n"); process.exit(1); }
-if (cmd === "open" || cmd === "goto") st.tabs[st.current].url = params[0];
-else if (cmd === "tab-new") { st.tabs.push({ url: params[0] ?? "about:blank" }); st.current = st.tabs.length - 1; }
+if (cmd === "open" || cmd === "goto") st.tabs[st.current].url = operand;
+else if (cmd === "type") {}
+else if (cmd === "tab-new") { st.tabs.push({ url: operand ?? "about:blank" }); st.current = st.tabs.length - 1; }
 else if (cmd !== "tab-list") { out("### Error\nError: unknown command " + cmd); process.exit(0); }
 save(); out("### Result\n" + list());
 `;
@@ -51,7 +66,7 @@ save(); out("### Result\n" + list());
 // The session's browser: answers on its cliDaemon socket until its state file goes.
 const FAKE_BROWSER = String.raw`
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "fs";
-const [sock, stateFile, logFile, session] = process.argv.slice(2);
+const [sock, stateFile, logFile, session, modern, tookBack] = process.argv.slice(2);
 const log = e => appendFileSync(logFile, JSON.stringify({ t: Date.now(), session, ...e }) + "\n");
 const load = () => JSON.parse(readFileSync(stateFile, "utf8"));
 const save = st => writeFileSync(stateFile, JSON.stringify(st));
@@ -66,8 +81,40 @@ class Page {
   async goto(url) { this.tab.url = url; }
   async close() { if (this.tab.url.includes("slow")) await Bun.sleep(1500); this.closed = true; }
 }
+// From #184 on: whoever watches is told why the session ends.
+const watchers = new Set();
+const extension = process.env.PLAYWRIGHT_MCP_EXTENSION_SESSION ? JSON.parse(process.env.PLAYWRIGHT_MCP_EXTENSION_SESSION) : undefined;
+const endSession = (cause, detail) => {
+  for (const w of watchers) w.end(JSON.stringify({ method: "ended", params: { cause, detail } }) + "\n");
+  rmSync(stateFile, { force: true }); rmSync(sock, { force: true }); setTimeout(() => process.exit(0), 100);
+};
+const methods = {
+  watch: (_, s) => { watchers.add(s); return { pid: process.pid, ...(extension ? { extension: { version: "0.2.4", graceMs: extension.graceMs, tookBack: Number(tookBack) } } : {}) }; },
+  endTabs: ({ keep, skipVisible }) => {
+    log({ cmd: "end-tabs", opts: { keep: !!keep, skipVisible: !!skipVisible } });
+    if (!extension) throw new Error("This extension does not close tabs itself");
+    const st = load(), report = { total: 0, closed: 0, failed: 0, visible: 0, blanked: false, yours: 0, kept: 0 };
+    if (keep) return { ...report, total: st.tabs.length, kept: st.tabs.length };
+    st.tabs = st.tabs.filter(t => {
+      if (t.url.includes("users-own")) { report.yours++; return true; }
+      report.total++;
+      if (t.url.includes("stuck")) { report.failed++; return true; }
+      report.closed++; return false;
+    });
+    st.current = 0;
+    if (st.tabs.length) save(st); else setTimeout(() => endSession("command", "its last tab was closed by command"), 20);
+    return report;
+  },
+};
 Bun.listen({ unix: sock, socket: { async data(s, d) {
   const msg = JSON.parse(String(d).split("\n")[0]);
+  if (msg.method !== "run") {
+    try {
+      if (modern !== "true" || !methods[msg.method]) throw new Error("Unknown method: " + msg.method);
+      s.write(JSON.stringify({ id: msg.id, result: methods[msg.method](msg.params, s) }) + "\n");
+    } catch (e) { s.write(JSON.stringify({ id: msg.id, error: e.message }) + "\n"); }
+    return;
+  }
   const [cmd, code] = msg.params.args._;
   const reply = result => { s.write(JSON.stringify({ id: msg.id, result }) + "\n"); s.end(); };
   if (cmd === "run-code" && code.includes('const opts = {"keepLast"')) {
@@ -97,9 +144,9 @@ Bun.listen({ unix: sock, socket: { async data(s, d) {
 } } });
 `;
 
-type Line = { t: number; session: string; cmd: string; params?: string[]; opts?: { keepLast: boolean; skipVisible: boolean }; result?: any };
+type Line = { t: number; session: string; cmd: string; params?: string[]; extension?: string; opts?: { keepLast?: boolean; keep?: boolean; skipVisible: boolean }; result?: any };
 
-async function startHost(env: Record<string, string>) {
+async function startHost(env: Record<string, string>, opts: { modern?: boolean; profiles?: string[] | "*" } = {}) {
   // Short: unix socket paths must fit macOS's 104 bytes.
   const root = await mkdtemp("/tmp/rst-");
   cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -111,10 +158,10 @@ async function startHost(env: Record<string, string>) {
   await symlink(join(import.meta.dir, "node_modules"), join(root, "node_modules"), "junction");
   await writeFile(join(root, "fake-cli.ts"), FAKE_CLI);
   await writeFile(join(root, "fake-browser.ts"), FAKE_BROWSER);
-  for (const f of ["pids", "cli.log", "browser.log"]) await writeFile(join(root, f), "");
+  for (const f of ["pids", "cli.log", "browser.log", ...(opts.modern ? ["modern"] : [])]) await writeFile(join(root, f), "");
   cleanups.push(async () => { for (const p of (await readFile(join(root, "pids"), "utf8")).split("\n").filter(Boolean)) { try { process.kill(Number(p)); } catch {} } });
   await writeFile(join(root, ".rechrome", "profiles.json"), JSON.stringify({ qa: { profileDir: "QA", extensionId: "a".repeat(32), token: "token-QA" } }));
-  const listener = { name: "qa", host: "127.0.0.1", port, key: "k".repeat(24), profiles: ["qa"] };
+  const listener = { name: "qa", host: "127.0.0.1", port, key: "k".repeat(24), profiles: opts.profiles ?? ["qa"] };
   await writeFile(join(root, ".rechrome", "listeners.json"), JSON.stringify({ version: 1, listeners: [listener] }));
   const hostEnv = {
     // The developer's .env.local (loaded into this test process by other test files) must not leak in.
@@ -124,6 +171,7 @@ async function startHost(env: Record<string, string>) {
     RECHROME_URL: `http://${listener.key}@127.0.0.1:${port}/?profile=qa`,
     RECH_REAP_INTERVAL_MS: "300",
     RECH_NO_CLIENT_DAEMON: "1", // no background client helper left behind
+    PLAYWRIGHT_MCP_EXECUTABLE_PATH: join(root, "no-chrome"), // whatever goes wrong here, never the user's Chrome
     ...env,
   };
   const daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
@@ -150,7 +198,10 @@ async function startHost(env: Record<string, string>) {
     for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(100)) if (ok()) return;
     throw new Error(`timed out waiting for: ${what}\n${daemonLog().split("\n").slice(-15).join("\n")}`);
   };
-  return { rech, cli, browser, daemonLog, lastSession, tabsOf, until };
+  /** Kill a session's browser process, as a crash would: its tabs stay. */
+  const kill = (session: string) => process.kill(JSON.parse(readFileSync(join(root, "state", `${session}.json`), "utf8")).pid, "SIGKILL");
+  const audit = () => readFileSync(join(root, ".rechrome", "audit.jsonl"), "utf8");
+  return { rech, cli, browser, daemonLog, lastSession, tabsOf, until, kill, audit };
 }
 
 test("ending a session closes its tabs: rech close, --keep-tabs, the idle reaper, and session prune", async () => {
@@ -273,4 +324,103 @@ test("a client that comes back while its session is being reaped gets a fresh se
   // The new session is still tracked: idle again, it goes too.
   await h.until("the new session is reaped", () => closes().length === 2);
   expect(h.tabsOf(again)).toBeUndefined();
+}, 60_000);
+
+test("options in front of the command change nothing: close closes, open reuses, typed text stays out of the logs (#184)", async () => {
+  const h = await startHost({ RECH_CLOSE_TABS: "all" }, { profiles: "*" }); // a shared link takes no options of the CLI
+  // The CLI takes `--raw close`, but the daemon did not recognize it: it ended the session, left the
+  // tab open and said ok.
+  expect((await h.rech("--raw", "open", "https://a.test")).code).toBe(0);
+  const main = h.lastSession();
+  await h.rech("--raw", "open", "https://b.test");
+  expect(h.tabsOf(main)).toEqual(["https://b.test"]);                 // in the same tab
+  await h.rech("--raw", "type", "do-not-log-this");
+  const closed = await h.rech("--raw", "close");
+  expect(closed.code).toBe(0);
+  expect(closed.stdout).toContain("[rech] closed 1 tab");
+  expect(h.tabsOf(main)).toBeUndefined();
+  expect(h.browser().filter(l => l.session === main).map(l => l.cmd)).toEqual(["close-tabs", "close-tabs-done", "tab-close"]);
+  expect(h.audit()).toContain('"type"');
+  expect(h.audit() + h.daemonLog()).not.toContain("do-not-log-this");
+}, 60_000);
+
+test("with an extension that closes tabs itself: what close says, and why sessions end (#184)", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+
+  // --- closed by command ------------------------------------------------------------------------
+  await h.rech("-s=one", "open", "https://a.test");
+  const one = h.lastSession();
+  await h.rech("-s=one", "tab-new", "https://users-own.test/x");
+  await h.rech("-s=one", "tab-new", "https://b.test");
+  const closed = await h.rech("-s=one", "close");
+  expect(closed.code).toBe(0);
+  expect(closed.stdout).toContain("[rech] closed 2 tabs, left 1 tab open that the user added");
+  expect(h.browser().filter(l => l.session === one).map(l => l.cmd)).toEqual(["end-tabs"]); // not over the page any more
+  await h.rech("-s=done", "open", "https://a.test");
+  const done = h.lastSession();
+  await h.rech("-s=done", "close");
+  await h.until("the log says it was a command", () => h.daemonLog().includes(`session ${done} ended: command: its last tab was closed by command`));
+
+  // --- a tab stays behind: exit 3, on stderr too, and in the JSON --------------------------------
+  await h.rech("-s=stuck", "open", "https://stuck.test");
+  const stuck = await h.rech("-s=stuck", "close");
+  expect(stuck.code).toBe(3);
+  expect(stuck.stderr).toContain("[rech] closed 0 tabs, 1 tab did not close");
+  await h.rech("-s=stuck2", "open", "https://stuck.test");
+  await h.rech("-s=stuck2", "tab-new", "https://a.test");
+  const asJson = await h.rech("-s=stuck2", "--json", "close");
+  expect(asJson.code).toBe(3);
+  expect(JSON.parse(asJson.stdout)).toMatchObject({ status: "closed", tabs: { closed: 1, left: 1 } });
+
+  // --- nothing to close stays 0: scripts close before they open ----------------------------------
+  const nothing = await h.rech("-s=never", "close");
+  expect([nothing.code, nothing.stderr.includes("[rech] this session")]).toEqual([0, false]);
+
+  // --- the session's process is killed: the log says so, and so does the next command ------------
+  await h.rech("-s=lost", "open", "https://kept.test");
+  const lost = h.lastSession();
+  h.kill(lost);
+  await h.until("the log says the process is gone", () => h.daemonLog().includes(`session ${lost} ended: process-gone: its process was killed or crashed; the extension closes its tabs in 120s unless it comes back`));
+  const next = await h.rech("-s=lost", "tab-list");
+  expect(next.code).not.toBe(0);
+  expect(next.stderr).toMatch(/\[rech\] this session ended at \d\d:\d\d:\d\d: its process was killed or crashed/);
+
+  // --- opened again without an address, it has its tab back, where it was ------------------------
+  const back = await h.rech("-s=lost", "open");
+  expect(back.code).toBe(0);
+  expect(back.stderr).toMatch(/\[rech\] this session was lost at \S+ \(its process was killed or crashed\); it has its tab back/);
+  expect(h.tabsOf(lost)).toEqual(["https://kept.test"]);
+  // The extension knows the session by the same id each time, and by no name.
+  const ids = h.cli().filter(l => l.session === lost && l.cmd === "open").map(l => JSON.parse(l.extension!));
+  expect(ids[0]).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto" });
+  expect(ids[1]).toEqual(ids[0]);
+  expect(JSON.parse(h.cli().find(l => l.session === one && l.cmd === "open")!.extension!).session).not.toBe(ids[0].session);
+
+  // --- lost again, and closed: the extension will do it ------------------------------------------
+  h.kill(lost);
+  await h.until("the second loss", () => h.daemonLog().split(`session ${lost} ended: process-gone`).length === 3);
+  const late = await h.rech("-s=lost", "close");
+  expect(late.code).toBe(0);
+  expect(late.stderr).toMatch(/this session was lost at \S+ \(its process was killed or crashed\)\. The extension, unless it was turned off, closes its tabs at \d\d:\d\d:\d\d/);
+}, 90_000);
+
+test("tabs that are to stay open: the extension is told, or keeps no list at all (#184)", async () => {
+  const h = await startHost({}, { modern: true });
+  await h.rech("-s=keep", "open", "https://a.test");
+  const keep = h.lastSession();
+  expect((await h.rech("-s=keep", "close", "--keep-tabs")).code).toBe(0);
+  expect(h.browser().filter(l => l.session === keep).map(l => l.opts)).toEqual([{ keep: true, skipVisible: false }]);
+  expect(h.cli().find(l => l.session === keep && l.cmd === "close")!.params).toEqual([]);
+
+  // Without the list, a lost session's tabs stay, and close says that it can't tell they are gone.
+  const off = await startHost({ RECH_TAB_GRACE: "0" }, { modern: true, profiles: "*" });
+  await off.rech("-s=a", "open", "https://a.test");
+  const a = off.lastSession();
+  expect(off.cli().find(l => l.session === a && l.cmd === "open")!.extension).toBeUndefined();
+  off.kill(a);
+  await off.until("the loss", () => off.daemonLog().includes(`session ${a} ended: process-gone`));
+  const closed = await off.rech("-s=a", "close");
+  expect(closed.code).toBe(3);
+  expect(closed.stderr).toContain("its tabs may still be open: RECH_TAB_GRACE is 0. Close them in Chrome.");
+  expect(closed.stderr).not.toContain("to open the session");         // the hint for a session that is not open
 }, 60_000);

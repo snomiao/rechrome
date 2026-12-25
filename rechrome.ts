@@ -5194,14 +5194,17 @@ async function pruneSessions(url: string, idleMs: number, idleText: string, dryR
     body: JSON.stringify({ idleMs, dryRun }),
     signal: AbortSignal.timeout(300_000), // each session's tabs close one at a time
   });
-  const body = await res.json().catch(() => null) as { pruned?: SessionRow[]; stderr?: string } | null;
+  const body = await res.json().catch(() => null) as { pruned?: (SessionRow & { tabsLeft?: number })[]; stderr?: string } | null;
   if (!res.ok || !Array.isArray(body?.pruned)) throw new Error(body?.stderr?.trim() || `The host can't prune sessions (HTTP ${res.status}); it may run an older rech.`);
   if (!body.pruned.length) { console.log(`No open sessions unused for ${idleText} or more.`); return; }
   const rows = [["SESSION", "PROFILE", "CLIENT", "LAST USED"]];
   for (const s of body.pruned) rows.push([s.session, s.profile ?? "-", s.client ?? "-", fmtDate(s.lastUsed)]);
   printTable(rows);
   const n = `${body.pruned.length} session${body.pruned.length === 1 ? "" : "s"}`;
-  console.log(dryRun ? `\nWould close ${n} and their tabs. Run it without --dry-run to close them.` : `\nClosed ${n} and their tabs.`);
+  const left = body.pruned.filter(s => s.tabsLeft).map(s => s.session);
+  console.log(dryRun ? `\nWould close ${n} and their tabs. Run it without --dry-run to close them.`
+    : `\nClosed ${n} and their tabs${left.length ? `, but some tabs of ${left.join(", ")} did not close` : ""}.`);
+  if (left.length) process.exitCode = 3; // as `rech close` with a tab left open
 }
 
 async function signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void> {

@@ -4,8 +4,9 @@ import { createServer, type Server, type Socket } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
-  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, idleSessions, isRechSession, keepLastTab,
-  parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, type CloseTabsOptions,
+  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
+  keepSessionTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
+  type CloseTabsOptions, type SessionEnd,
 } from "./session-tabs.ts";
 import { liveRechSessions, sessionTtlMs } from "./serve.ts";
 
@@ -144,9 +145,10 @@ type Seen = { args: string[]; cwd?: string; json?: boolean };
 /**
  * A cliDaemon for one session: newline-delimited JSON over a unix socket. run-code runs the code
  * against MockPages; tab-close closes the current one, and once no tab is left the daemon hangs
- * up without answering, as the real one exits when its last tab goes.
+ * up without answering, as the real one exits when its last tab goes. It knows no other method, like
+ * the CLIs before #184, unless `opts.methods` has it.
  */
-async function fakeDaemon(session: string, tabs: Tab[], opts: { hang?: boolean; error?: string } = {}) {
+async function fakeDaemon(session: string, tabs: Tab[], opts: { hang?: boolean; error?: string; methods?: Record<string, (params: any, sock: Socket) => unknown> } = {}) {
   const browser = new MockBrowser(tabs);
   const seen: Seen[] = [];
   let current = browser.pages.at(-1)!;
@@ -159,6 +161,14 @@ async function fakeDaemon(session: string, tabs: Tab[], opts: { hang?: boolean; 
       const nl = buf.indexOf("\n");
       if (nl < 0) return;
       const msg = JSON.parse(buf.slice(0, nl));
+      if (msg.method !== "run") {
+        const method = opts.methods?.[msg.method];
+        if (opts.hang) return;
+        try {
+          if (!method) throw new Error(`Unknown method: ${msg.method}`);
+          return sock.write(`${JSON.stringify({ id: msg.id, result: await method(msg.params, sock) })}\n`);
+        } catch (e) { return sock.write(`${JSON.stringify({ id: msg.id, error: (e as Error).message })}\n`); }
+      }
       seen.push({ args: msg.params.args._, cwd: msg.params.cwd, json: msg.params.json });
       if (opts.hang) return;
       const reply = (result: unknown) => sock.end(`${JSON.stringify({ id: msg.id, result })}\n`);
@@ -234,8 +244,116 @@ describe("closeSessionTabs", () => {
   test("a run-code error is reported with its first line", async () => {
     await fakeDaemon("a1b2c3d4-err", [{ url: "https://a.test" }], { error: "### Error\nError: page crashed\nmore" });
     await expect(closeSessionTabs(target("a1b2c3d4-err"))).rejects.toThrow("could not close this session's tabs: ### Error");
+    // As the CLI answers with `json: true`: this showed only "{".
+    await fakeDaemon("a1b2c3d4-err2", [{ url: "https://a.test" }], { error: JSON.stringify({ isError: true, error: "Error: a dialog is open\nmore" }, null, 2) });
+    await expect(closeSessionTabs(target("a1b2c3d4-err2"))).rejects.toThrow("could not close this session's tabs: Error: a dialog is open");
+  });
+
+  test("an extension that closes tabs itself is asked first, and its report counts", async () => {
+    const asked: unknown[] = [];
+    const answer = (report: object) => ({ endTabs: (params: unknown) => { asked.push(params); return { total: 0, closed: 0, failed: 0, visible: 0, blanked: false, yours: 0, kept: 0, ...report }; } });
+    const all = await fakeDaemon("a1b2c3d4-ext1", [{ url: "https://a.test" }], { methods: answer({ total: 2, closed: 2 }) });
+    expect(await closeSessionTabs({ ...target("a1b2c3d4-ext1"), policy: "all" })).toMatchObject({ total: 2, closed: 2, ended: true });
+    expect(asked).toEqual([{ policy: "all", skipVisible: false }]);
+    expect(all.seen).toEqual([]);                                     // nothing over the page any more
+
+    await fakeDaemon("a1b2c3d4-ext2", [], { methods: answer({ total: 2, closed: 1, failed: 1, yours: 1 }) });
+    const some = await closeSessionTabs({ ...target("a1b2c3d4-ext2"), skipVisible: true });
+    expect(some).toMatchObject({ closed: 1, ended: false });
+    expect(describeCloseTabs(some)).toBe("closed 1 tab, 1 tab did not close, left 1 tab open that the user added");
+    expect(tabsLeft(some)).toBe(1);                                   // the user's own tab is not one left behind
+    expect(asked[1]).toMatchObject({ skipVisible: true });
+  });
+
+  test("an extension that can't do it, under a CLI that can ask: the old way", async () => {
+    const d = await fakeDaemon("a1b2c3d4-oldext", [{ url: "https://a.test" }, { url: "https://b.test" }], { methods: { endTabs: () => { throw new Error("This extension does not close tabs itself"); } } });
+    expect(await closeSessionTabs(target("a1b2c3d4-oldext"))).toMatchObject({ closed: 2, ended: true });
+    expect(d.seen.map(s => s.args[0])).toEqual(["run-code", "tab-close"]);
+  });
+
+  test("keepSessionTabs tells the extension; an older one leaves the tabs open anyway", async () => {
+    const asked: unknown[] = [];
+    await fakeDaemon("a1b2c3d4-kt1", [], { methods: { endTabs: p => { asked.push(p); return {}; } } });
+    await keepSessionTabs(target("a1b2c3d4-kt1"));
+    expect(asked).toEqual([{ keep: true }]);
+    await fakeDaemon("a1b2c3d4-kt2", []);
+    await keepSessionTabs(target("a1b2c3d4-kt2"));
+    await keepSessionTabs(target("a1b2c3d4-gone"));
+    await fakeDaemon("a1b2c3d4-kt3", [], { methods: { endTabs: () => { throw new Error("The extension is not connected"); } } });
+    await expect(keepSessionTabs(target("a1b2c3d4-kt3"))).rejects.toThrow("not connected");
   });
 });
+
+// ---------- why a session ended ----------
+
+describe("watchSession", () => {
+  const watchFor = async (session: string) => {
+    let done!: (end: SessionEnd) => void;
+    const ended = new Promise<SessionEnd>(r => { done = r; });
+    return { watch: await watchSession({ socketRoot: root, session }, done), ended };
+  };
+
+  test("the session's process says why, and what the extension does with its tabs", async () => {
+    let sock!: Socket;
+    await fakeDaemon("a1b2c3d4-w1", [], { methods: { watch: (_, s) => { sock = s; return { pid: 1, extension: { version: "0.2.4", graceMs: 120_000, tookBack: 2 } }; } } });
+    const { watch, ended } = await watchFor("a1b2c3d4-w1");
+    expect(watch).toMatchObject({ graceMs: 120_000, tookBack: 2 });
+    sock.end(`${JSON.stringify({ method: "ended", params: { cause: "tab-closed", detail: "its last tab was closed in Chrome" } })}\n`);
+    expect(await ended).toEqual({ cause: "tab-closed", detail: "its last tab was closed in Chrome" });
+    // A reason only a newer one knows is not "killed".
+    await fakeDaemon("a1b2c3d4-w5", [], { methods: { watch: (_, s) => { sock = s; return { pid: 1 }; } } });
+    const newer = await watchFor("a1b2c3d4-w5");
+    sock.end(`${JSON.stringify({ method: "ended", params: { cause: "hibernated", detail: "it sleeps" } })}\n`);
+    expect(await newer.ended).toEqual({ cause: "unknown", detail: "it sleeps" });
+  });
+
+  test("a connection that ends without a word: the process was killed", async () => {
+    let sock!: Socket;
+    await fakeDaemon("a1b2c3d4-w2", [], { methods: { watch: (_, s) => { sock = s; return { pid: 1 }; } } });
+    const { watch, ended } = await watchFor("a1b2c3d4-w2");
+    expect(watch?.graceMs).toBeUndefined();
+    sock.destroy();
+    expect((await ended).cause).toBe("process-gone");
+  });
+
+  test("an older session process can't say", async () => {
+    let sock!: Socket;
+    await fakeDaemon("a1b2c3d4-w3", [], { methods: { watch: (_, s) => { sock = s; throw new Error("Unknown method: watch"); } } });
+    const { watch, ended } = await watchFor("a1b2c3d4-w3");
+    expect(watch?.tookBack).toBe(0);
+    sock.destroy();
+    expect((await ended).cause).toBe("unknown");
+  });
+
+  test("no session, or one that is no longer watched: nothing is reported", async () => {
+    expect((await watchFor("a1b2c3d4-none")).watch).toBeUndefined();
+    let sock!: Socket;
+    await fakeDaemon("a1b2c3d4-w4", [], { methods: { watch: (_, s) => { sock = s; return { pid: 1 }; } } });
+    const { watch, ended } = await watchFor("a1b2c3d4-w4");
+    watch!.stop();
+    await new Promise(r => sock.once("close", r));
+    expect(await Promise.race([ended, Bun.sleep(100).then(() => "nothing")])).toBe("nothing");
+  });
+});
+
+describe("what the extension is told about a session", () => {
+  const o = { socketRoot: "/tmp/pw-1/cli", session: "a1b2c3d4-work", policy: "auto" as const, graceMs: 120_000 };
+  test("an id that stays the same, differs per session and daemon, and says nothing about them", () => {
+    const param = extensionSessionParam(o)!;
+    expect(JSON.parse(param)).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto" });
+    expect(extensionSessionParam(o)).toBe(param);
+    expect(param).not.toContain("a1b2c3d4");
+    expect(param).not.toContain("work");
+    expect(extensionSessionParam({ ...o, session: "a1b2c3d4" })).not.toBe(param);
+    expect(extensionSessionParam({ ...o, socketRoot: "/tmp/pw-2/cli" })).not.toBe(param);
+  });
+  test("nothing when its tabs are to stay open", () => {
+    expect(extensionSessionParam({ ...o, policy: "off" })).toBeUndefined();
+    expect(extensionSessionParam({ ...o, graceMs: 0 })).toBeUndefined();
+  });
+});
+
+// ---------- tabs left behind ----------
 
 // ---------- which sessions, and when ----------
 
