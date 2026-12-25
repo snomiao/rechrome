@@ -128,6 +128,7 @@ const CHROME_EVENT_METHODS = [
 ];
 const ACTIONS = /^(Input\.|Runtime\.(evaluate|callFunctionOn)$|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog)$)/;
 const ACTION_WINDOW_MS = 6e3;
+const FINISHES = /^(Input|Page)\./;
 class RelayConnection {
   constructor(ws, protocolVersion) {
     __publicField(this, "_ws");
@@ -172,6 +173,9 @@ class RelayConnection {
       this._sendMessage({ method: "extension.keepalive", params: [] });
     }, 2e4);
   }
+  get closed() {
+    return this._closed;
+  }
   get attachedTabs() {
     return this._attachedTabs;
   }
@@ -212,6 +216,11 @@ class RelayConnection {
   }
   _notifyTabAttached(tabId) {
     var _a;
+    if (this._closed) {
+      chrome.debugger.detach({ tabId }).catch(() => {
+      });
+      return;
+    }
     this._attachedTabs.add(tabId);
     this._hasEverAttached = true;
     (_a = this.ontabattached) == null ? void 0 : _a.call(this, tabId);
@@ -284,7 +293,7 @@ class RelayConnection {
     this._onMessageAsync(event).catch((e) => debugLog("Error handling message:", e));
   }
   async _onMessageAsync(event) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     let message;
     try {
       message = JSON.parse(event.data);
@@ -297,21 +306,24 @@ class RelayConnection {
       id: message.id
     };
     const isAction = message.method === "chrome.debugger.sendCommand" && ACTIONS.test((_a = message.params) == null ? void 0 : _a[1]);
+    const finishes = isAction && FINISHES.test((_b = message.params) == null ? void 0 : _b[1]);
     if (isAction)
+      this._lastActionAt = Date.now();
+    if (finishes)
       ++this._actionsRunning;
     try {
-      if (this.oncommand && ((_b = message.method) == null ? void 0 : _b.startsWith("rechrome.")))
-        response.result = await this.oncommand(message.method, ((_c = message.params) == null ? void 0 : _c[0]) ?? {});
+      if (this.oncommand && ((_c = message.method) == null ? void 0 : _c.startsWith("rechrome.")))
+        response.result = await this.oncommand(message.method, ((_d = message.params) == null ? void 0 : _d[0]) ?? {});
       else
         response.result = await this._handler.handleCommand(message);
     } catch (error) {
       debugLog(`Error handling command ${JSON.stringify(message)}:`, error);
       response.error = error.message;
     } finally {
-      if (isAction) {
+      if (finishes)
         --this._actionsRunning;
+      if (isAction)
         this._lastActionAt = Date.now();
-      }
     }
     this._sendMessage(response);
   }
@@ -463,6 +475,9 @@ class ConnectedTabGroup {
     __publicField(this, "_onPageOpenedTabListener");
     __publicField(this, "_groupTitle");
     __publicField(this, "_selectedTabIds");
+    // The tabs this connection put on the list. Another connection of the same session has its own.
+    __publicField(this, "_recorded", /* @__PURE__ */ new Set());
+    __publicField(this, "_closed", false);
     __publicField(this, "onclose");
     this.owner = owner;
     this._connection = connection;
@@ -501,6 +516,7 @@ class ConnectedTabGroup {
     const tabIds = tabs.ofSession(session.session);
     const yours = [...this._groupTabIds].filter((tabId) => !tabs.has(tabId)).length;
     if (params.keep) {
+      this._recorded.clear();
       for (const tabId of tabIds)
         tabs.keep(tabId);
       return { total: tabIds.length, closed: 0, failed: 0, visible: 0, blanked: false, yours, kept: tabIds.length };
@@ -510,7 +526,9 @@ class ConnectedTabGroup {
       const report = await tabs.close(tabIds, {
         attached: (tabId) => this._connection.attachedTabs.has(tabId),
         policy: params.policy,
-        skipVisible: params.skipVisible
+        skipVisible: params.skipVisible,
+        // The connection may end before this is done, and the session may open again and take back what is left.
+        check: (tab) => this._closed && !tabs.isWaiting(tab.id) ? "theirs" : void 0
       });
       return { ...report, yours, kept: 0 };
     } finally {
@@ -524,6 +542,7 @@ class ConnectedTabGroup {
   // The user disconnected on the status page: what is open is theirs to keep.
   keepTabs() {
     var _a, _b;
+    this._recorded.clear();
     for (const tabId of ((_a = this.owner) == null ? void 0 : _a.tabs.ofSession(this.owner.session.session)) ?? [])
       (_b = this.owner) == null ? void 0 : _b.tabs.keep(tabId);
   }
@@ -540,6 +559,7 @@ class ConnectedTabGroup {
   _recordTab(tabId) {
     if (!this.owner)
       return;
+    this._recorded.add(tabId);
     this.owner.tabs.add(tabId, this.owner.session);
     if (this._groupTabIds.has(tabId))
       this.owner.tabs.setGroup(tabId, this._groupId);
@@ -548,8 +568,16 @@ class ConnectedTabGroup {
   // so it looks like one the user dragged in, and names the tab in front as its opener, so only this
   // event says where it came from.
   _onPageOpenedTab({ sourceTabId, tabId }) {
-    if (this._connection.attachedTabs.has(sourceTabId) && this._connection.isActing)
+    if (this._connection.attachedTabs.has(sourceTabId) && this._connection.isActing) {
       this._recordTab(tabId);
+      void this._noticeGroup(tabId);
+    }
+  }
+  // A tab that Chrome creates right in the group need not get an event about it, or got it before it was recorded.
+  async _noticeGroup(tabId) {
+    const tab = await chrome.tabs.get(tabId).catch(() => void 0);
+    if (tab && !this._closed && this._groupId !== null && tab.groupId === this._groupId && !this._groupTabIds.has(tabId))
+      this._onTabGroupChanged(tabId, tab);
   }
   _onTabUpdated(tabId, changeInfo, tab) {
     if (changeInfo.groupId !== void 0)
@@ -587,6 +615,7 @@ class ConnectedTabGroup {
     var _a;
     if (!await chrome.tabs.get(tabId).catch(() => void 0) || this._groupTabIds.has(tabId))
       return;
+    this._recorded.delete(tabId);
     (_a = this.owner) == null ? void 0 : _a.tabs.keep(tabId);
     if (this._connection.attachedTabs.has(tabId))
       this._connection.detachTab(tabId);
@@ -606,6 +635,7 @@ class ConnectedTabGroup {
   }
   _onConnectionClose() {
     var _a, _b, _c;
+    this._closed = true;
     chrome.tabs.onUpdated.removeListener(this._onTabUpdatedListener);
     chrome.tabs.onRemoved.removeListener(this._onTabRemovedListener);
     chrome.webNavigation.onCreatedNavigationTarget.removeListener(this._onPageOpenedTabListener);
@@ -616,7 +646,7 @@ class ConnectedTabGroup {
     for (const tabId of groupTabs)
       (_a = this.owner) == null ? void 0 : _a.tabs.keep(tabId);
     this._groupTabIds.clear();
-    void ((_b = this.owner) == null ? void 0 : _b.tabs.lost(this.owner.session.session));
+    void ((_b = this.owner) == null ? void 0 : _b.tabs.lost(this.owner.session.session, this._recorded, this._groupId ?? void 0));
     if (groupTabs.length) {
       this._retryOnDrag(() => chrome.tabs.ungroup(groupTabs)).catch((error) => {
         debugLog("Error ungrouping tabs on close:", error);
@@ -651,6 +681,10 @@ class ConnectedTabGroup {
           await chrome.tabs.group({ groupId: this._groupId, tabIds: [tabId] });
         }
       });
+      if (this._closed && this._recorded.has(tabId)) {
+        await this.owner.tabs.lostWhileGrouping(tabId, this.owner.session, this._groupId);
+        return;
+      }
       this._groupTabIds.add(tabId);
       (_a = this.owner) == null ? void 0 : _a.tabs.setGroup(tabId, this._groupId);
     } catch (error) {
@@ -684,6 +718,7 @@ const NO_GROUP = -1;
 const CLOSING_GROUP = { color: "grey", title: "closing" };
 const RETRY_MS = 3e4;
 const AWAY_SECONDS = 120;
+const LET_GO = " (closed)";
 const LOAD_SETTLE_MS = 5e3;
 const TYPING_SETTLE_MS = 1e3;
 const ANSWER_MS = 5e3;
@@ -698,7 +733,7 @@ function rechParams(url) {
     if (typeof value.session !== "string" || !/^[\w-]{8,64}$/.test(value.session) || !Number.isFinite(value.graceMs) || value.graceMs < 0)
       return {};
     const policy = value.policy === "all" || value.policy === "keep-last" ? value.policy : "auto";
-    return { session: { session: value.session, graceMs: value.graceMs, policy } };
+    return { session: { session: value.session, graceMs: value.graceMs, policy, fresh: value.fresh === true } };
   } catch {
     return {};
   }
@@ -801,9 +836,10 @@ async function blankTab(tabId, attached) {
   });
 }
 class OwnedTabs {
-  // `_isConnected` says whether a client has a tab, or is about to get it.
+  // `_isConnected` says whether a client has a tab, or is about to get it, and `_isComingBack` whether a lost session
+  // is just connecting.
   // Listeners must be added while the worker's script runs, or the event that woke it is lost.
-  constructor(_isConnected) {
+  constructor(_isConnected, _isComingBack = () => false) {
     __publicField(this, "_tabs", /* @__PURE__ */ new Map());
     // Tabs that were rech's and that the user, or `rech close --keep-tabs`, decided to keep.
     __publicField(this, "_kept", /* @__PURE__ */ new Set());
@@ -821,6 +857,7 @@ class OwnedTabs {
         this._wake(1e3);
     }));
     this._isConnected = _isConnected;
+    this._isComingBack = _isComingBack;
     chrome.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === ALARM)
         void this._sweep();
@@ -893,10 +930,10 @@ class OwnedTabs {
       this._save();
   }
   // ─── Used by a connected session ─────────────────────────────────────────
-  add(tabId, session) {
+  add(tabId, { session, graceMs, policy }) {
     const known = this._tabs.get(tabId);
     this._kept.delete(tabId);
-    this._tabs.set(tabId, { ...session, tabId, groupId: (known == null ? void 0 : known.groupId) ?? NO_GROUP, openedAt: (known == null ? void 0 : known.openedAt) ?? Date.now() });
+    this._tabs.set(tabId, { session, graceMs, policy, tabId, groupId: (known == null ? void 0 : known.groupId) ?? NO_GROUP, openedAt: (known == null ? void 0 : known.openedAt) ?? Date.now() });
     this._save();
     this._schedule();
   }
@@ -916,18 +953,55 @@ class OwnedTabs {
   has(tabId) {
     return this._tabs.has(tabId);
   }
+  isWaiting(tabId) {
+    var _a;
+    return ((_a = this._tabs.get(tabId)) == null ? void 0 : _a.lostAt) !== void 0;
+  }
   ofSession(session) {
     return [...this._tabs.values()].filter((t) => t.session === session).map((t) => t.tabId);
   }
-  // The session's connection ended without `rech close`: its tabs start waiting.
-  async lost(session) {
+  // The session's connection ended without `rech close`: its tabs start waiting. Only `own`, the ones this connection
+  // had: the relay refuses a second connection of a session, and the first one goes on.
+  // `groupId`: the session's group. A popup that Chrome had just created in it may not be recorded there yet, and would
+  // look like one the user put somewhere.
+  async lost(session, own, groupId) {
     await this.ready;
-    const tabs = [...this._tabs.values()].filter((t) => t.session === session && t.lostAt === void 0);
+    const ids = new Set([...own].map(currentId));
+    const tabs = [...this._tabs.values()].filter((t) => t.session === session && t.lostAt === void 0 && ids.has(t.tabId));
     for (const tab of tabs)
       tab.lostAt = Date.now();
+    await Promise.all(tabs.filter((t) => t.groupId === NO_GROUP).map(async (record) => {
+      var _a;
+      if (groupId !== void 0 && ((_a = await getTab(record.tabId)) == null ? void 0 : _a.groupId) === groupId)
+        record.groupId = groupId;
+    }));
     this._save();
     this._schedule();
     await this._startWaiting(tabs);
+  }
+  // The connection ended while Chrome was putting this tab into its group. That looks like the user's doing.
+  async lostWhileGrouping(tabId, session, groupId) {
+    const tab = await getTab(tabId);
+    if (!tab || tab.pinned || tab.groupId !== groupId || this._tabs.has(tab.id) && !this.isWaiting(tab.id))
+      return;
+    if (!this._tabs.has(tab.id))
+      this.add(tab.id, session);
+    const record = this._tabs.get(tab.id);
+    record.lostAt ?? (record.lostAt = Date.now());
+    record.groupId = groupId;
+    this._save();
+    this._schedule();
+    await this._startWaiting([record]);
+  }
+  // The session was closed while its tabs were waiting. They close when their time is up, whatever a new session of
+  // the same name does.
+  async letGo(session) {
+    await this.ready;
+    for (const tab of this._tabs.values()) {
+      if (tab.session === session && tab.lostAt !== void 0)
+        tab.session = `${session}${LET_GO}`;
+    }
+    this._save();
   }
   // A lost session is back: its tabs that still answer, the last used first. One that the user typed in is
   // theirs. One that hangs, sleeps or shows a dialog would block the new connection: its time is up.
@@ -1014,13 +1088,19 @@ class OwnedTabs {
   }
   // Whether no session has the tab and the user didn't take it over, by pinning it or putting it in a group.
   // `closingGroups` are those a restart of Chrome brought back.
+  // Until when a lost session can still come back for this tab.
+  _waitsUntil(tabId) {
+    const record = this._tabs.get(tabId);
+    const until = (record == null ? void 0 : record.lostAt) === void 0 || record.session.endsWith(LET_GO) ? 0 : record.lostAt + record.graceMs;
+    return until > Date.now() ? until : void 0;
+  }
   _isNobodys(tab, closingGroups) {
     const tabId = tab.id;
     if (tab.pinned || this._kept.has(tabId) || this._going.has(tabId) || this._isConnected(tabId))
       return false;
     const record = this._tabs.get(tabId);
     if (record)
-      return record.lostAt !== void 0 && tab.groupId === record.groupId;
+      return record.lostAt !== void 0 && tab.groupId === record.groupId && !this._isComingBack(record.session);
     return tab.groupId === NO_GROUP || !!(closingGroups == null ? void 0 : closingGroups.has(tab.groupId));
   }
   // ─── Lost sessions ───────────────────────────────────────────────────────
@@ -1093,6 +1173,7 @@ class OwnedTabs {
   // The timer is exact but dies with the worker, which Chrome stops after 30 idle seconds. The alarm
   // wakes the worker again.
   _wake(ms) {
+    ms = Math.min(ms, 2 ** 31 - 1);
     clearTimeout(this._timer);
     this._timer = setTimeout(() => void this._sweep(), ms);
     void chrome.alarms.create(ALARM, { when: Date.now() + ms + 500 });
@@ -1107,20 +1188,23 @@ class OwnedTabs {
         if (await this._wasTypedIn(tabId, lostAt, PATIENCE_MS) === void 0)
           hangs.add(tabId);
       }));
+      const usedAt = /* @__PURE__ */ new Map();
       for (const session of new Set(due.map((t) => t.session))) {
         await this.close(due.filter((t) => t.session === session).map((t) => t.tabId), {
           attached: () => false,
           ask: async (tabId) => {
             var _a;
+            const now = await getTab(tabId);
             const lostAt = (_a = this._tabs.get(tabId)) == null ? void 0 : _a.lostAt;
-            if (lostAt === void 0)
+            if (!now || lostAt === void 0)
               return "theirs";
+            usedAt.set(now.id, lastUsed(now));
             const typedIn = await this._tookOverByTyping(tabId, lostAt, hangs.has(tabId) ? 1e3 : ANSWER_MS);
             if (typedIn)
               return "theirs";
             return typedIn === void 0 && !hangs.has(tabId) || await this._isLookedAt(tabId) ? "visible" : void 0;
           },
-          check: (tab) => this._isNobodys(tab) ? void 0 : "theirs"
+          check: (tab) => !this._isNobodys(tab) ? "theirs" : lastUsed(tab) !== usedAt.get(tab.id) ? "visible" : void 0
         });
       }
       await this._releaseOthers(due.map((t) => t.groupId));
@@ -1168,15 +1252,17 @@ class OwnedTabs {
     const isNobodys = (tab) => this._isNobodys(tab, closingGroups);
     const look = (tabId) => within(this._leftover(tabId, isNobodys, behind), 5e3);
     const candidates = (await chrome.tabs.query({})).filter((tab) => tab.id !== void 0 && tab.id !== askingTabId && isNobodys(tab));
+    const usedAtStart = new Map(candidates.map((tab) => [tab.id, lastUsed(tab)]));
     const tabs = [];
     for (let i = 0; i < candidates.length; i += 8)
       tabs.push(...(await Promise.all(candidates.slice(i, i + 8).map((tab) => look(tab.id)))).filter((tab) => !!tab));
     tabs.sort((a, b) => (a.openedAt ?? 0) - (b.openedAt ?? 0));
     if (!close)
       return { tabs };
-    const asked = new Map(tabs.filter((tab) => close === "all" || close.includes(tab.id)).map((tab) => [tab.id, tab]));
+    const waits = (tabId) => close === "all" && this._waitsUntil(tabId) !== void 0;
+    const asked = new Map(tabs.filter((tab) => close === "all" ? tab.closesAt === void 0 : close.includes(tab.id)).map((tab) => [tab.id, tab]));
     const picked = [...asked.values()].filter((tab) => close !== "all" || !tab.inUse);
-    const usedSince = (tab, before) => !before.inUse && lastUsed(tab) !== (before.lastUsedAt ?? 0);
+    const usedSince = (tab, before) => lastUsed(tab) !== usedAtStart.get(before.id);
     const outcomes = await this._closeTabs(picked.map((tab) => tab.id), {
       attached: () => false,
       ask: async (tabId) => {
@@ -1185,7 +1271,7 @@ class OwnedTabs {
           return "theirs";
         return !now || now.inUse && !asked.get(tabId).inUse ? "visible" : void 0;
       },
-      check: (tab) => !isNobodys(tab) ? "theirs" : usedSince(tab, picked.find(({ id }) => currentId(id) === tab.id)) ? "visible" : void 0
+      check: (tab) => !isNobodys(tab) || waits(tab.id) ? "theirs" : usedSince(tab, picked.find(({ id }) => currentId(id) === tab.id)) ? "visible" : void 0
     });
     for (const id of asked.keys()) {
       if (!outcomes.has(id))
@@ -1220,7 +1306,8 @@ class OwnedTabs {
       openedAt: openedAt || void 0,
       lastUsedAt: lastUsed(tab) || void 0,
       // A page that doesn't say whether the user typed in it may be in use.
-      inUse: id === behind || inUse || typedIn === void 0
+      inUse: id === behind || inUse || typedIn === void 0,
+      closesAt: this._waitsUntil(tabId)
     };
   }
 }
@@ -1277,10 +1364,15 @@ class PlaywrightExtension {
     __publicField(this, "_cleanupPromise");
     // rechrome: the tabs of clients that are just connecting: the connect page, and the tab picked in it.
     __publicField(this, "_connecting", /* @__PURE__ */ new Set());
+    // rechrome: the sessions that are just connecting and don't have their waiting tabs back yet.
+    __publicField(this, "_comingBack", /* @__PURE__ */ new Set());
     // rechrome: the tabs rech opened. Closes those of lost sessions.
-    __publicField(this, "_ownedTabs", new OwnedTabs((tabId) => [...this._connecting].flat().includes(tabId) || [...this._activeGroups].some((group) => group.holds(tabId))));
+    __publicField(this, "_ownedTabs", new OwnedTabs((tabId) => this._isConnected(tabId), (session) => [...this._comingBack].some((s) => s.session === session)));
     chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
     chrome.action.onClicked.addListener(this._onActionClicked.bind(this));
+  }
+  _isConnected(tabId) {
+    return [...this._connecting].flat().includes(tabId) || [...this._activeGroups].some((group) => group.holds(tabId));
   }
   // Promise-based message handling is not supported in Chrome: https://issues.chromium.org/issues/40753031
   _onMessage(message, sender, sendResponse) {
@@ -1338,11 +1430,10 @@ class PlaywrightExtension {
     const attempt = current.searchParams.get("attempt");
     const relay = current.searchParams.get("mcpRelayUrl");
     if (current.protocol !== "chrome-extension:" || current.host !== chrome.runtime.id || current.pathname !== "/connect.html" || !/^[0-9a-f-]{36}$/.test(attempt || "") || !relay) return;
-    const attached = new Set([...this._activeGroups].flatMap((g) => g.connectedTabIds()));
     const tabs = await chrome.tabs.query({});
     await Promise.all(tabs.map(async (tab) => {
       var _a2;
-      if (tab.id === void 0 || tab.id === ((_a2 = sender.tab) == null ? void 0 : _a2.id) || attached.has(tab.id) || !tab.url) return;
+      if (tab.id === void 0 || tab.id === ((_a2 = sender.tab) == null ? void 0 : _a2.id) || this._isConnected(tab.id) || !tab.url) return;
       const other = new URL(tab.url);
       if (other.protocol !== current.protocol || other.host !== current.host || other.pathname !== current.pathname || other.searchParams.get("attempt") !== attempt || other.searchParams.get("mcpRelayUrl") !== relay) return;
       const latest = await chrome.tabs.get(tab.id).catch(() => void 0);
@@ -1354,6 +1445,8 @@ class PlaywrightExtension {
     const { session, task } = rechParams(connectUrl);
     const connecting = [selectorTabId, tab.id];
     this._connecting.add(connecting);
+    if (session)
+      this._comingBack.add(session);
     try {
       await Promise.race([
         this._cleanupPromise ?? (this._cleanupPromise = cleanupStalePlaywrightGroups(this._ownedTabs)),
@@ -1370,13 +1463,21 @@ class PlaywrightExtension {
       let tookBack = false;
       const relayUrl = new URL(connectUrl || "about:blank").searchParams.get("mcpRelayUrl") ?? "";
       if (session && !pickedByUser) {
-        const taken = await this._takeBack(session.session, relayUrl);
+        const taken = await this._takeBack(session, relayUrl);
         tookBack = !!taken.length;
         if (tookBack) {
           tabs = taken;
           tab = taken[0];
         }
+        this._comingBack.delete(session);
+        if (connection.closed) {
+          void this._ownedTabs.lost(session.session, taken.map((t) => t.id));
+          await chrome.tabs.remove(selectorTabId).catch(() => {
+          });
+        }
       }
+      if (connection.closed)
+        throw new Error("The client went away");
       const group = new ConnectedTabGroup(connection, tabs, clientName, session && { tabs: this._ownedTabs, session, relayUrl }, { pickedByUser, tookBack });
       group.onclose = () => {
         this._activeGroups.delete(group);
@@ -1397,12 +1498,14 @@ class PlaywrightExtension {
       throw error;
     } finally {
       this._connecting.delete(connecting);
+      if (session)
+        this._comingBack.delete(session);
     }
   }
   // rechrome: a session that opens again gets the tabs its lost connection left waiting. When the
   // earlier connection of the same session is still up, it goes first. A second page for the same
   // relay is only a retry of the first one and must not end it.
-  async _takeBack(session, relayUrl) {
+  async _takeBack({ session, fresh }, relayUrl) {
     var _a;
     for (const group of [...this._activeGroups]) {
       if (((_a = group.owner) == null ? void 0 : _a.session.session) !== session)
@@ -1410,6 +1513,10 @@ class PlaywrightExtension {
       if (group.owner.relayUrl === relayUrl)
         return [];
       group.close("replaced by a new connection of the same session");
+    }
+    if (fresh) {
+      await this._ownedTabs.letGo(session);
+      return [];
     }
     return await this._ownedTabs.takeBack(session);
   }
@@ -1424,6 +1531,8 @@ class PlaywrightExtension {
       await chrome.tabs.remove(selectorTabId).catch(() => {
       });
     };
+    if (connection.closed)
+      return connection.onclose();
     connection.oncommand = async (method, { close }) => {
       if (method !== "rechrome.leftovers")
         throw new Error(`Unknown method: ${method}`);

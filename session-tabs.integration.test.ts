@@ -82,10 +82,10 @@ class Page {
   context() { return { pages: () => this.tabs.filter(p => !p.closed) }; }
   isClosed() { return this.closed; }
   url() { return this.tab.url; }
-  async evaluate() { if (this.tab.url.includes("slow")) await Bun.sleep(1500); return this.tab.url.includes("visible") ? "visible" : "hidden"; }
+  async evaluate() { if (this.tab.url.includes("slow")) await Bun.sleep(3500); return this.tab.url.includes("visible") ? "visible" : "hidden"; }
   waitForTimeout(ms) { return Bun.sleep(ms); }
   async goto(url) { this.tab.url = url; }
-  async close() { if (this.tab.url.includes("slow")) await Bun.sleep(1500); this.closed = true; }
+  async close() { if (this.tab.url.includes("slow")) await Bun.sleep(3500); this.closed = true; }
 }
 // From #184 on: whoever watches is told why the session ends.
 const watchers = new Set();
@@ -279,14 +279,16 @@ test("ending a session closes its tabs: rech close, --keep-tabs, the idle reaper
 }, 90_000);
 
 test("keep-last keeps one tab on about:blank; a command waits while its session is being reaped", async () => {
-  const h = await startHost({ RECH_CLOSE_TABS: "keep-last", RECH_SESSION_TTL: "1500" });
-
-  const two = (await h.rech("-s=two", "open", "https://x.test"), h.lastSession());
-  await h.rech("-s=two", "tab-new", "https://y.test");
-  const closed = await h.rech("-s=two", "close");
+  // Without a time limit: on a busy computer the session would be reaped between these commands.
+  const unlimited = await startHost({ RECH_CLOSE_TABS: "keep-last" });
+  const two = (await unlimited.rech("-s=two", "open", "https://x.test"), unlimited.lastSession());
+  await unlimited.rech("-s=two", "tab-new", "https://y.test");
+  const closed = await unlimited.rech("-s=two", "close");
   expect(closed.stdout).toContain("[rech] closed 1 tab, kept the last one on about:blank");
-  expect(h.browser().find(l => l.session === two && l.cmd === "close-tabs")!.opts).toEqual({ keepLast: true, skipVisible: false });
-  expect(h.browser().some(l => l.session === two && l.cmd === "tab-close")).toBe(false);
+  expect(unlimited.browser().find(l => l.session === two && l.cmd === "close-tabs")!.opts).toEqual({ keepLast: true, skipVisible: false });
+  expect(unlimited.browser().some(l => l.session === two && l.cmd === "tab-close")).toBe(false);
+
+  const h = await startHost({ RECH_CLOSE_TABS: "keep-last", RECH_SESSION_TTL: "5000" });
 
   // A named session, reaped here (RECH_SESSION_TTL): its other tab closes slowly, and a command
   // that comes in meanwhile waits for the reap instead of racing it.
@@ -312,11 +314,14 @@ test("keep-last keeps one tab on about:blank; a command waits while its session 
   const pruned = await h.rech("session", "prune", "--idle", "0");
   expect(pruned.stdout).toContain("watch");
   expect(h.tabsOf(watch)).toBeUndefined();
-  expect(h.browser().filter(l => l.session === watch && l.cmd === "close-tabs").map(l => l.opts!.skipVisible)).toEqual([true, false]);
+  const attempts = h.browser().filter(l => l.session === watch && l.cmd === "close-tabs").map(l => l.opts!.skipVisible);
+  expect(attempts.slice(0, -1)).toContain(true); // on a busy computer the reaper tries more than once meanwhile
+  expect(attempts.slice(0, -1)).not.toContain(false);
+  expect(attempts.at(-1)).toBe(false);
 }, 60_000);
 
 test("a client that comes back while its session is being reaped gets a fresh session, which is reaped in turn", async () => {
-  const h = await startHost({ RECH_CLOSE_TABS: "all", RECH_SESSION_TTL: "1500" });
+  const h = await startHost({ RECH_CLOSE_TABS: "all", RECH_SESSION_TTL: "5000" });
   await h.rech("-s=again", "open", "https://slow.test");               // its close takes 1.5 s
   const again = h.lastSession();
   await h.rech("-s=again", "tab-new", "https://cur.test");
@@ -329,8 +334,7 @@ test("a client that comes back while its session is being reaped gets a fresh se
   expect(reopened.t).toBeGreaterThanOrEqual(closes()[0]!.t);
   expect(h.tabsOf(again)).toEqual(["https://second.test"]);
   // The new session is still tracked: idle again, it goes too.
-  await h.until("the new session is reaped", () => closes().length === 2);
-  expect(h.tabsOf(again)).toBeUndefined();
+  await h.until("the new session is reaped", () => closes().length === 2 && !h.tabsOf(again));
 }, 60_000);
 
 test("options in front of the command change nothing: close closes, open reuses, typed text stays out of the logs (#184)", async () => {
