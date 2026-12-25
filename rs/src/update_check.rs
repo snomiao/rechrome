@@ -1,4 +1,4 @@
-//! rustify updates template v7 — copy into the crate as `src/update_check.rs`,
+//! rustify updates template v8 — copy into the crate as `src/update_check.rs`,
 //! and templates/updates/updates.mjs into the package as `updates.mjs`, next
 //! to package.json (listed in its "files"). The standard it implements is
 //! rustify's docs/updates.md: levels U1 (tell the user), U3 (`upgrade`) and
@@ -29,14 +29,19 @@
 //!
 //! The directory a command runs in never decides where an update comes from,
 //! which program installs it, or where it is written (v6). A binary that loads
-//! `.env` files into its own environment calls `remember_environment` first
-//! thing in `main`, before it does (and works out `root` before it, too): what
-//! steers an update is then taken from the environment as it was, the user's.
+//! `.env` files into its own environment, or changes its directory, calls
+//! `remember_environment` first thing in `main`, before it does (and works out
+//! `root` before it, too): what steers an update is then taken from the
+//! environment as it was.
 //! Once they are loaded it sets the variable `mark` returns, so that the
 //! processes it starts (a daemon, the JavaScript) can tell them apart as well.
 //!
 //! An install also gets the variables that the user's own npm configuration
 //! names as `${NAME}`, with the values this process was started with (v7).
+//! A setting that can start an install or steer it, `<TOOL>_UPDATES=auto` among
+//! them, does not count when a `.env` file of the directory this starts in
+//! assigns its name (v8): a bun that started this one hands a file's values on
+//! like the user's. Such a file may turn updates down or off.
 //!
 //! Skip `start` for `upgrade` (`is_upgrade`): it checks for itself, and its
 //! install must not meet one a background check would start.
@@ -55,7 +60,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const TEMPLATE: &str = "rustify updates template v7";
+pub const TEMPLATE: &str = "rustify updates template v8";
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// docs/updates.md: `Notify` is U1 (with U3's `upgrade`), `Auto` is U4.
@@ -84,6 +89,9 @@ pub struct Config<'a> {
 pub struct Updates {
     /// The state file, the tool and this binary's version, when a notice may be printed.
     pending: Option<(PathBuf, String, String)>,
+    level: Level,
+    /// What `set_aside` says.
+    aside: Option<String>,
 }
 
 type Env<'e> = &'e dyn Fn(&str) -> Option<String>;
@@ -92,10 +100,11 @@ type Env<'e> = &'e dyn Fn(&str) -> Option<String>;
 /// the notice (if any) for `finish`. Does nothing for a checkout or a
 /// project's copy, in CI, or when updates are turned off.
 pub fn start(config: &Config) -> Updates {
-    let none = Updates { pending: None };
     let env = own_var;
     let level = level_of(config.tool, config.level, &env);
-    if level == Level::Off || blocked(started()).is_some() {
+    let aside = set_aside(started(), config.tool, &env, |name| std::env::var_os(name));
+    let none = Updates { pending: None, level, aside: None };
+    if (level == Level::Off && aside.is_none()) || blocked(started()).is_some() {
         return none;
     }
     let Some(root) = config.root.as_deref().filter(|r| installed_copy(r)) else {
@@ -106,7 +115,7 @@ pub fn start(config: &Config) -> Updates {
     };
     let mut state = read_state(&file);
     let now = now_ms();
-    if due(&state, now, config.interval) {
+    if level != Level::Off && due(&state, now, config.interval) {
         state.insert("attempted".into(), now.to_string());
         write_state(&file, &state);
         spawn_check(config, root, level == Level::Auto);
@@ -114,7 +123,7 @@ pub fn start(config: &Config) -> Updates {
     if !std::io::stderr().is_terminal() {
         return none;
     }
-    Updates { pending: Some((file, config.tool.to_string(), config.current.to_string())) }
+    Updates { pending: Some((file, config.tool.to_string(), config.current.to_string())), level, aside }
 }
 
 impl Updates {
@@ -123,6 +132,12 @@ impl Updates {
     /// run is not shown.
     pub fn finish(self) {
         let Some((file, tool, current)) = self.pending else { return };
+        if let Some(text) = tell_once(&file, self.aside) {
+            let _ = writeln!(std::io::stderr(), "{text}");
+        }
+        if self.level == Level::Off {
+            return;
+        }
         let mut state = read_state(&file);
         let checked = get(&state, "checked").to_string();
         if get(&state, "notified") == checked {
@@ -140,21 +155,27 @@ impl Updates {
 /// plenty). Starts the check, detached, when one is due by the shared
 /// schedule, and returns the notice for the version this process runs,
 /// terminal or not; log it when it differs from the last one logged. Once the
-/// package on disk is newer, the notice says it runs from the next start.
+/// package on disk is newer, the notice says it runs from the next start. When
+/// the user's `auto` does not count (`set_aside`), one call says that instead.
 pub fn poll(config: &Config) -> Option<String> {
     let env = own_var;
     let level = level_of(config.tool, config.level, &env);
     let root = config.root.as_deref().filter(|r| installed_copy(r))?;
-    if level == Level::Off || blocked(started()).is_some() {
+    let aside = set_aside(started(), config.tool, &env, |name| std::env::var_os(name));
+    if (level == Level::Off && aside.is_none()) || blocked(started()).is_some() {
         return None;
     }
     let file = state_file(config.tool, &env, cfg!(windows), Some(root))?;
     let mut state = read_state(&file);
     let now = now_ms();
-    if due(&state, now, config.interval) {
+    if level != Level::Off && due(&state, now, config.interval) {
         state.insert("attempted".into(), now.to_string());
         write_state(&file, &state);
         spawn_check(config, root, level == Level::Auto);
+    }
+    let told = tell_once(&file, aside);
+    if told.is_some() || level == Level::Off {
+        return told;
     }
     if let Some(on_disk) = version_on_disk(root) {
         use std::cmp::Ordering::Greater;
@@ -281,7 +302,9 @@ pub fn passes(name: &str) -> bool {
 
 /// The variable in which a process says which of the variables it hands on are
 /// not the user's: `-NAME`, a file's or the program's, and `?NAME`, perhaps
-/// the user's, with a space between. updates.mjs (`markEnv`) has the same.
+/// the user's, with a space between. For a `<TOOL>_UPDATES` that was replaced,
+/// `0NAME` and `1NAME` say that the user's is `off` or `notify`. updates.mjs
+/// (`markEnv`) has the same.
 const MARK: &str = "UPDATES_ENV";
 
 type Vars = Vec<(OsString, OsString)>;
@@ -293,6 +316,81 @@ struct Started {
     marks: BTreeMap<String, char>,
     /// What the user's npm configuration names (`npm_names`).
     names: BTreeSet<String>,
+    beside: Beside,
+}
+
+/// What the `.env` files of a directory assign. `dotenvNames` in updates.mjs.
+#[derive(Default)]
+struct Beside {
+    /// Each name, as `fold` gives it, with its file.
+    names: BTreeMap<String, String>,
+    /// Why a file could not be read.
+    unread: Option<String>,
+}
+
+impl Beside {
+    fn of(dir: &Path) -> Beside {
+        let mut beside = Beside::default();
+        for mode in ["", ".development", ".production", ".test"] {
+            for file in [format!(".env{mode}"), format!(".env{mode}.local")] {
+                let at = dir.join(&file);
+                if at.is_dir() {
+                    continue; // a Python environment
+                }
+                match bytes_of(&at) {
+                    Ok(text) => {
+                        for name in assigned(&text) {
+                            beside.names.entry(fold(&name)).or_insert_with(|| file.clone());
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => beside.unread = beside.unread.or_else(|| Some(format!("./{file} cannot be read"))),
+                }
+            }
+        }
+        beside
+    }
+
+    /// Why the variable `name` may be one of those files', or None. A file
+    /// that names MARK could hide what the others set.
+    fn reason(&self, name: &str) -> Option<String> {
+        let named = |name: &str| self.names.get(&fold(name)).map(|file| format!("./{file} sets {name}"));
+        self.unread.clone().or_else(|| named(name)).or_else(|| named(MARK))
+    }
+}
+
+/// The names a `.env` file assigns, as bun's parser reads them: a name begins
+/// a line, after `export` or not, and a `#` ends one. Lines within a quoted
+/// value are taken as lines too, so there can be more names than bun sets.
+fn assigned(text: &[u8]) -> Vec<String> {
+    let newline = |b: u8| b == b'\n' || b == b'\r';
+    let blank = |b: u8| matches!(b, b'\t' | 0x0b | 0x0c | b' ' | 0xa0);
+    let mut comment = false;
+    let text: Vec<u8> = text
+        .iter()
+        .copied()
+        .filter(|&b| {
+            comment = !newline(b) && (comment || b == b'#');
+            !comment
+        })
+        .collect();
+    let skip = |at: usize, over: &dyn Fn(u8) -> bool| at + text[at..].iter().take_while(|&&b| over(b)).count();
+    let space = |b: u8| blank(b) || newline(b);
+    let name_at = |at: usize| {
+        let end = skip(at, &|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+        let assigns = end > at && matches!(text.get(skip(end, &space)), Some(b'=' | b':'));
+        assigns.then(|| String::from_utf8_lossy(&text[at..end]).into_owned())
+    };
+    let mut names = Vec::new();
+    for line in (0..text.len()).filter(|&i| i == 0 || newline(text[i - 1])) {
+        // Also past the byte order mark.
+        let at = skip(line, &|b| blank(b) || matches!(b, 0xef | 0xbb | 0xbf));
+        names.extend(name_at(at));
+        if text[at..].starts_with(b"export") {
+            names.extend(Some(skip(at + 6, &space)).filter(|&next| next > at + 6).and_then(name_at));
+        }
+    }
+    names
 }
 
 impl Started {
@@ -302,17 +400,71 @@ impl Started {
     }
 }
 
+/// Whether this is `<TOOL>_UPDATES=auto`, which has updates installed unasked.
+fn is_auto(name: &str, value: &std::ffi::OsStr) -> bool {
+    fold(name).ends_with("_UPDATES") && level_in(value) == Some(Level::Auto)
+}
+
+/// The level that the value of a `<TOOL>_UPDATES` variable says.
+fn level_in(value: &std::ffi::OsStr) -> Option<Level> {
+    match value.to_str()?.trim().to_ascii_lowercase().as_str() {
+        "off" => Some(Level::Off),
+        "notify" => Some(Level::Notify),
+        "auto" => Some(Level::Auto),
+        _ => None,
+    }
+}
+
+/// The value of a switch that counts, as it is `now`. Of a `<TOOL>_UPDATES`:
+/// the user's `off` or `notify` unless it is lower now, an `auto` only when it
+/// is surely the user's, and anything else as it is. `userLevel` in updates.mjs.
+fn switch_of(started: &Started, name: &str, now: OsString) -> Option<OsString> {
+    if !fold(name).ends_with("_UPDATES") {
+        return Some(now);
+    }
+    let mine = var_in(&started.vars, name);
+    if let Some(mine) = mine.filter(|v| matches!(level_in(v), Some(Level::Off | Level::Notify))) {
+        return Some(if level_in(&now) == Some(Level::Off) { now } else { mine.clone() });
+    }
+    if !is_auto(name, &now) {
+        return Some(now);
+    }
+    mine.filter(|v| is_auto(name, v) && started.marks.get(&fold(name)) != Some(&'?') && started.beside.reason(name).is_none()).cloned()
+}
+
+/// What to tell the user when an `auto` does not count because of a `.env` file, or None.
+fn set_aside(started: &Started, tool: &str, env: Env, now: impl Fn(&str) -> Option<OsString>) -> Option<String> {
+    let name = format!("{}_UPDATES", env_name(tool));
+    let auto = now(&name).filter(|v| !turned_off(tool, env) && is_auto(&name, v))?;
+    let reason = started.beside.reason(&name).filter(|_| switch_of(started, &name, auto).is_none())?;
+    Some(format!("{tool}: {name}=auto does not count here, because {reason}. Set it in your shell or the service's definition, and not in a .env file."))
+}
+
+/// `text`, if there is one, unless this copy has said it before.
+fn tell_once(file: &Path, text: Option<String>) -> Option<String> {
+    let text = text?;
+    let mut state = read_state(file);
+    if !get(&state, "toldAuto").is_empty() {
+        return None;
+    }
+    state.insert("toldAuto".into(), "1".into());
+    write_state(file, &state);
+    Some(text)
+}
+
 static STARTED_WITH: OnceLock<Started> = OnceLock::new();
 
-/// Keeps the environment as it is now as the user's own. Call it before
-/// loading a `.env` file; without a call, it is what the first use finds.
+/// Keeps the environment as it is now as the user's own, but for what the
+/// `.env` files of the current directory assign. Call it before loading a
+/// `.env` file or changing the directory; without a call, it is what the first
+/// use finds.
 #[allow(dead_code)]
 pub fn remember_environment() {
     started();
 }
 
 fn started() -> &'static Started {
-    STARTED_WITH.get_or_init(|| started_as(std::env::vars_os().collect()))
+    STARTED_WITH.get_or_init(|| started_as(std::env::vars_os().collect(), std::env::current_dir().ok().as_deref()))
 }
 
 fn started_with() -> &'static [(OsString, OsString)] {
@@ -347,12 +499,17 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split(['\r', '\n'])
 }
 
-/// The text of a regular file, whatever its bytes.
-fn text_of(file: &Path) -> std::io::Result<String> {
+/// What a regular file holds.
+fn bytes_of(file: &Path) -> std::io::Result<Vec<u8>> {
     if !std::fs::metadata(file)?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
-    Ok(String::from_utf8_lossy(&std::fs::read(file)?).into_owned())
+    std::fs::read(file)
+}
+
+/// The same as text, whatever its bytes.
+fn text_of(file: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&bytes_of(file)?).into_owned())
 }
 
 /// The variables (as `fold` gives them) that the npm configuration files of
@@ -406,16 +563,25 @@ fn fold(name: &str) -> String {
     if cfg!(windows) { name.to_ascii_uppercase() } else { name.to_string() }
 }
 
-fn started_as(mut vars: Vars) -> Started {
+/// `dir`: where the process started, whose `.env` files are read.
+fn started_as(mut vars: Vars, dir: Option<&Path>) -> Started {
     let mut marks = BTreeMap::new();
     for word in var_in(&vars, MARK).and_then(|v| v.to_str()).unwrap_or("").split(' ') {
-        if let Some(sign @ ('-' | '?')) = word.chars().next().filter(|_| word.len() > 1) {
+        if let Some(sign @ ('-' | '?' | '0' | '1')) = word.chars().next().filter(|_| word.len() > 1) {
             marks.insert(fold(&word[1..]), sign);
         }
     }
     vars.retain(|(k, _)| k.to_str().and_then(|k| marks.get(&fold(k))) != Some(&'-'));
+    for (k, v) in &mut vars {
+        let Some(name) = k.to_str().map(fold).filter(|name| name.ends_with("_UPDATES")) else { continue };
+        match marks.get(&name) {
+            Some('0') => *v = "off".into(),
+            Some('1') => *v = "notify".into(),
+            _ => {}
+        }
+    }
     let names = npm_names(&vars);
-    Started { vars, marks, names }
+    Started { vars, marks, names, beside: dir.map(Beside::of).unwrap_or_default() }
 }
 
 /// For a binary that loads `.env` files into its own environment, to set there
@@ -430,11 +596,21 @@ pub fn mark() -> Option<(&'static str, String)> {
 fn mark_of(started: &Started, now: impl Iterator<Item = (OsString, OsString)>) -> Option<String> {
     let mut words = Vec::new();
     for (name, value) in now {
-        let Some(name) = name.to_str().filter(|n| started.owns(n) && !n.contains(char::is_whitespace)) else { continue };
+        let Some(name) = name.to_str().filter(|n| !n.contains(char::is_whitespace)) else { continue };
+        let less = var_in(&started.vars, name).filter(|_| fold(name).ends_with("_UPDATES")).and_then(|v| level_in(v)).filter(|l| *l != Level::Auto);
+        if let Some(less) = less {
+            if switch_of(started, name, value.clone()) != Some(value) {
+                words.push(format!("{}{name}", if less == Level::Off { '0' } else { '1' }));
+            }
+            continue;
+        }
+        if !started.owns(name) && !is_auto(name, &value) {
+            continue;
+        }
         let inherited = started.marks.get(&fold(name)).copied();
         let sign = match var_in(&started.vars, name) {
             None => inherited.or(Some('-')),
-            Some(mine) if *mine != value => Some('?'),
+            Some(mine) if *mine != value || started.beside.reason(name).is_some() => Some('?'),
             Some(_) => inherited,
         };
         words.extend(sign.map(|sign| format!("{sign}{name}")));
@@ -444,9 +620,13 @@ fn mark_of(started: &Started, now: impl Iterator<Item = (OsString, OsString)>) -
 
 /// Why nothing may be checked or installed here, as `updateEnv` in updates.mjs says it, or None.
 fn blocked(started: &Started) -> Option<String> {
-    let unsure = started.vars.iter().filter_map(|(k, _)| k.to_str()).find(|k| started.owns(k) && started.marks.get(&fold(k)) == Some(&'?'));
-    if let Some(name) = unsure {
-        return Some(format!("{name} may come from a file of the directory this was first started in"));
+    for name in started.vars.iter().filter_map(|(k, _)| k.to_str()).filter(|k| started.owns(k)) {
+        if started.marks.get(&fold(name)) == Some(&'?') {
+            return Some(format!("{name} may come from a file of the directory this was first started in"));
+        }
+        if let Some(reason) = started.beside.reason(name) {
+            return Some(reason);
+        }
     }
     handed_on(&started.vars).err()
 }
@@ -545,12 +725,12 @@ fn var_in<'v>(vars: &'v [(OsString, OsString)], name: &str) -> Option<&'v OsStri
 }
 
 /// A variable: what steers an update from the environment as it was
-/// remembered, a switch as it is now.
+/// remembered, a switch as it is now (`switch_of`).
 fn own_var(name: &str) -> Option<String> {
     if steers(name) {
         var_in(started_with(), name).and_then(|v| v.to_str()).map(str::to_string)
     } else {
-        std::env::var(name).ok()
+        std::env::var_os(name).and_then(|now| switch_of(started(), name, now)).and_then(|v| v.into_string().ok())
     }
 }
 
@@ -559,7 +739,13 @@ fn own_var(name: &str) -> Option<String> {
 /// `install`, also what the user's npm configuration names.
 fn child_vars(started: &Started, now: impl Iterator<Item = (OsString, OsString)>, install: bool) -> Vars {
     let drop = handed_on(&started.vars).unwrap_or_default();
-    let mut vars: Vec<_> = now.filter(|(k, _)| k.to_str().is_some_and(|k| passes(k) && !started.owns(k))).collect();
+    let mut vars: Vec<_> = now
+        .filter_map(|(k, v)| {
+            let name = k.to_str().filter(|k| passes(k) && !started.owns(k))?;
+            let v = switch_of(started, name, v)?;
+            Some((k, v))
+        })
+        .collect();
     for (k, v) in &started.vars {
         let Some(name) = k.to_str().filter(|k| if install { started.owns(k) } else { steers(k) }) else { continue };
         if setting(name).is_some_and(|s| drop.contains(&s)) {
@@ -608,25 +794,20 @@ fn in_ci(env: Env) -> bool {
         .any(|k| is_set(env, k))
 }
 
-fn level_of(tool: &str, fallback: Level, env: Env) -> Level {
-    let t = env_name(tool);
-    if in_ci(env) || env("NODE_ENV").as_deref() == Some("test") {
-        return Level::Off;
-    }
-    if is_set(env, "NO_UPDATE_NOTIFIER") || is_set(env, &format!("{t}_NO_UPDATE_NOTIFIER")) {
-        return Level::Off;
-    }
+/// Whether updates are off, whatever level is chosen.
+fn turned_off(tool: &str, env: Env) -> bool {
     // Under sudo, root would write the state into the user's cache, which the
     // user's own runs then cannot update.
-    if is_set(env, "SUDO_USER") {
+    in_ci(env)
+        || env("NODE_ENV").as_deref() == Some("test")
+        || ["NO_UPDATE_NOTIFIER", &format!("{}_NO_UPDATE_NOTIFIER", env_name(tool)), "SUDO_USER"].iter().any(|k| is_set(env, k))
+}
+
+fn level_of(tool: &str, fallback: Level, env: Env) -> Level {
+    if turned_off(tool, env) {
         return Level::Off;
     }
-    match env(&format!("{t}_UPDATES")).map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("off") => Level::Off,
-        Some("notify") => Level::Notify,
-        Some("auto") => Level::Auto,
-        _ => fallback,
-    }
+    env(&format!("{}_UPDATES", env_name(tool))).and_then(|v| level_in(v.as_ref())).unwrap_or(fallback)
 }
 
 // ─── state ────────────────────────────────────────────────────────────────
@@ -916,6 +1097,10 @@ mod tests {
     use super::*;
     use std::cmp::Ordering::*;
 
+    fn started_as(vars: Vars) -> Started {
+        super::started_as(vars, None)
+    }
+
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| v.to_string())
     }
@@ -1092,6 +1277,32 @@ mod tests {
         assert_eq!(added.vars, vars(&[("HOME", "/home/u"), (MARK, "-npm_config_registry")]));
     }
 
+    #[test]
+    fn only_the_user_s_own_auto_counts() {
+        let user = |list: &[(&str, &str)]| started_as(vars(list));
+        let counts = |started: &Started, now: &str| switch_of(started, "T_UPDATES", now.into()).map(|v| v.into_string().unwrap());
+        // The user said nothing: a file may turn updates down, not on.
+        let none = user(&[("HOME", "/home/u")]);
+        for auto in ["auto", " AUTO "] {
+            assert_eq!(counts(&none, auto), None, "{auto:?}");
+        }
+        assert_eq!(counts(&none, "off").as_deref(), Some("off"));
+        assert_eq!(counts(&none, "notify").as_deref(), Some("notify"));
+        // The user's own word.
+        assert_eq!(counts(&user(&[("T_UPDATES", "auto")]), "auto").as_deref(), Some("auto"));
+        assert_eq!(counts(&user(&[("T_UPDATES", "off")]), "auto").as_deref(), Some("off"));
+        // The process that started this one says whose it is; and this one tells the next.
+        assert_eq!(counts(&user(&[("T_UPDATES", "auto"), (MARK, "-T_UPDATES")]), "auto"), None);
+        assert_eq!(counts(&user(&[("T_UPDATES", "auto"), (MARK, "?T_UPDATES")]), "auto"), None);
+        let now = || vars(&[("T_UPDATES", "auto")]).into_iter();
+        assert_eq!(mark_of(&none, now()).as_deref(), Some("-T_UPDATES"));
+        assert_eq!(mark_of(&user(&[("T_UPDATES", "off")]), now()).as_deref(), Some("0T_UPDATES"));
+        assert_eq!(mark_of(&user(&[("T_UPDATES", "auto")]), now()), None);
+        // It stops no update, and does not reach the check or an install.
+        assert_eq!(blocked(&user(&[("T_UPDATES", "auto"), (MARK, "?T_UPDATES")])), None);
+        assert_eq!(child_vars(&none, now(), true), vars(&[("HOME", "/home/u")]));
+    }
+
     /// A new, empty directory of this test's own.
     fn fresh(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("update-check-{name}-{}", std::process::id()));
@@ -1099,6 +1310,68 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
+
+    #[test]
+    fn what_a_dotenv_file_beside_the_start_names_does_not_count() {
+        let names = |text: &str| assigned(text.as_bytes()).join(" ");
+        for (text, want) in [
+            ("T=1", "T"), ("export T=1", "T"), ("\u{feff} \tT = 1", "T"), ("A=1\rT: x", "A T"), ("A=1\r\n\nexport T\n=x", "A T"), ("export=x", "export"),
+            ("# T=1", ""), ("  #T=1\r\n#\nA=1 # T=1", "A"), ("T #\n", ""), ("A=T=1", "A"), ("A T=1\nMY_T=1", "MY_T"), ("", ""),
+        ] {
+            assert_eq!(names(text), want, "{text:?}");
+        }
+        let dir = fresh("beside");
+        let file = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        let user = vars(&[("T_UPDATES", "auto"), ("npm_config_registry", "http://mine.test")]);
+        let beside = || super::started_as(user.clone(), Some(&dir));
+        let auto = |started: &Started| switch_of(started, "T_UPDATES", "auto".into()).is_some();
+        let aside = |started: &Started, off: &[(&str, &str)]| set_aside(started, "t", &env_of(off), |_| Some("auto".into()));
+        // A comment, another name, a file bun does not load, a directory.
+        file(".env", "# T_UPDATES=auto belongs in the shell\nPORT=1 # npm_config_registry=x\n");
+        file(".env.example", "T_UPDATES=auto");
+        std::fs::create_dir(dir.join(".env.local")).unwrap();
+        let started = beside();
+        assert_eq!((auto(&started), blocked(&started), aside(&started, &[])), (true, None, None));
+        assert_eq!(mark_of(&started, user.clone().into_iter()), None);
+        // Named: not the user's, whatever this process was started with, here and in the next one.
+        file(".env.production", "T_UPDATES=off\nnpm_config_registry=http://project.test\n");
+        let started = beside();
+        assert!(!auto(&started));
+        assert_eq!(blocked(&started).as_deref(), Some("./.env.production sets npm_config_registry"));
+        assert_eq!(mark_of(&started, user.clone().into_iter()).as_deref(), Some("?T_UPDATES ?npm_config_registry"));
+        assert_eq!(aside(&started, &[("CI", "1")]), None);
+        let text = aside(&started, &[]);
+        assert_eq!(
+            text.as_deref(),
+            Some("t: T_UPDATES=auto does not count here, because ./.env.production sets T_UPDATES. Set it in your shell or the service's definition, and not in a .env file.")
+        );
+        let state = dir.join("state.txt");
+        assert_eq!(tell_once(&state, text.clone()), text);
+        assert_eq!(tell_once(&state, text), None, "once");
+        // The user's own `notify` holds, and there is nothing to tell.
+        let started = super::started_as(vars(&[("T_UPDATES", "notify")]), Some(&dir));
+        assert_eq!(switch_of(&started, "T_UPDATES", "auto".into()), Some("notify".into()));
+        assert_eq!(aside(&started, &[]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_user_s_off_and_notify_are_never_weakened() {
+        for (mine, now, want, mark) in [
+            ("off", "auto", "off", Some("0T_UPDATES")), ("off", "notify", "off", Some("0T_UPDATES")), ("off", "", "off", Some("0T_UPDATES")),
+            ("notify", "auto", "notify", Some("1T_UPDATES")), ("notify", "off", "off", None), ("off", "off", "off", None),
+        ] {
+            let mut started = started_as(vars(&[("T_UPDATES", mine)]));
+            // The process that loaded a file over it, the next, and the one after.
+            for _ in 0..3 {
+                assert_eq!(switch_of(&started, "T_UPDATES", now.into()), Some(want.into()), "{mine} {now}");
+                let said = mark_of(&started, vars(&[("T_UPDATES", now)]).into_iter());
+                assert_eq!(said.as_deref(), mark, "{mine} {now}");
+                started = started_as(vars(&[("T_UPDATES", now), (MARK, said.as_deref().unwrap_or(""))]));
+            }
+        }
+    }
+
     const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
     #[test]

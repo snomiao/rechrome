@@ -1,4 +1,4 @@
-// rustify updates template v7: types for updates.mjs. Copy beside it as
+// rustify updates template v8: types for updates.mjs. Copy beside it as
 // `updates.d.mts` when the package's TypeScript imports updates.mjs.
 
 export type Level = "off" | "notify" | "auto";
@@ -12,7 +12,13 @@ export const DAY: number;
 
 export function envName(tool: string): string;
 export function inCI(env?: Env): boolean;
-export function level(tool: string, fallback?: Level, env?: Env): Level;
+/** The level this run works at. <TOOL>_UPDATES=auto does not count when a .env file of the starting directory assigns that name. */
+export function level(
+  tool: string,
+  fallback?: Level,
+  env?: Env,
+  options?: { own?: Record<string, string> | null; loaded?: Env; dir?: string | null },
+): Level;
 /** Whether a command line (without the program) is `upgrade`, as the JavaScript reads it (a leading `--` dropped). */
 export function isUpgrade(args: string[]): boolean;
 /** Whether the variable `name` reaches the background check and the package manager, whatever the user's npm configuration names. */
@@ -23,11 +29,12 @@ export function steers(name: string): boolean;
 export function ownPath(value: string, platform?: string): string;
 /**
  * `env` with only the user's own values for what steers an update and for what their npm
- * configuration names, not those of a .env file in the current directory. When `blocked` says why the two cannot be told apart, check and install nothing.
+ * configuration names. When one of them is also assigned by a .env file of the starting
+ * directory, `blocked` says so: check and install nothing.
  */
 export function updateEnv(
   env?: Env,
-  options?: { own?: Record<string, string> | null; loaded?: Env; dir?: string | null; beside?: boolean },
+  options?: { own?: Record<string, string> | null; loaded?: Env; dir?: string | null },
 ): { env: Env; blocked: string | null };
 /**
  * Marks in `env` (process.env) which variables are not the user's own, and returns it: the

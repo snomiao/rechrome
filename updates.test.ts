@@ -188,8 +188,9 @@ test.skipIf(process.platform === "win32")("the daemon starts the day's check det
 }, 60_000);
 
 // A project directory never steers an update. bun loads the .env files of the directory a command
-// runs in, and rechrome.ts the .env.local of every directory above it. On Linux the user's own
-// settings are told from them exactly and are used; elsewhere nothing is asked or installed there.
+// runs in, and rechrome.ts the .env.local of every directory above it. A name such a file sets does
+// not count; where the user has set the same name too, nothing is asked or installed there. On Linux a
+// name that only the file sets is left out; elsewhere it stops updates as well.
 const linux = process.platform === "linux";
 const elsewhere: string[] = [];
 let elsewhereUrl = "";
@@ -332,6 +333,95 @@ process.exit(0);
   }
 }, 90_000);
 
+// The level a command works at (it installs at auto, the default), and what it did in the background.
+test.skipIf(process.platform === "win32")("a project's .env turns updates down, never up: the user's off and notify hold", async () => {
+  const home = tmp();
+  const root = globalInstall(home, "1.0.0");
+  const bun = fakeBun(home);
+  const cases: [own: Record<string, string>, dotenv: string, did: string][] = [
+    [{ RECHROME_UPDATES: "auto" }, "UNRELATED=1", "installed"],
+    [{ RECHROME_UPDATES: "notify" }, "RECHROME_UPDATES=auto", "checked"],
+    [{}, "RECHROME_UPDATES=notify", "checked"],
+    [{ RECHROME_UPDATES: "off" }, "RECHROME_UPDATES=auto", "nothing"],
+    [{ NO_UPDATE_NOTIFIER: "1" }, "NO_UPDATE_NOTIFIER=\nRECHROME_UPDATES=auto", "nothing"],
+    // The user's registry and the file's under one name: neither is asked.
+    [{}, `NPM_CONFIG_REGISTRY=${elsewhereUrl}\nRECHROME_UPDATES=auto`, "nothing"],
+  ];
+  elsewhere.length = 0;
+  // `--version` ends before rechrome.ts loads more files; `serve` runs on, and looks for itself.
+  for (const how of ["command", "serve"]) for (const [own, dotenv, did] of cases) {
+    const dir = tmp();
+    writeFileSync(join(dir, ".env"), `${dotenv}\n`);
+    const env = userEnv(home, { PATH: bun.PATH, XDG_CACHE_HOME: join(dir, "cache"), PLAYWRIGHT_CLI: "true", RECHROME_URL: `http://${"k".repeat(24)}@127.0.0.1:1`, ...own });
+    const state = () => readState(stateFile("rechrome", env, process.platform, root));
+    rmSync(bun.log, { force: true });
+    if (how === "command") await run([process.execPath, join(root, "rechrome-cli.mjs"), "--version"], env, dir);
+    else {
+      const watching = join(root, "watching.ts");
+      // What serve.ts does, with nothing listening.
+      writeFileSync(watching, `import "./rechrome.ts";
+import { watch } from "./updates.mjs";
+watch({ pkg: "rechrome", tool: "rechrome", from: import.meta.url, level: "auto", onNotice() {} });
+setTimeout(() => process.exit(0), 300);
+`);
+      await run([process.execPath, watching], env, dir);
+    }
+    if (did === "nothing") await Bun.sleep(500);
+    else await until(() => !!state().latest);
+    const installs = existsSync(bun.log) ? readFileSync(bun.log, "utf8") : "";
+    expect({ how, own, dotenv, did: installs === "add -g rechrome@9.9.9\n" ? "installed" : installs || (state().latest ? "checked" : state().attempted ? "attempted" : "nothing") }).toEqual({ how, own, dotenv, did });
+  }
+  expect(elsewhere).toEqual([]);
+}, 90_000);
+
+test.skipIf(process.platform === "win32")("processes rech starts work at the user's level, whatever its files say", async () => {
+  const home = tmp();
+  const root = globalInstall(home, "1.0.0");
+  const levels = join(home, "levels");
+  writeFileSync(join(root, "child.mjs"), `import { appendFileSync } from "node:fs";
+import { level } from "./updates.mjs";
+appendFileSync(${JSON.stringify(levels)}, process.argv[2] + " " + level("rechrome", "notify") + "\\n");
+`);
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  const oxmgr = join(bin, "oxmgr");
+  // The manager runs what it starts in the home folder, away from the project's files.
+  writeFileSync(oxmgr, `#!/bin/sh
+[ "$1" = --version ] && echo "oxmgr 9.9.9" && exit
+[ "$1" = start ] && cd "${home}" && "${process.execPath}" "${join(root, "child.mjs")}" manager
+exit 0
+`);
+  // No pm2 of this machine's: daemonInstall looks for an old rechrome there.
+  writeFileSync(join(bin, "pm2"), "#!/bin/sh\necho '[]'\n");
+  for (const name of ["oxmgr", "pm2"]) chmodSync(join(bin, name), 0o755);
+  writeFileSync(join(root, "start.ts"), `import { daemonInstall } from "./rechrome.ts";
+import { spawnClientDaemon } from "./client-daemon.ts";
+const child = [process.execPath, import.meta.dir + "/child.mjs"];
+await spawnClientDaemon(child).catch(() => {});
+await daemonInstall("http://" + "k".repeat(24) + "@127.0.0.1:1", { saveClientUrl: false });
+process.exit(0);
+`);
+  // The project's .env, and its .rechrome/.env.local, which rech reads itself.
+  const cases: [own: Record<string, string>, dotenv: string, local: string, level: string][] = [
+    [{ RECHROME_UPDATES: "auto" }, "", "", "auto"],
+    [{}, "RECHROME_UPDATES=auto", "", "notify"],
+    [{}, "", "RECHROME_UPDATES=auto", "notify"],
+    [{ RECHROME_UPDATES: "notify" }, "RECHROME_UPDATES=notify", "RECHROME_UPDATES=auto", "notify"],
+    [{ RECHROME_UPDATES: "off" }, "RECHROME_UPDATES=off", "RECHROME_UPDATES=auto", "off"],
+    [{ NO_UPDATE_NOTIFIER: "1" }, "NO_UPDATE_NOTIFIER=1", "NO_UPDATE_NOTIFIER=", "off"],
+  ];
+  for (const [own, dotenv, local, level] of cases) {
+    const dir = tmp();
+    mkdirSync(join(dir, ".rechrome"));
+    writeFileSync(join(dir, ".env"), `${dotenv}\n`);
+    writeFileSync(join(dir, ".rechrome", ".env.local"), `${local}\n`);
+    rmSync(levels, { force: true });
+    const env = userEnv(home, { PATH: `${bin}${delimiter}${process.env.PATH}`, RECH_OXMGR: oxmgr, PLAYWRIGHT_CLI: "true", ...own });
+    expect(await run([process.execPath, join(root, "start.ts")], env, dir)).toMatchObject({ stderr: "", code: 0 });
+    expect({ own, dotenv, local, levels: readFileSync(levels, "utf8") }).toEqual({ own, dotenv, local, levels: `client-daemon ${level}\nmanager ${level}\n` });
+  }
+}, 60_000);
+
 test("a service definition says when its HOME or PATH may be an env file's, and nothing else", () => {
   expect(serviceMark({})).toEqual({});
   expect(serviceMark({ UPDATES_ENV: "-npm_config_registry ?XDG_CACHE_HOME" })).toEqual({});
@@ -425,8 +515,8 @@ process.exit(0);
     return [...new Set(readFileSync(ran, "utf8").trim().split("\n"))].sort();
   };
   expect(await start({})).toEqual(["bridge", "client-daemon", "manager [][]"]);
-  // The user's own stay; where they cannot be told from the file's, neither is passed on.
-  expect(await start({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "--trace-warnings" })).toEqual(["bridge", "client-daemon", `manager [${linux ? "--smol" : ""}][--trace-warnings]`]);
+  // The user's own stay, but not one that bun's file sets too: neither is passed on.
+  expect(await start({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "--trace-warnings" })).toEqual(["bridge", "client-daemon", "manager [][--trace-warnings]"]);
 }, 60_000);
 
 /** A registry that has both packages rech installs, as stand-ins; with `token`, only for who sends it. */
@@ -475,10 +565,13 @@ test.skipIf(process.platform === "win32")("a private registry whose token comes 
   elsewhere.length = 0;
   for (const [name, code] of INSTALLS) {
     writeFileSync(join(root, "start.ts"), code);
-    // Where the user's token can be told from a project's, a project with its own changes nothing.
-    const cwd = linux ? project() : tmp();
-    if (linux) writeFileSync(join(cwd, ".env"), "NPM_TOKEN=the-projects-token\n");
-    const r = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, cwd);
+    // A project that names the token's variable: nothing is asked with either's value.
+    const cwd = project();
+    writeFileSync(join(cwd, ".env"), "NPM_TOKEN=the-projects-token\n");
+    const refused = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, cwd);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toContain("./.env sets NPM_TOKEN");
+    const r = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, linux ? project() : tmp());
     expect({ name, code: r.code, stderr: r.code ? r.stderr : "" }).toEqual({ name, code: 0, stderr: "" });
   }
   expect(own.refused).toBe(0);

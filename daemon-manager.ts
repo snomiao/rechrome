@@ -214,14 +214,9 @@ export function installEnv(): Record<string, string> {
 
 const OPTIONS = ["BUN_OPTIONS", "NODE_OPTIONS"];
 
-// The user's own values. Linux keeps the environment this process was started with; elsewhere an
-// option that one of the files bun loads names counts as the file's.
+// The user's own values. An option that one of the files bun loads names counts as the file's: a
+// bun that started this one hands a file's values on like the user's.
 const ownEnv: Map<string, string | undefined> = (() => {
-  if (process.platform === "linux") {
-    try {
-      return new Map(readFileSync("/proc/self/environ", "utf8").split("\0").map(entry => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)] as const));
-    } catch {}
-  }
   const text = ["", ".development", ".production", ".test"].flatMap(mode => [`.env${mode}`, `.env${mode}.local`]).map(name => {
     try { return readFileSync(name, "latin1"); } catch { return ""; }
   }).join("\n");

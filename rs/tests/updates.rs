@@ -222,3 +222,69 @@ fn upgrade_starts_no_background_check_beside_its_own() {
     assert_eq!(after.get("attempted"), after.get("checked"));
     assert!(!after.contains_key("installed") && !after.contains_key("failed"), "{after:?}");
 }
+
+/// The background check a command starts, in a directory whose `.env` names
+/// update settings: such a file turns updates down, never up, and the user's
+/// own `off` and `notify` hold. A registry that both set stops the check.
+#[test]
+fn a_project_directory_turns_no_install_on() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if !std::env::split_paths(&path).any(|dir| dir.join("node").is_file()) {
+        eprintln!("skipped: no node on PATH");
+        return;
+    }
+    let (url, _asked) = registry();
+    let (other, elsewhere) = registry();
+    let home = temp_dir("level");
+    let package = home.join("bun").join("install").join("global").join("node_modules").join("rechrome");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("package.json"), r#"{"name":"rechrome","version":"1.0.0","bin":{"rech":"./rechrome-cli.mjs"}}"#).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../updates.mjs"), package.join("updates.mjs")).unwrap();
+    // The command goes back to the JavaScript beside a .env; what that does is in updates.test.ts.
+    std::fs::write(package.join("rechrome-cli.mjs"), "#!/usr/bin/env node\n").unwrap();
+    let bin = home.join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let bun_log = home.join("bun-args");
+    std::fs::write(bin.join("bun"), format!("#!/bin/sh\necho \"$@\" >> '{}'\n", bun_log.display())).unwrap();
+    std::fs::set_permissions(bin.join("bun"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dirs = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
+
+    let auto = "RECHROME_UPDATES=auto".to_string();
+    let cases = [
+        (Some("auto"), "UNRELATED=1".to_string(), "installed"),
+        (Some("notify"), auto.clone(), "checked"),
+        (None, "RECHROME_UPDATES=notify".to_string(), "checked"),
+        (Some("off"), auto, "nothing"),
+        (None, format!("npm_config_registry={other}"), "nothing"),
+    ];
+    for (i, (own, dotenv, expected)) in cases.into_iter().enumerate() {
+        let project = home.join(format!("project-{i}"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(".env"), format!("{dotenv}\n")).unwrap();
+        let _ = std::fs::remove_file(&bun_log);
+        let mut cmd = rechrome(&home, &url);
+        cmd.env("RECHROME_PACKAGE_ROOT", &package).env("PATH", &dirs).env("BUN_INSTALL", home.join("bun"));
+        cmd.env("XDG_CACHE_HOME", project.join("cache")).current_dir(&project).arg("--version");
+        if let Some(own) = own {
+            cmd.env("RECHROME_UPDATES", own);
+        }
+        cmd.output().unwrap();
+        // `latest` is written once the install, if any, has ended.
+        let states = project.join("cache").join("rechrome");
+        let latest = || state_texts(&states).iter().any(|text| text.contains("latest=9.9.9"));
+        for _ in 0..if expected == "nothing" { 10 } else { 200 } {
+            if latest() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let did = match std::fs::read_to_string(&bun_log) {
+            Ok(asked) if asked == "add -g rechrome@9.9.9\n" => "installed".to_string(),
+            Ok(asked) => asked,
+            Err(_) if latest() => "checked".to_string(),
+            Err(_) => if state_files(&states).is_empty() { "nothing" } else { "attempted" }.to_string(),
+        };
+        assert_eq!(did, expected, "the user's: {own:?}, .env: {dotenv}");
+    }
+    assert_eq!(*elsewhere.lock().unwrap(), Vec::<String>::new());
+}
