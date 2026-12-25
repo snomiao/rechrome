@@ -246,7 +246,8 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
     page compares an element's role and name when a command first uses its ref, in the step that hands it out
     (`aria-ref=17:e5`: `ariaRefs.ts` and `hasAriaRef` in the fork). After that the command may change it: a script presses
     "Play" and reads "Pause". Never read the page again for that: a reading gives the refs to what is there now, and
-    `click e7` hit another row's button, or one on the next page.
+    `click e7` hit another row's button, or one on the next page. The refusal names what the element is now and gives that
+    a ref of its own. An element keeps the refs of what it has been: "Save" has its old one again after "Saving…".
   - What an earlier script left behind (a promise, a route handler) can fail during any command. The answer says so under
     Events, and the command still succeeds. Older sessions report it as the command's error: judge `tab-list` by its list
     (`listsTabs`), or `open` starts the browser anew.
