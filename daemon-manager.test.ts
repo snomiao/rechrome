@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { compareVersion, isDeprecatedPm2Fallback, listsProcess, oxmgrHasWinfix, oxmgrInstallCommand, pickDaemonManager } from "./daemon-manager.ts";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compareVersion, isDeprecatedPm2Fallback, launchdArguments, listsProcess, oxmgrHasWinfix, oxmgrInstallCommand, pickDaemonManager, startsAgain } from "./daemon-manager.ts";
 
 describe("listsProcess", () => {
   const jlist = JSON.stringify([{ name: "rech-local-shim", pm2_env: { pm_cwd: "/home/u/ws/rechrome/tree/main", args: ["rechrome"] } }]);
@@ -13,6 +16,36 @@ describe("listsProcess", () => {
   test("oxmgr: matches a table cell exactly", () => {
     expect(listsProcess("oxmgr", "│ 0 │ rechrome │ running │", "rechrome")).toBe(true);
     expect(listsProcess("oxmgr", "│ 0 │ rechrome-serve │ /x/rechrome/rechrome.ts │", "rechrome")).toBe(false);
+  });
+  test("with a process ID: running as that process", () => {
+    const table = "| 60 | rechrome-serve | running | single | 41 |\n| 61 | rechrome | running | single | 42 |\n| 62 | rechrome-old | running | single | 43 |";
+    expect(listsProcess("oxmgr", table, "rechrome", 42)).toBe(true);
+    for (const pid of [41, 43, 4]) expect(listsProcess("oxmgr", table, "rechrome", pid)).toBe(false);
+    const list = JSON.stringify([{ name: "rechrome-serve", pid: 41 }, { name: "rechrome", pid: 42 }]);
+    expect(listsProcess("pm2", list, "rechrome", 42)).toBe(true);
+    expect(listsProcess("pm2", list, "rechrome", 41)).toBe(false);
+  });
+});
+
+describe("a LaunchAgent that is to start the daemon again", () => {
+  test("its command is read from what launchctl prints", () => {
+    const printed = "gui/501/dev.example.rechrome = {\n\tactive count = 1\n\tpath = /Users/me/Library/LaunchAgents/dev.example.rechrome.plist\n\tstate = running\n\n\tprogram = /Users/me/.bun/bin/bun\n\targuments = {\n\t\t/Users/me/.bun/bin/bun\n\t\t/Users/me/my files/rechrome-cli.mjs\n\t\tserve\n\t}\n\n\tworking directory = /Users/me\n\n\tenvironment = {\n\t\tPATH => /usr/bin\n\t}\n}\n";
+    expect(launchdArguments(printed)).toEqual(["/Users/me/.bun/bin/bun", "/Users/me/my files/rechrome-cli.mjs", "serve"]);
+    expect(launchdArguments("gui/501/dev.example.rechrome = {\n\tprogram = /usr/bin/true\n}\n")).toEqual([]);
+    expect(launchdArguments("")).toEqual([]);
+  });
+  test.skipIf(process.platform === "win32")("only one of the package's own scripts is still a script after an update", () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "rech-agent-"))), root = join(home, "node_modules", "rechrome"), bin = join(home, "bin");
+    for (const dir of [root, bin]) mkdirSync(dir, { recursive: true });
+    for (const name of ["rechrome-cli.mjs", "rechrome.ts"]) writeFileSync(join(root, name), "");
+    writeFileSync(join(home, "rechrome-cli.mjs"), "");
+    symlinkSync(join(root, "rechrome-cli.mjs"), join(bin, "rech"));
+    symlinkSync(root, join(home, "linked"));
+    const starts = (program: string) => startsAgain(["/usr/local/bin/bun", program, "serve"], root);
+    for (const own of [join(root, "rechrome-cli.mjs"), join(root, "rechrome.ts"), join(home, "linked", "rechrome-cli.mjs")]) expect([own, starts(own)]).toEqual([own, true]);
+    // The command `rech` turns into a native program when it first runs, which bun can't start.
+    for (const other of [join(bin, "rech"), join(home, "rechrome-cli.mjs"), join(root, "gone.mjs")]) expect([other, starts(other)]).toEqual([other, false]);
+    rmSync(home, { recursive: true });
   });
 });
 

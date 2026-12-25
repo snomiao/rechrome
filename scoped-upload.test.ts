@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { stat, readFile } from 'node:fs/promises';
 import { dirname, basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { prepareUpload, prepareStdinUpload, uploadParts, uploadScript, dropScript, dropParts, receiveUpload, readHostFile, validateUploadPolicy, currentPageOrigin, readRequestJson, typeForName, parseUploadTypes, parseByteSize, describeUploadPolicy, MAX_REQUEST_BYTES, MAX_DROP_FILES, type UploadAudit, type UploadPayload, type UploadPolicy } from './scoped-upload.ts';
+import { prepareUpload, prepareStdinUpload, uploadParts, uploadScript, dropScript, dropParts, receiveUpload, uploadsUnderWay, readHostFile, validateUploadPolicy, currentPageOrigin, readRequestJson, typeForName, parseUploadTypes, parseByteSize, describeUploadPolicy, MAX_REQUEST_BYTES, MAX_DROP_FILES, type UploadAudit, type UploadPayload, type UploadPolicy } from './scoped-upload.ts';
 import { authorizeProfileRequest, type Listener } from './listeners.ts';
 const tenMiB = 10 * 1024 * 1024;
 const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>');
@@ -240,9 +240,12 @@ test('streamed file parts stay ordered, scoped to the sender, and subject to the
   expect((await send('first device', 2, rest, true)).status).toBe(1);
   expect((await send('first device', 1, rest, true, svg.length - 1)).stderr).toContain('maxBytes');
   expect(delivered).toHaveLength(0);
+  expect(uploadsUnderWay()).toBe(false);
   expect((await send('first device', 0, first, false)).status).toBe(0);
+  expect(uploadsUnderWay()).toBe(true); // the daemon doesn't restart now
   expect((await send('first device', 1, rest, true)).status).toBe(0);
   expect(delivered).toEqual([svg]);
+  expect(uploadsUnderWay()).toBe(false);
 });
 
 // ---- any file type --------------------------------------------------------------------------

@@ -143,6 +143,24 @@ describe("SecretMasker", () => {
     now = 10 ** 12;
     expect(m.mask("x pw-forever")).toBe("x ***");
   });
+  test("hands all of it on to the next daemon, sealed", () => {
+    let now = 0;
+    const [old, next] = [new SecretMasker(1000, () => now), new SecretMasker(1000, () => now)];
+    old.add("for a while");
+    old.add("for ever", Infinity);
+    const { key, sealed, isCurrent } = old.seal();
+    expect(Buffer.from(sealed, "base64").toString("latin1")).not.toContain("for ever");
+    expect(() => next.unseal(old.seal().key, sealed)).toThrow();
+    next.unseal(key, sealed);
+    expect(next.mask("for a while, for ever")).toBe("***, ***");
+    now = 1001;
+    expect(next.mask("for a while, for ever")).toBe("for a while, ***");
+    expect(isCurrent()).toBe(true);
+    expect(old.add("short")).toBe(false); // too short to be masked
+    expect(isCurrent()).toBe(true);
+    expect(old.add("one more")).toBe(true);
+    expect(isCurrent()).toBe(false);
+  });
 });
 
 describe("profile-scoped listener", () => {

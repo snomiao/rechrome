@@ -51,7 +51,9 @@ The full launchd → Chrome connection with the grant in place has not been test
 end to end yet. If `rech open` still fails after step 4, use option B.
 
 `~/Library/LaunchAgents/dev.rechrome.serve.plist`. Replace `/Users/YOU` and check
-the `PATH` (serve needs `node` for the Playwright CLI):
+the `PATH` (serve needs `node` for the Playwright CLI). Name the script and not the
+command `rech`: that one becomes a native program when it first runs after an
+update, and bun can't start it then.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -60,7 +62,7 @@ the `PATH` (serve needs `node` for the Playwright CLI):
   <key>Label</key><string>dev.rechrome.serve</string>
   <key>ProgramArguments</key><array>
     <string>/Users/YOU/.bun/bin/bun</string>
-    <string>/Users/YOU/.bun/bin/rech</string>
+    <string>/Users/YOU/.bun/install/global/node_modules/rechrome/rechrome-cli.mjs</string>
     <string>serve</string>
   </array>
   <key>EnvironmentVariables</key><dict>
@@ -75,7 +77,7 @@ the `PATH` (serve needs `node` for the Playwright CLI):
 
 ```sh
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.rechrome.serve.plist
-launchctl kickstart -k gui/$(id -u)/dev.rechrome.serve   # restart after an upgrade
+launchctl kickstart -k gui/$(id -u)/dev.rechrome.serve   # restart it (after an update, it does this by itself)
 ```
 
 Run only one serve per port. Stop the oxmgr entry or the keep-alive loop before

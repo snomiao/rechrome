@@ -103,6 +103,12 @@ test.skipIf(!ffmpeg)("record: a timed recording holds the request past 10 s, sta
     const probe = Bun.spawnSync([ffmpeg!, "-hide_banner", "-i", join(root, long), "-map", "0:v:0", "-f", "null", "-"]).stderr.toString();
     // 12 s at 8 fps, give or take the first and last chunk.
     expect(Number([...probe.matchAll(/frame=\s*(\d+)/g)].at(-1)?.[1])).toBeGreaterThanOrEqual(80);
+
+    // Once the client has it, the name is free: the next take replaces that one, as it does on the client's side.
+    const fetched = await fetch(serviceUrl(`http://127.0.0.1:${port}/`, `files/${timed.files[0]}`), { headers: { Authorization: `Bearer ${key}` } });
+    expect((await fetched.arrayBuffer()).byteLength).toBe(statSync(join(root, long)).size);
+    reachable = true;
+    expect((await run(["-s=rec", "record", "--seconds", "1", "--filename", "clip.mp4"])).stdout).toContain("record: saved clip.mp4");
   } finally {
     browser?.close();
     child.kill();

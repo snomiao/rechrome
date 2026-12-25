@@ -84,9 +84,10 @@ pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result
 }
 
 /// The CLI's options without a value (editor-input.ts BOOLEAN_OPTIONS).
-const BOOLEAN_OPTIONS: [&str; 24] = [
+const BOOLEAN_OPTIONS: [&str; 28] = [
     "headed", "persistent", "submit", "boxes", "clear", "full-page", "httpOnly", "secure", "static", "with-deps", "dry-run", "list", "force",
     "only-shell", "no-shell", "annotate", "kill", "hide", "all", "help", "json", "raw", "version", "keep-tabs",
+    "fg", "foreground", "bg", "background",
 ];
 
 /// `/^--?[^-]/`
@@ -126,11 +127,22 @@ fn word_index(args: &[String], from: usize) -> Option<usize> {
 /// `Some(true)`: with a value.
 fn moves(command: &str, option: &str) -> Option<bool> {
     match (command, option) {
-        ("open" | "goto" | "tab-new" | "tabs" | "close", "raw" | "json") => Some(false),
+        ("open" | "goto" | "tab-new" | "tab-select" | "tabs" | "focus" | "close", "raw" | "json") => Some(false),
+        ("open" | "goto" | "tab-new" | "tab-select", "fg" | "foreground" | "bg" | "background") => Some(false),
         ("open", "headed" | "persistent") | ("close", "keep-tabs") => Some(false),
         ("open", "browser" | "config" | "profile") | ("open" | "goto", "wait" | "timeout") => Some(true),
         _ => None,
     }
+}
+
+/// `wantsFile(argv)`: whether a command failed when its file didn't arrive.
+/// After any other (`click`, `open`) the action is done.
+pub fn wants_file(args: &[String]) -> bool {
+    // A word that starts like a session option but isn't one goes to the CLI, which refuses it.
+    let own: Vec<String> = args.iter().filter(|a| !a.starts_with("-s=")).cloned().collect();
+    let word = word_index(&own, 0).map(|at| own[at].as_str());
+    matches!(word, Some("screenshot" | "snapshot" | "pdf" | "record" | "read-headers" | "state-save" | "tracing-stop" | "video-stop"))
+        || args.iter().any(|a| a == "--filename" || a.starts_with("--filename="))
 }
 
 /// `commandFirst(argv)`: `--raw close` -> `close --raw`, for the commands
@@ -143,7 +155,7 @@ pub fn command_first(args: &[String]) -> Vec<String> {
     let command = args[at].as_str();
     // `onlyPrints` and `namesCliSession`.
     let stays = |a: &String| matches!(a.as_str(), "--help" | "-h" | "--version" | "-v" | "-s" | "--session") || a.starts_with("--session=");
-    if !matches!(command, "open" | "goto" | "tab-new" | "tabs" | "close") || args.iter().take_while(|a| *a != "--").any(stays) {
+    if !matches!(command, "open" | "goto" | "tab-new" | "tab-select" | "tabs" | "focus" | "close") || args.iter().take_while(|a| *a != "--").any(stays) {
         return as_is();
     }
     let mut i = lead;
@@ -290,6 +302,13 @@ mod tests {
         assert_eq!(editor_wire(&v(&["fill","ref","--","-s=literal"])), Ok(v(&["fill","--","ref","-s=literal"])));
         assert!(editor_wire(&v(&["type","--wrong","text"])).is_err());
         assert_eq!(editor_wire(&v(&["paste","--markdown","42"])), Ok(v(&["paste","--markdown","42"])));
+    }
+
+    #[test]
+    fn commands_for_a_file() {
+        for (args, want) in [(&["screenshot"][..], true), (&["-s=a", "--raw", "snapshot"], true), (&["--raw", "-s=a", "pdf"], true), (&["read-headers", "--seconds=5"], true), (&["read-cookie"], false), (&["eval", "1", "--filename=x"], true), (&["click", "snapshot"], false), (&["--wait", "snapshot", "eval"], false), (&["open", "x.com"], false), (&["--", "pdf"], true), (&[], false)] {
+            assert_eq!(wants_file(&v(args)), want, "{args:?}");
+        }
     }
 
     #[test]

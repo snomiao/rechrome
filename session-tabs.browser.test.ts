@@ -83,6 +83,23 @@ async function startBrowser(root: string) {
   return { userDataDir, token, port, pages, open, page, show, worker };
 }
 
+// The connect page is started from the command line. A Chrome with windows then names the tab in front as its opener,
+// /json/new doesn't. So the extension's worker hears it from here.
+async function namesTheTabInFront(worker: Target) {
+  const { result } = await cdp(worker, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
+    const event = chrome.tabs.onCreated, add = event.addListener.bind(event), remove = event.removeListener.bind(event), wrapped = new Map();
+    let [{ id: front }] = await chrome.tabs.query({ active: true });
+    chrome.tabs.onActivated.addListener(({ tabId }) => front = tabId);
+    event.addListener = listener => {
+      wrapped.set(listener, tab => listener({ ...tab, openerTabId: tab.openerTabId ?? front }));
+      add(wrapped.get(listener));
+    };
+    event.removeListener = listener => remove(wrapped.get(listener) ?? listener);
+    return true;
+  })()` });
+  expect(result?.value).toBe(true);
+}
+
 async function startHost(root: string, browser: Awaited<ReturnType<typeof startBrowser>>, env: Record<string, string>, profiles: "*" | string[] = ["qa"]) {
   // The relay launches "Chrome" with the connect page as its last argument: open it in the headless browser.
   await writeFile(join(root, "fake-chrome.ts"), `
@@ -180,11 +197,11 @@ test.skipIf(!enabled)("a real session's tabs close with it, and nothing else doe
   // Session two still works.
   expect(await h.rech("-s=two", "tab-list")).toContain("/two-b");
 
-  // The reaper: an idle bare --isolate session goes with its tab. Its tab is on screen (headless
-  // windows are always visible), so the reap waits; once the user switches to another tab in
-  // that window, it goes.
+  // The reaper: an idle bare --isolate session goes with its tab. The user turned to that one (headless
+  // windows are always visible), so the reap waits; once they switch to another tab in that window, it goes.
   await h.rech("--isolate", "open", url("/iso"));
   await until("the isolated session's tab", async () => (await browser.pages()).includes(url("/iso")));
+  await browser.show((await browser.page(url("/iso")))!);
   await until("the reap is put off while its tab is on screen", () => h.daemonLog().includes("for now (closed 0 tabs, left 1 tab the user is looking at)"));
   expect(await browser.pages()).toContain(url("/iso"));
   await browser.show((await browser.page(url("/users-own-tab")))!);
@@ -263,6 +280,51 @@ test.skipIf(!enabled)("a lost session: its tabs wait, go back to it or close, an
   expect(await browser.pages()).toContain(url("/d"));
   await usersTabInFront();
   await only("the last one closed, once nobody looks at it", "/popup");
+}, 240_000);
+
+test.skipIf(!enabled)("no connect page stays, whoever is in front and however often a session is lost (#184)", async () => {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const url = site();
+  const browser = await startBrowser(root);
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all", RECH_TAB_GRACE: "30000" });
+  await namesTheTabInFront((await browser.worker())!);
+  explain = async () => `tabs: ${JSON.stringify((await browser.pages()).map(u => u.replace(/\?.*/, "")))}\n${h.daemonLog().split("\n").filter(l => /session|close/.test(l)).slice(-25).join("\n")}`;
+  await browser.open(url("/users-own-tab"));
+  // Every page counts, also those of the extension. Their addresses hold the token: never print them.
+  const open = async () => (await browser.pages()).map(u => u.replace(/\?.*/, ""));
+  const before = await open();
+  const only = (what: string, ...paths: string[]) => until(what, async () => JSON.stringify(await open()) === JSON.stringify([...before, ...paths.map(url)].sort()));
+
+  const pids = new Map<string, number>();
+  const start = async (name: string) => {
+    const { code, pid } = await h.run(`-s=${name}`, "open", url(`/${name}`));
+    expect({ name, code, started: pid > 0 }).toEqual({ name, code: 0, started: true });
+    pids.set(name, pid);
+  };
+  await start("a");
+  // Session a is in front while b opens: b's connect page is not a's.
+  await browser.show((await browser.page(url("/a")))!);
+  await start("b");
+  await only("one tab each", "/a", "/b");
+  const ids = async () => [(await browser.page(url("/a")))?.id, (await browser.page(url("/b")))?.id];
+  const first = await ids();
+  for (const time of ["first", "second"]) {
+    for (const pid of pids.values()) process.kill(pid, "SIGKILL");
+    await until(`the ${time} loss`, () => h.daemonLog().split("ended: process-gone").length - 1 === (time === "first" ? 2 : 4));
+    // Both at once: neither may take or close the page the other one connects through.
+    await Promise.all([start("a"), start("b")]);
+    await only(`one tab each after the ${time} loss`, "/a", "/b");
+    expect(await ids()).toEqual(first);
+    for (const name of ["a", "b"]) {
+      const tabs = (await h.rech(`-s=${name}`, "tab-list")).split("\n").filter(line => /^- \d+:/.test(line));
+      expect(tabs.map(line => line.includes(url(`/${name}`)))).toEqual([true]);
+    }
+  }
+  await h.rech("-s=a", "close");
+  await only("the tab of the other session", "/b");
+  await h.rech("-s=b", "close");
+  await only("nothing left");
 }, 240_000);
 
 test.skipIf(!enabled)("tabs left behind are found and closed, and only rech's (#184)", async () => {

@@ -86,7 +86,7 @@ const TYPED_AT: Record<string, number> = {
 const SAFE_OPTIONS = new Set([
   "filename", "domain", "allow-domain", "goto", "seconds", "max-seconds", "fps", "quality", "format", "status", "path",
   "full-page", "submit", "totp", "raw", "depth", "into", "drop", "paste", "browser", "duration", "hide", "clear", "button",
-  "modifiers", "count", "delay", "timeout", "persistent", "extension", "json", "host",
+  "modifiers", "count", "delay", "timeout", "wait", "persistent", "extension", "json", "host",
 ]);
 /** Commands that handle secrets: recorded as events (names only), never with a value. */
 export const SECRET_COMMANDS = new Set(["fill-secret", "read-secret", "read-cookie", "read-storage", "read-headers", "upload"]);
@@ -96,7 +96,7 @@ const CODE_COMMANDS = new Set(["eval", "run-code"]);
 export const KNOWN_COMMANDS: ReadonlySet<string> = new Set(`
   open attach close detach goto type click dblclick fill drag drop hover select upload check uncheck snapshot eval console dialog-accept
   dialog-dismiss resize run-code delete-data go-back go-forward reload press keydown keyup mousemove mousedown mouseup mousewheel screenshot pdf
-  tab-list tab-new tab-close tab-select state-load state-save cookie-list cookie-get cookie-set cookie-delete cookie-clear localstorage-list
+  tab-list tab-new tab-close tab-select focus state-load state-save cookie-list cookie-get cookie-set cookie-delete cookie-clear localstorage-list
   localstorage-get localstorage-set localstorage-delete localstorage-clear sessionstorage-list sessionstorage-get sessionstorage-set
   sessionstorage-delete sessionstorage-clear requests request request-headers request-body response-headers response-body route route-list
   unroute network-state-set config-print install install-browser tracing-start tracing-stop video-start video-stop video-chapter show pause-at

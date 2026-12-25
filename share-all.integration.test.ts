@@ -53,7 +53,7 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
   await writeFile(listenersPath, JSON.stringify({ version: 1, listeners: [mgmt, one] }));
   const outsideFile = join(root, "outside.txt");
   await writeFile(outsideFile, "keep me");
-  const hostEnv = { OUTSIDE_FILE: outsideFile, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PLAYWRIGHT_MCP_"))), HOME: root, USERPROFILE: root, RECHROME_URL: `http://127.0.0.1:${mgmtPort}/#key=${mgmt.key}`, PLAYWRIGHT_CLI: `${process.execPath} ${join(root, "fake-cli.ts")}` };
+  const hostEnv = { OUTSIDE_FILE: outsideFile, RECH_DOWNLOAD_FETCHED_MS: "500", ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PLAYWRIGHT_MCP_"))), HOME: root, USERPROFILE: root, RECHROME_URL: `http://127.0.0.1:${mgmtPort}/#key=${mgmt.key}`, PLAYWRIGHT_CLI: `${process.execPath} ${join(root, "fake-cli.ts")}` };
   const daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   // Other test files load the developer's .env.local into process.env; keep its profile/URL out.
   const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PLAYWRIGHT_MCP_") && k !== "RECHROME_URL"));
@@ -216,14 +216,15 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
     expect(noTarget.code).toBe(2);
     expect(noTarget.stderr).toContain("Usage: rech drop <ref|selector> <file...>");
 
-    // A browser download (any type) goes to the client, then is deleted on the host.
+    // A browser download (any type) goes to the client, and soon after is deleted on the host.
     const dl = await rech(["--profile", "qa", "click", "download-me"], clientEnv, client);
     expect(dl.code).toBe(0);
     const savedDl = (await Array.fromAsync(new Bun.Glob("**/download-report.csv").scan({ cwd: client, dot: true })));
     expect(savedDl.length).toBe(1);
     expect(await readFile(join(client, savedDl[0]!), "utf8")).toBe("a,b\n1,2\n");
-    const hostDl = await Array.fromAsync(new Bun.Glob("**/download-report.csv").scan({ cwd: join(root, ".rechrome"), dot: true }));
-    expect(hostDl).toEqual([]);
+    const hostDl = () => Array.fromAsync(new Bun.Glob("**/download-report.csv").scan({ cwd: join(root, ".rechrome"), dot: true }));
+    for (let i = 0; i < 100 && (await hostDl()).length; i++) await Bun.sleep(100);
+    expect(await hostDl()).toEqual([]);
     // A "download" that is a link out of the work dir is neither forwarded nor deleted.
     await rech(["--profile", "qa", "click", "download-link"], clientEnv, client);
     await Bun.sleep(300);
