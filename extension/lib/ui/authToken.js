@@ -12606,6 +12606,8 @@ const AuthTokenSection = ({}) => {
     const newToken = generateAuthToken();
     localStorage.setItem("auth-token", newToken);
     setAuthToken(newToken);
+    chrome.runtime.sendMessage({ type: "tokenChanged" }).catch(() => {
+    });
   }, []);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auth-token-section", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "auth-token-description", children: "Set this environment variable to bypass the connection dialog:" }),

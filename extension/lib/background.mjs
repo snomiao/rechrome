@@ -344,6 +344,7 @@ class RelayConnection {
       this._ws.send(JSON.stringify(message));
   }
 }
+const WAIT_MS = 3e4;
 class EagerPending {
   constructor(connection) {
     __publicField(this, "_connection");
@@ -379,12 +380,18 @@ class DeferredPending {
 class PendingConnections {
   constructor() {
     __publicField(this, "_map", /* @__PURE__ */ new Map());
+    __publicField(this, "_lastAt", 0);
     chrome.tabs.onRemoved.addListener(this._onTabRemoved.bind(this));
+  }
+  // Whether a client may still connect through one of the pages.
+  get isWaiting() {
+    return !!this._map.size && Date.now() < this._lastAt + WAIT_MS;
   }
   // v1 opens the relay WS eagerly — the daemon expects a prompt connection.
   // v2 records only the descriptor; the WS opens lazily in `take` once the
   // user clicks Allow.
   async create(selectorTabId, mcpRelayUrl, protocolVersion) {
+    this._lastAt = Date.now();
     if (protocolVersion !== 1) {
       this._map.set(selectorTabId, new DeferredPending(mcpRelayUrl, protocolVersion));
       return;
@@ -434,6 +441,7 @@ async function openRelayConnection(mcpRelayUrl, protocolVersion) {
     clearTimeout(timer);
   }
 }
+const workerVersion = () => "0.2.6";
 const PLAYWRIGHT_GROUP_TITLE = "pw";
 const PLAYWRIGHT_GROUP_COLOR = "green";
 const MAX_GROUP_TITLE_LEN = 7;
@@ -507,21 +515,25 @@ class ConnectedTabGroup {
     }
     if (this.owner || _options.frontTabs)
       chrome.webNavigation.onCreatedNavigationTarget.addListener(this._onPageOpenedTabListener);
+    this._connection.oncommand = (method, params) => this._onCommand(method, params);
     if (!this.owner) {
       this._connection.didInitialize();
       return;
     }
-    this._connection.oncommand = (method, params) => this._onCommand(method, params);
     this._connection.didInitialize([{
-      version: chrome.runtime.getManifest().version,
+      version: workerVersion(),
       graceMs: this.owner.session.graceMs,
       tookBack: _options.tookBack ? selectedTabs.length : 0
     }]);
   }
   async _onCommand(method, params) {
-    if (method !== "rechrome.endTabs" || !this.owner)
-      throw new Error(`Unknown method: ${method}`);
-    const { tabs, session } = this.owner;
+    if (method === "rechrome.link" && this._options.daemonLinks)
+      return await this._options.daemonLinks.add(params);
+    if (method === "rechrome.endTabs" && this.owner)
+      return await this._endTabs(this.owner, params);
+    throw new Error(`Unknown method: ${method}`);
+  }
+  async _endTabs({ tabs, session }, params) {
     const tabIds = tabs.ofSession(session.session);
     const yours = [...this._groupTabIds].filter((tabId) => !tabs.has(tabId)).length;
     if (params.keep) {
@@ -730,19 +742,20 @@ class ConnectedTabGroup {
     throw lastError;
   }
 }
-const STORE_KEY$1 = "rechTabs";
-const ALARM = "rech-lost-tabs";
+const STORE_KEY$2 = "rechTabs";
+const ALARM$1 = "rech-lost-tabs";
 const NO_GROUP = -1;
 const CLOSING_GROUP = { color: "grey", title: "closing" };
-const RETRY_MS = 3e4;
+const RETRY_MS$1 = 3e4;
 const AWAY_SECONDS = 120;
 const LET_GO = " (closed)";
 const LOAD_SETTLE_MS = 5e3;
 const TYPING_SETTLE_MS = 1e3;
-const ANSWER_MS = 5e3;
+const ANSWER_MS$1 = 5e3;
 const PATIENCE_MS = 15e3;
 const USER_TRANSITIONS = /* @__PURE__ */ new Set(["address_bar", "auto_bookmark", "generated", "keyword", "keyword_generated"]);
 const CONNECT_MS = 3e4;
+const startPage = () => chrome.runtime.getURL(`session.html?opened=${Date.now()}`);
 function rechParams(url) {
   try {
     const value = JSON.parse(new URL(url).searchParams.get("rech"));
@@ -771,7 +784,7 @@ const getTab$1 = (tabId) => chrome.tabs.get(currentId(tabId)).catch(() => void 0
 const lastUsed = (tab) => tab.lastAccessed ?? 0;
 const isDebugged = async (tabId) => (await chrome.debugger.getTargets()).some((target) => target.tabId === tabId && target.attached);
 const isInDevTools = async (tabId) => await isDebugged(tabId) && (await chrome.debugger.getTargets()).some((target) => target.url.startsWith("devtools://"));
-async function askFrames(tabId, func, allFrames, ms = ANSWER_MS) {
+async function askFrames(tabId, func, allFrames, ms = ANSWER_MS$1) {
   const answers = chrome.scripting.executeScript({ target: { tabId, allFrames }, func, injectImmediately: true }).then((r) => r.map((frame) => frame.result), () => []);
   return await within(answers, ms);
 }
@@ -872,7 +885,7 @@ class OwnedTabs {
     this._isConnected = _isConnected;
     this._isComingBack = _isComingBack;
     chrome.alarms.onAlarm.addListener((alarm) => {
-      if (alarm.name === ALARM)
+      if (alarm.name === ALARM$1)
         void this._sweep();
     });
     chrome.runtime.onStartup.addListener(() => void this.ready.then(() => {
@@ -908,7 +921,7 @@ class OwnedTabs {
   // A worker that starts has no connection yet, so every recorded session is lost.
   async _load() {
     var _a;
-    const stored = (await chrome.storage.local.get(STORE_KEY$1))[STORE_KEY$1];
+    const stored = (await chrome.storage.local.get(STORE_KEY$2))[STORE_KEY$2];
     const now = Date.now();
     const lost = [];
     for (const record of (stored == null ? void 0 : stored.tabs) ?? []) {
@@ -936,7 +949,7 @@ class OwnedTabs {
   _save() {
     this._listen(!!this._tabs.size);
     const value = { tabs: [...this._tabs.values()], kept: [...this._kept] };
-    this._saving = this._saving.then(() => chrome.storage.local.set({ [STORE_KEY$1]: value })).catch((error) => debugLog("Error saving the tab list:", error));
+    this._saving = this._saving.then(() => chrome.storage.local.set({ [STORE_KEY$2]: value })).catch((error) => debugLog("Error saving the tab list:", error));
   }
   _forget(tabId) {
     if (this._tabs.delete(tabId) || this._kept.delete(tabId))
@@ -1030,7 +1043,7 @@ class OwnedTabs {
     const back = [];
     await Promise.all(lost.map(async (lostTab) => {
       const tab = await getTab$1(lostTab.tabId);
-      const [answers, typedIn] = tab && !tab.discarded ? await Promise.all([askPage(lostTab.tabId, () => true), this._wasTypedIn(lostTab.tabId, lostTab.lostAt, ANSWER_MS)]) : [];
+      const [answers, typedIn] = tab && !tab.discarded ? await Promise.all([askPage(lostTab.tabId, () => true), this._wasTypedIn(lostTab.tabId, lostTab.lostAt, ANSWER_MS$1)]) : [];
       const record = this._tabs.get(lostTab.tabId);
       if (answers && typedIn)
         await this._handOver(lostTab.tabId);
@@ -1175,12 +1188,12 @@ class OwnedTabs {
     clearTimeout(this._timer);
     if (!waiting.length) {
       if (tabs.some((t) => t.lostAt === void 0))
-        void chrome.alarms.create(ALARM, { delayInMinutes: 1 });
+        void chrome.alarms.create(ALARM$1, { delayInMinutes: 1 });
       else
-        void chrome.alarms.clear(ALARM);
+        void chrome.alarms.clear(ALARM$1);
       return;
     }
-    const next = Math.min(...waiting.map((t) => t.lostAt + t.graceMs).map((due) => due > this._sweptAt ? due : this._sweptAt + RETRY_MS));
+    const next = Math.min(...waiting.map((t) => t.lostAt + t.graceMs).map((due) => due > this._sweptAt ? due : this._sweptAt + RETRY_MS$1));
     this._wake(Math.max(next - Date.now(), 0));
   }
   // The timer is exact but dies with the worker, which Chrome stops after 30 idle seconds. The alarm
@@ -1189,7 +1202,7 @@ class OwnedTabs {
     ms = Math.min(ms, 2 ** 31 - 1);
     clearTimeout(this._timer);
     this._timer = setTimeout(() => void this._sweep(), ms);
-    void chrome.alarms.create(ALARM, { when: Date.now() + ms + 500 });
+    void chrome.alarms.create(ALARM$1, { when: Date.now() + ms + 500 });
   }
   async _sweep() {
     await this.ready;
@@ -1212,7 +1225,7 @@ class OwnedTabs {
             if (!now || lostAt === void 0)
               return "theirs";
             usedAt.set(now.id, lastUsed(now));
-            const typedIn = await this._tookOverByTyping(tabId, lostAt, hangs.has(tabId) ? 1e3 : ANSWER_MS);
+            const typedIn = await this._tookOverByTyping(tabId, lostAt, hangs.has(tabId) ? 1e3 : ANSWER_MS$1);
             if (typedIn)
               return "theirs";
             return typedIn === void 0 && !hangs.has(tabId) || await this._isLookedAt(tabId) ? "visible" : void 0;
@@ -1255,8 +1268,8 @@ class OwnedTabs {
   }
   // ─── Tabs left behind before there was a list ────────────────────────────
   // Tabs that provably came from rech and belong to no session: on the list and lost, or with this
-  // extension's own connect page as the first entry of their history. A tab the session opened as a
-  // second one (`tab-new`) starts at about:blank, like any other, so it can't be told apart.
+  // extension's own connect page, or startPage(), as the first entry of their history. A tab the session
+  // opened as a second one (`tab-new`) starts at about:blank, like any other, so it can't be told apart.
   // Reading a tab's history takes the debugger, so this runs only when rech asks for it.
   // `askingTabId` is rech's page that asks, and `behind` the tab it covers. With `close`, closes them.
   async leftovers(askingTabId, behind, close) {
@@ -1355,15 +1368,20 @@ async function connectPageTime(tab) {
 function connectTime(value) {
   try {
     const url = new URL(value);
-    if (url.protocol !== "chrome-extension:" || url.host !== chrome.runtime.id || url.pathname !== "/connect.html" || !url.searchParams.get("mcpRelayUrl") || !/^[0-9a-f-]{36}$/.test(url.searchParams.get("attempt") ?? ""))
+    if (url.protocol !== "chrome-extension:" || url.host !== chrome.runtime.id)
+      return void 0;
+    if (url.pathname === "/session.html")
+      return Number(url.searchParams.get("opened")) || 0;
+    if (url.pathname !== "/connect.html" || !url.searchParams.get("mcpRelayUrl") || !/^[0-9a-f-]{36}$/.test(url.searchParams.get("attempt") ?? ""))
       return void 0;
     return Math.max(Number(url.searchParams.get("expires")) - CONNECT_MS, 0) || 0;
   } catch {
     return void 0;
   }
 }
-const STORE_KEY = "rechFrontTabs";
+const STORE_KEY$1 = "rechFrontTabs";
 const REMEMBER = 10;
+const RESTORE_MS = 3e4;
 const getTab = (tabId) => chrome.tabs.get(tabId).catch(() => void 0);
 const isConnectPage = (tab) => [tab.url, tab.pendingUrl].some((url) => url == null ? void 0 : url.startsWith(chrome.runtime.getURL("connect.html")));
 class FrontTabs {
@@ -1390,8 +1408,8 @@ class FrontTabs {
     this._queue = this._load().catch((error) => debugLog("Error reading the tabs in front:", error));
   }
   async _load() {
-    const [stored, active] = await Promise.all([chrome.storage.session.get(STORE_KEY), chrome.tabs.query({ active: true })]);
-    for (const [windowId, tabs] of stored[STORE_KEY] ?? [])
+    const [stored, active] = await Promise.all([chrome.storage.session.get(STORE_KEY$1), chrome.tabs.query({ active: true })]);
+    for (const [windowId, tabs] of stored[STORE_KEY$1] ?? [])
       this._fronts.set(windowId, tabs);
     for (const { id, windowId } of active) {
       if (id !== void 0 && !this._fronts.has(windowId))
@@ -1401,7 +1419,7 @@ class FrontTabs {
   _then(change) {
     this._queue = this._queue.then(async () => {
       if (change())
-        await chrome.storage.session.set({ [STORE_KEY]: [...this._fronts] });
+        await chrome.storage.session.set({ [STORE_KEY$1]: [...this._fronts] });
     }).catch((error) => debugLog("Error keeping the tabs in front:", error));
   }
   _cameToFront(tabId, windowId) {
@@ -1441,10 +1459,213 @@ class FrontTabs {
     const tab = await getTab(tabId);
     this._then(() => (tab == null ? void 0 : tab.active) ? this._cameToFront(tabId, tab.windowId) : this._forget(tabId));
   }
+  // The extension opened a window for this tab, the profile's first one. If the user goes on where they left off, Chrome
+  // adds their tabs from last time to it, but leaves the one in front that is there. This puts theirs in front again.
+  giveWay({ id, windowId }, openedAt) {
+    const look = async () => {
+      const tabs = await chrome.tabs.query({ windowId });
+      const [theirs] = tabs.filter((tab) => lastUsed(tab) && lastUsed(tab) < openedAt).sort((a, b) => lastUsed(b) - lastUsed(a));
+      if (!theirs)
+        return;
+      stop();
+      if (tabs.some((tab) => tab.id === id && tab.active))
+        await chrome.tabs.update(theirs.id, { active: true });
+    };
+    const lookAgain = () => void look().catch((error) => debugLog("Error looking for the tabs from last time:", error));
+    const stop = () => {
+      clearTimeout(timer);
+      chrome.tabs.onCreated.removeListener(lookAgain);
+    };
+    const timer = setTimeout(stop, RESTORE_MS);
+    chrome.tabs.onCreated.addListener(lookAgain);
+    lookAgain();
+  }
   _forget(tabId) {
     for (const [windowId, tabs] of this._fronts)
       this._fronts.set(windowId, tabs.filter((id) => id !== tabId));
     return true;
+  }
+}
+const STORE_KEY = "rechLinks";
+const RELOAD_KEY = "rechReloadedFor";
+const ALARM = "rechLinks";
+const KEEPALIVE_MS = 2e4;
+const ANSWER_MS = 5e3;
+const RETRY_MS = [500, 1e3, 2e3, 4e3, 8e3];
+const ALARM_MINUTES = 0.125;
+const AWAY_ALARM_MINUTES = 5;
+const AWAY_MS = 10 * 6e4;
+const FORGET_MS = 30 * 24 * 60 * 6e4;
+const MAX_LINKS = 4;
+const UNKNOWN_KEY = 4401;
+const isLink = (link) => /^[\w-]{8,64}$/.test(link == null ? void 0 : link.id) && /^[\w-]{32,128}$/.test(link == null ? void 0 : link.key) && /^ws:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}\/link$/.test(link == null ? void 0 : link.url);
+async function sign(link, who, nonces) {
+  const bytes = (text) => new TextEncoder().encode(text);
+  const key = await crypto.subtle.importKey("raw", bytes(link.key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, bytes(["rech-link", who, link.id, link.url, ...nonces].join("\n")));
+  return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+class DaemonLinks {
+  // `_open` starts the session that a connect page with this address would start. `_isConnecting`: one is just starting.
+  // Listeners must be added while the worker's script runs, or the event that woke it is lost.
+  constructor(_open, _isConnecting) {
+    __publicField(this, "_links", []);
+    // The connections, also those that are not up yet. By link id.
+    __publicField(this, "_sockets", /* @__PURE__ */ new Map());
+    __publicField(this, "_retries", /* @__PURE__ */ new Map());
+    __publicField(this, "_ready");
+    this._open = _open;
+    this._isConnecting = _isConnecting;
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      if (alarm.name === ALARM)
+        void this._ready.then(() => this._links.forEach((link) => this._connect(link)));
+    });
+    chrome.runtime.onStartup.addListener(() => {
+    });
+    chrome.runtime.onInstalled.addListener(() => {
+    });
+    this._ready = this._load().catch((error) => debugLog("Error reading the links:", error));
+  }
+  async _load() {
+    const stored = (await chrome.storage.local.get(STORE_KEY))[STORE_KEY];
+    this._links = (Array.isArray(stored) ? stored : []).filter(isLink);
+    this._links.forEach((link) => this._connect(link));
+    this._setAlarm();
+    const reloadedFor = await this._reloadedFor();
+    if (reloadedFor && reloadedFor === workerVersion())
+      await chrome.storage.local.remove(RELOAD_KEY);
+  }
+  _save() {
+    void chrome.storage.local.set({ [STORE_KEY]: this._links }).catch((error) => debugLog("Error keeping the links:", error));
+    this._setAlarm();
+  }
+  _setAlarm() {
+    if (!this._links.length) {
+      void chrome.alarms.clear(ALARM);
+      return;
+    }
+    const isAway = this._links.every((link) => link.lostAt && Date.now() > link.lostAt + AWAY_MS);
+    void chrome.alarms.create(ALARM, { periodInMinutes: isAway ? AWAY_ALARM_MINUTES : ALARM_MINUTES });
+  }
+  // A session's relay says where its daemon is. The relay was let in with the extension's token.
+  async add(link) {
+    await this._ready;
+    if (!isLink(link))
+      throw new Error("Not a link");
+    const { id, url, key } = link;
+    const known = this._links.find((other) => other.id === id);
+    if ((known == null ? void 0 : known.url) === url && known.key === key) {
+      this._connect(known);
+      return;
+    }
+    this._drop(id);
+    this._links = [{ id, url, key }, ...this._links].slice(0, MAX_LINKS);
+    this._save();
+    this._connect(this._links[0]);
+  }
+  // The user made a new token: whoever had the old one is out, over the links as well.
+  async clear() {
+    await this._ready;
+    for (const { id } of this._links)
+      this._drop(id);
+    this._save();
+  }
+  _drop(id) {
+    this._links = this._links.filter((link) => link.id !== id);
+    this._retries.delete(id);
+    const socket = this._sockets.get(id);
+    this._sockets.delete(id);
+    socket == null ? void 0 : socket.close();
+  }
+  _connect(link) {
+    if (this._sockets.has(link.id) || !this._links.includes(link))
+      return;
+    let socket;
+    try {
+      socket = new WebSocket(link.url);
+    } catch (error) {
+      debugLog("Error connecting to the daemon:", error);
+      return;
+    }
+    this._sockets.set(link.id, socket);
+    const mine = crypto.randomUUID();
+    let isUp = false;
+    const tooLate = setTimeout(() => socket.close(), ANSWER_MS);
+    const keepAlive = setInterval(() => isUp && socket.send(JSON.stringify({ method: "ping" })), KEEPALIVE_MS);
+    const send = (message) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
+    socket.onopen = () => send({ method: "hello", params: { id: link.id, nonce: mine, version: workerVersion(), manifest: chrome.runtime.getManifest().version } });
+    socket.onmessage = async (event) => {
+      const message = JSON.parse(event.data);
+      if (!isUp) {
+        const { nonce, signature } = message.params ?? {};
+        if (message.method !== "hello" || typeof nonce !== "string" || signature !== await sign(link, "daemon", [mine, nonce])) {
+          debugLog("Whoever answers at the address of the daemon is not the daemon");
+          socket.close();
+          return;
+        }
+        isUp = true;
+        clearTimeout(tooLate);
+        send({ method: "ready", params: { signature: await sign(link, "extension", [nonce, mine]) } });
+        this._retries.delete(link.id);
+        if (link.lostAt) {
+          delete link.lostAt;
+          this._save();
+        }
+        return;
+      }
+      try {
+        if (message.method === "open")
+          await this._open(message.params.url);
+        else if (message.method === "reload")
+          await this._reload(message.params.version);
+        else
+          return;
+        send({ id: message.id, result: {} });
+      } catch (error) {
+        send({ id: message.id, error: error.message });
+      }
+    };
+    socket.onclose = (event) => {
+      clearTimeout(tooLate);
+      clearInterval(keepAlive);
+      if (this._sockets.get(link.id) !== socket)
+        return;
+      this._sockets.delete(link.id);
+      this._onLost(link, event.code);
+    };
+  }
+  async _reloadedFor() {
+    return (await chrome.storage.local.get(RELOAD_KEY))[RELOAD_KEY];
+  }
+  async _reload(version) {
+    if (version === workerVersion())
+      throw new Error(`Version ${version} is running`);
+    const inFolder = (await (await fetch(chrome.runtime.getURL("manifest.json"))).json()).version;
+    if (inFolder !== version)
+      throw new Error(`Version ${inFolder} is in the folder`);
+    if (await this._reloadedFor() === version)
+      throw new Error(`After a reload for ${version}, ${workerVersion()} was still running`);
+    if (this._isConnecting())
+      throw new Error("A session is just starting");
+    await chrome.storage.local.set({ [RELOAD_KEY]: version });
+    setTimeout(() => chrome.runtime.reload(), 100);
+  }
+  _onLost(link, code) {
+    if (code === UNKNOWN_KEY || Date.now() > (link.lostAt ?? Infinity) + FORGET_MS) {
+      this._drop(link.id);
+      this._save();
+      return;
+    }
+    if (!link.lostAt) {
+      link.lostAt = Date.now();
+      this._save();
+    } else {
+      this._setAlarm();
+    }
+    const retry = this._retries.get(link.id) ?? 0;
+    this._retries.set(link.id, retry + 1);
+    if (retry < RETRY_MS.length)
+      setTimeout(() => this._connect(link), RETRY_MS[retry]);
   }
 }
 function asksNothing(connectUrl) {
@@ -1474,6 +1695,10 @@ class PlaywrightExtension {
     __publicField(this, "_ownedTabs", new OwnedTabs((tabId) => this._isConnected(tabId), (session) => [...this._comingBack].some((s) => s.session === session)));
     // rechrome: what the user looks at, for the sessions that work in the background.
     __publicField(this, "_frontTabs", new FrontTabs());
+    // rechrome: the daemon opens sessions over these, without the connect page.
+    // While the first window of the profile opens: other sessions that start meanwhile go there.
+    __publicField(this, "_firstWindow");
+    __publicField(this, "_daemonLinks", new DaemonLinks((connectUrl) => this._openForDaemon(connectUrl), () => !!this._connecting.size || !!this._comingBack.size || this._pendingConnections.isWaiting));
     chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
     chrome.tabs.onCreated.addListener((tab) => {
       if (asksNothing(tab.pendingUrl || tab.url))
@@ -1529,6 +1754,9 @@ class PlaywrightExtension {
         return true;
       case "keepalive":
         return false;
+      case "tokenChanged":
+        void this._daemonLinks.clear();
+        return false;
     }
   }
   // The single worker coordinates recovery within this profile. It never reloads
@@ -1561,10 +1789,7 @@ class PlaywrightExtension {
     try {
       if (inBackground)
         await this._frontTabs.giveBack(selectorTabId);
-      await Promise.race([
-        this._cleanupPromise ?? (this._cleanupPromise = cleanupStalePlaywrightGroups(this._ownedTabs)),
-        new Promise((resolve) => setTimeout(resolve, 2e3))
-      ]);
+      await this._cleanedUp();
       const connection = await this._pendingConnections.take(selectorTabId);
       if (!connection)
         throw new Error("Pending client connection closed");
@@ -1572,40 +1797,14 @@ class PlaywrightExtension {
         await this._listLeftovers(connection, selectorTabId);
         return;
       }
-      let tabs = [tab];
-      let tookBack = false;
       const relayUrl = new URL(connectUrl || "about:blank").searchParams.get("mcpRelayUrl") ?? "";
-      if (session && !pickedByUser) {
-        const taken = await this._takeBack(session, relayUrl);
-        tookBack = !!taken.length;
-        if (tookBack) {
-          tabs = taken;
-          tab = taken[0];
-        }
-        this._comingBack.delete(session);
-        if (connection.closed) {
-          void this._ownedTabs.lost(session.session, taken.map((t) => t.id));
+      const first = await this._startSession(connection, { tab: async () => tab, relayUrl, clientName, session, background: inBackground, pickedByUser }).catch(async (error) => {
+        if (connection.closed && session && !pickedByUser)
           await chrome.tabs.remove(selectorTabId).catch(() => {
           });
-        }
-      }
-      if (connection.closed)
-        throw new Error("The client went away");
-      const group = new ConnectedTabGroup(connection, tabs, clientName, session && { tabs: this._ownedTabs, session, relayUrl }, { pickedByUser, tookBack, frontTabs: inBackground ? this._frontTabs : void 0 });
-      group.onclose = () => {
-        this._activeGroups.delete(group);
-        this._clientNames.delete(group);
-      };
-      this._activeGroups.add(group);
-      this._clientNames.set(group, clientName);
-      if (!inBackground) {
-        await Promise.all([
-          chrome.tabs.update(tab.id, { active: true }),
-          chrome.windows.update(tab.windowId, { focused: true })
-        ]).catch(() => {
-        });
-      }
-      if (tab.id !== selectorTabId)
+        throw error;
+      });
+      if (first.id !== selectorTabId)
         await chrome.tabs.remove(selectorTabId).catch(() => {
         });
     } catch (error) {
@@ -1616,6 +1815,110 @@ class PlaywrightExtension {
       if (session)
         this._comingBack.delete(session);
     }
+  }
+  // rechrome: starts the session that the connect page with this address would start, without that page. Only a
+  // daemon that got its key through the connect page can ask for this.
+  async _openForDaemon(connectUrl) {
+    const params = new URL(connectUrl).searchParams;
+    const { session, task, background } = rechParams(connectUrl);
+    const relayUrl = params.get("mcpRelayUrl") ?? "";
+    if (!["127.0.0.1", "[::1]"].includes(new URL(relayUrl).hostname))
+      throw new Error("Only programs on this computer can connect");
+    if (task === "leftovers") {
+      await this._cleanedUp();
+      await this._listLeftovers(await openRelayConnection(relayUrl, 2));
+      return;
+    }
+    const clientName = JSON.parse(params.get("client") ?? "{}").name;
+    let opened;
+    const connecting = [];
+    this._connecting.add(connecting);
+    if (session)
+      this._comingBack.add(session);
+    const tab = async () => {
+      opened ?? (opened = await this._openTab(!background));
+      connecting.push(opened.id);
+      return opened;
+    };
+    try {
+      await this._cleanedUp();
+      if (!session || session.fresh || !this._ownedTabs.ofSession(session.session).length)
+        await tab();
+      const connection = await openRelayConnection(relayUrl, 2);
+      await this._startSession(connection, { tab, relayUrl, clientName, session, background });
+    } catch (error) {
+      debugLog("Failed to open a session for the daemon:", error.message);
+      if (opened)
+        await chrome.tabs.remove(opened.id).catch(() => {
+        });
+      throw error;
+    } finally {
+      this._connecting.delete(connecting);
+      if (session)
+        this._comingBack.delete(session);
+    }
+  }
+  async _openTab(active) {
+    const url = startPage();
+    let tab;
+    if ((await chrome.windows.getAll({ windowTypes: ["normal"] })).length) {
+      tab = await chrome.tabs.create({ url, active });
+    } else if (this._firstWindow) {
+      tab = await chrome.tabs.create({ url, active, windowId: (await this._firstWindow).id });
+    } else {
+      const openedAt = Date.now();
+      this._firstWindow = chrome.windows.create({ url, focused: active }).finally(() => this._firstWindow = void 0);
+      tab = (await this._firstWindow).tabs[0];
+      if (!active)
+        this._frontTabs.giveWay(tab, openedAt);
+    }
+    for (const end = Date.now() + 5e3; tab.url !== url && Date.now() < end; tab = await chrome.tabs.get(tab.id))
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    return tab;
+  }
+  // Stale-group cleanup is best-effort. A Chrome tabGroups API call can remain pending
+  // after a daemon/restart storm; never let it block all future connection messages.
+  async _cleanedUp() {
+    await Promise.race([
+      this._cleanupPromise ?? (this._cleanupPromise = cleanupStalePlaywrightGroups(this._ownedTabs)),
+      new Promise((resolve) => setTimeout(resolve, 2e3))
+    ]);
+  }
+  // Returns the first tab of the session.
+  async _startSession(connection, { tab, relayUrl, clientName, session, background, pickedByUser }) {
+    let taken = [];
+    if (session && !pickedByUser) {
+      taken = await this._takeBack(session, relayUrl);
+      this._comingBack.delete(session);
+    }
+    const tookBack = !!taken.length;
+    const tabs = tookBack ? taken : [await tab()];
+    if (connection.closed) {
+      if (tookBack)
+        void this._ownedTabs.lost(session.session, taken.map((t) => t.id));
+      throw new Error("The client went away");
+    }
+    const group = new ConnectedTabGroup(connection, tabs, clientName, session && { tabs: this._ownedTabs, session, relayUrl }, {
+      pickedByUser,
+      tookBack,
+      frontTabs: background ? this._frontTabs : void 0,
+      // Whoever has the token may open sessions anyway. A user who allows one tab doesn't allow more than that.
+      daemonLinks: pickedByUser ? void 0 : this._daemonLinks
+    });
+    group.onclose = () => {
+      this._activeGroups.delete(group);
+      this._clientNames.delete(group);
+    };
+    this._activeGroups.add(group);
+    this._clientNames.set(group, clientName);
+    if (!background) {
+      await Promise.all([
+        chrome.tabs.update(tabs[0].id, { active: true }),
+        chrome.windows.update(tabs[0].windowId, { focused: true })
+      ]).catch(() => {
+      });
+    }
+    return tabs[0];
   }
   // rechrome: a session that opens again gets the tabs its lost connection left waiting. When the
   // earlier connection of the same session is still up, it goes first. A second page for the same
@@ -1635,20 +1938,24 @@ class PlaywrightExtension {
     }
     return await this._ownedTabs.takeBack(session);
   }
-  // rechrome: `rech session leftovers` opened this page. It gets no tab to drive, only answers.
+  // rechrome: what `rech session leftovers` connects for. It gets no tab to drive, only answers. Without a link to
+  // the daemon, it opened the connect page for this.
   async _listLeftovers(connection, selectorTabId) {
-    const behind = await this._frontTabs.before(selectorTabId);
-    await this._frontTabs.giveBack(selectorTabId);
-    connection.onclose = () => void chrome.tabs.remove(selectorTabId).catch(() => {
-    });
-    if (connection.closed)
-      return connection.onclose();
+    let behind;
+    if (selectorTabId !== void 0) {
+      behind = await this._frontTabs.before(selectorTabId);
+      await this._frontTabs.giveBack(selectorTabId);
+      connection.onclose = () => void chrome.tabs.remove(selectorTabId).catch(() => {
+      });
+      if (connection.closed)
+        return connection.onclose();
+    }
     connection.oncommand = async (method, { close }) => {
       if (method !== "rechrome.leftovers")
         throw new Error(`Unknown method: ${method}`);
       return await this._ownedTabs.leftovers(selectorTabId, behind, close);
     };
-    connection.didInitialize([{ version: chrome.runtime.getManifest().version, leftovers: true }]);
+    connection.didInitialize([{ version: workerVersion(), leftovers: true }]);
   }
   async _getTabs() {
     const tabs = await chrome.tabs.query({});

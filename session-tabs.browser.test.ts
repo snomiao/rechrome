@@ -11,13 +11,14 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/p
 import { spawn } from "child_process";
 import { randomBytes } from "crypto";
 import { join } from "path";
+import { ExtensionLinks } from "./extension-link.ts";
 import { provisionExtensionToken } from "./rechrome.ts";
 
 const REPO = import.meta.dir;
 const CLI = join(REPO, "vendor/playwright-cli/playwright-cli.js");
 const PW = join(REPO, "vendor/playwright-cli/node_modules/playwright-core");
 const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"; // fixed by extension/manifest.json "key"
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const enabled = process.env.RECH_TEST_TAB_LEAK === "1" && existsSync(CLI) && existsSync(PW);
 const cleanups: Array<() => unknown> = [];
 afterAll(async () => { for (const c of cleanups.reverse()) { try { await c(); } catch {} } });
@@ -37,26 +38,37 @@ async function cdp(target: { webSocketDebuggerUrl: string }, method: string, par
   } finally { ws.close(); }
 }
 
-async function startBrowser(root: string) {
+/** Newer versions (159) forget an extension at the next start that came over the debugging port, unlike one loaded by hand. */
+function willForget(profile: string): boolean {
+  const INSTALLED_VIA_CDP = 1 << 15;
+  return ["Preferences", "Secure Preferences"].some(file => {
+    try { return !!(JSON.parse(readFileSync(join(profile, file), "utf8")).extensions.settings[EXTENSION_ID].creation_flags & INSTALLED_VIA_CDP); } catch { return false; }
+  });
+}
+
+/** `before`: the same browser, started again with the tabs that it had. */
+async function startBrowser(root: string, before?: { token: string }) {
   const { chromium } = await import(PW);
   const bin: string = chromium.executablePath();
   if (!existsSync(bin)) throw new Error(`no Chromium at ${bin}: bunx playwright install chromium`);
   const dist = join(root, "extension");
-  cpSync(join(REPO, "extension"), dist, { recursive: true }); // a disposable copy
+  if (!before) cpSync(join(REPO, "extension"), dist, { recursive: true }); // a disposable copy
   const userDataDir = join(root, "ud");
-  const token = randomBytes(32).toString("base64url");
-  await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token });
+  const token = before?.token ?? randomBytes(32).toString("base64url");
+  if (!before) await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token });
   rmSync(join(userDataDir, "DevToolsActivePort"), { force: true }); // the provisioning browser's
   const proc = spawn(bin, [
     `--user-data-dir=${userDataDir}`, "--profile-directory=qa",
     "--enable-unsafe-extension-debugging", "--remote-debugging-pipe", "--disable-field-trial-config", "--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
     "--password-store=basic", "--use-mock-keychain", ...(process.platform === "linux" ? ["--no-sandbox"] : []),
-    "about:blank#unrelated",
+    ...(before && willForget(join(userDataDir, "qa")) ? [`--load-extension=${dist}`] : []),
+    before ? "--restore-last-session" : "about:blank#unrelated",
   ], { detached: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   // Its own process group: the cleanup can only ever reach this browser.
   cleanups.push(() => { try { process.kill(-proc.pid!, "SIGKILL"); } catch {} });
+  const command = (method: string, params: object = {}) => (proc.stdio[3] as any).write(`${JSON.stringify({ id: 1, method, params })}\0`);
   // Like "Load unpacked": one loaded with --load-extension does not come back from a reload.
-  (proc.stdio[3] as any).write(`${JSON.stringify({ id: 1, method: "Extensions.loadUnpacked", params: { path: dist } })}\0`);
+  if (!before) command("Extensions.loadUnpacked", { path: dist });
   let port = 0;
   for (let i = 0; i < 100 && !port; i++) {
     try { port = Number(readFileSync(join(userDataDir, "DevToolsActivePort"), "utf8").split("\n")[0]); } catch {}
@@ -80,7 +92,9 @@ async function startBrowser(root: string) {
   const show = async (t: Target) => { await fetch(`http://127.0.0.1:${port}/json/activate/${t.id}`); };
   const pages = async () => (await targets()).filter(t => t.type === "page").map(t => t.url).sort();
   const open = async (url: string) => (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json() as Promise<Target>;
-  return { userDataDir, token, port, pages, open, page, show, worker };
+  /** As its user quits it. */
+  const quit = async () => { const gone = new Promise(resolve => proc.once("exit", resolve)); command("Browser.close"); await gone; };
+  return { userDataDir, token, port, pages, open, page, show, worker, quit };
 }
 
 async function startHost(root: string, browser: Awaited<ReturnType<typeof startBrowser>>, env: Record<string, string>, profiles: "*" | string[] = ["qa"]) {
@@ -90,6 +104,8 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
     import { join } from "path";
     const args = process.argv.slice(2);
     const userDataDir = args.find(a => a.startsWith("--user-data-dir="))!.slice(16);
+    // --no-startup-window: the profile is to be loaded, and here it always is. Chrome shows nothing then.
+    if (args.at(-1)!.startsWith("--")) process.exit();
     const port = readFileSync(join(userDataDir, "DevToolsActivePort"), "utf8").split("\\n")[0];
     appendFileSync(${JSON.stringify(join(root, "launches.log"))}, String(Date.now()) + "\\n");
     await fetch("http://127.0.0.1:" + port + "/json/new?" + encodeURIComponent(args.at(-1)!), { method: "PUT" });
@@ -116,14 +132,20 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
     RECH_NO_CLIENT_DAEMON: "1", // no background client helper left behind
     ...env,
   };
-  const daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-  cleanups.push(() => daemon.kill());
-  for (let i = 0; i < 100; i++) {
-    if (await fetch(`http://127.0.0.1:${port}/ping`, { headers: { Authorization: `Bearer ${listener.key}` } }).then(r => r.ok).catch(() => false)) break;
-    await Bun.sleep(100);
-  }
+  let daemon: Bun.Subprocess | undefined;
+  const stop = async () => { daemon?.kill(); await daemon?.exited; };
+  const restart = async () => {
+    await stop();
+    daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    for (let i = 0; i < 100; i++) {
+      if (await fetch(`http://127.0.0.1:${port}/ping`, { headers: { Authorization: `Bearer ${listener.key}` } }).then(r => r.ok).catch(() => false)) break;
+      await Bun.sleep(100);
+    }
+  };
+  cleanups.push(() => daemon?.kill());
+  await restart();
   const run = async (...args: string[]) => {
-    const profile = args[0] === "session" ? [] : ["--profile", "qa"];
+    const profile = ["session", "status"].includes(args[0]!) ? [] : ["--profile", "qa"];
     const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...profile, ...args], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     const pid = Number(/opened with pid (\d+)/.exec(stdout)?.[1]);
@@ -138,7 +160,9 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
   const daemonLog = () => readdirSync(join(root, ".rechrome", "logs")).map(f => readFileSync(join(root, ".rechrome", "logs", f), "utf8")).join("");
   /** Opens a session whose process then dies, as in a crash. */
   const openAndLose = async (session: string, url: string) => { const { pid } = await run(`-s=${session}`, "open", url); process.kill(pid, "SIGKILL"); };
-  return { rech, run, openAndLose, daemonLog };
+  /** How often Chrome was started with an address, which puts it in front of whatever the user is doing. */
+  const launches = () => existsSync(join(root, "launches.log")) ? readFileSync(join(root, "launches.log"), "utf8").trim().split("\n").length : 0;
+  return { rech, run, openAndLose, daemonLog, restart, stop, launches };
 }
 
 let explain: () => Promise<string> = async () => "";
@@ -288,4 +312,100 @@ test.skipIf(!enabled)("tabs left behind are found and closed, and only rech's (#
   expect(open).toContain(url("/live"));
   expect(open).toContain(url("/users-own-tab"));
   expect(await h.rech("-s=live", "tab-list")).toContain("/live");
+}, 240_000);
+
+/** A browser whose extension has its link to the daemon: from the first session, which starts Chrome. */
+async function startLinked(env: Record<string, string> = {}) {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const url = site();
+  const browser = await startBrowser(root);
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all", ...env }, "*");
+  const explainWith = (by: { pages: () => Promise<string[]> }) => { explain = async () => `tabs: ${JSON.stringify(await by.pages())}\n${h.daemonLog().split("\n").filter(l => /link|session/.test(l)).slice(-25).join("\n")}`; };
+  explainWith(browser);
+  const before = await browser.pages();
+  const ups = () => h.daemonLog().split(" is up (extension ").length - 1;
+  const linked = (times: number) => until(`link number ${times}`, () => ups() >= times);
+  const only = (what: string, ...open: string[]) => until(what, async () => JSON.stringify(await browser.pages()) === JSON.stringify([...before, ...open.map(url)].sort()));
+  await h.rech("-s=first", "open", url("/first"));
+  // On a busy computer it takes two starts: the relay tries again after 12 seconds.
+  const started = h.launches();
+  expect(started).toBeGreaterThan(0);
+  await linked(1);
+  return { ...h, root, url, browser, ups, linked, only, started, explainWith };
+}
+
+test.skipIf(!enabled)("only the first session starts Chrome, the others open over the link to the daemon (#186)", async () => {
+  const h = await startLinked({ RECH_TAB_GRACE: "30000" });
+  expect(await h.rech("status")).toMatch(/link: +qa \(extension [\d.]+\)/);
+
+  // Several at once. Each has its own tab, and there is no page left of how they connected.
+  await Promise.all(["a", "b", "c"].map(name => h.rech(`-s=${name}`, "open", h.url(`/${name}`))));
+  await h.only("a tab each", "/first", "/a", "/b", "/c");
+  expect(await h.rech("-s=b", "eval", "() => location.pathname")).toContain("/b");
+  await h.rech("-s=b", "close");
+  await h.only("one closed", "/first", "/a", "/c");
+
+  // A session that was lost gets its tab back this way too.
+  await h.openAndLose("lost", h.url("/lost"));
+  const tab = (await h.browser.page(h.url("/lost")))!;
+  expect((await h.run("-s=lost", "open")).stderr).toContain("it has its tab back");
+  expect((await h.browser.page(h.url("/lost")))?.id).toBe(tab.id);
+  expect(JSON.parse(await h.rech("session", "leftovers", "--profile", "qa", "--json")).tabs).toEqual([]);
+  expect(h.launches()).toBe(h.started);
+}, 240_000);
+
+test.skipIf(!enabled)("over the link, the extension reloads itself for a newer version, and the session keeps its tabs (#186)", async () => {
+  const h = await startLinked(), token = h.browser.token;
+  await h.rech("-s=first", "tab-new", h.url("/second"));
+  // In the daemon's place, with its port and its keys.
+  await h.stop();
+  const links = new ExtensionLinks({ file: join(h.root, ".rechrome", "extension-link.json"), tokens: async () => [token], log: () => {} });
+  cleanups.push(() => links.stop());
+  links.start();
+  await until("the link to this test", () => !!links.status(token));
+  const { version } = links.status(token)!, newer = "9.9.9";
+  expect(await links.reload(token, newer)).toBe(`Version ${version} is in the folder`);
+  // As an update leaves it there, the manifest last.
+  for (const file of ["lib/background.mjs", "manifest.json"]) {
+    const path = join(h.root, "extension", file), text = readFileSync(path, "utf8");
+    expect(text).toContain(`"${version}"`);
+    await writeFile(path, text.replaceAll(`"${version}"`, `"${newer}"`));
+  }
+  expect(await links.reload(token, newer)).toBeUndefined();
+  expect(links.status(token)).toMatchObject({ version: newer, manifest: newer });
+  links.stop();
+  await h.restart();
+  await h.linked(2);
+  expect((await h.run("-s=first", "open")).stderr).toContain("it has its 2 tabs back");
+  await h.only("both tabs", "/first", "/second");
+  expect(h.launches()).toBe(h.started);
+}, 240_000);
+
+test.skipIf(!enabled)("the link to the daemon comes back after a restart of either (#186)", async () => {
+  const h = await startLinked();
+  await h.restart();
+  await h.rech("-s=a", "open", h.url("/a"));
+  expect(await h.rech("-s=first", "eval", "() => location.pathname")).toContain("/first");
+
+  const ups = h.ups();
+  await cdp((await h.browser.worker())!, "Runtime.evaluate", { expression: "setTimeout(() => chrome.runtime.reload(), 50)" });
+  await h.linked(ups + 1);
+  await h.rech("-s=b", "open", h.url("/b"));
+  expect(await h.browser.pages()).toContain(h.url("/b"));
+  expect(h.launches()).toBe(h.started);
+}, 240_000);
+
+test.skipIf(!enabled)("after a restart of Chrome, the link is back, and its sessions' tabs are left behind (#186)", async () => {
+  const h = await startLinked();                                      // this one came through the connect page
+  await h.browser.open(h.url("/users-own-tab"));                      // loaded by the time Chrome quits, or it wouldn't come back
+  await h.rech("-s=linked", "open", h.url("/linked"));
+  await h.browser.quit();
+  const browser = await startBrowser(h.root, h.browser);
+  h.explainWith(browser);
+  await until("the tabs that Chrome brings back", async () => (await browser.pages()).filter(u => u.startsWith(h.url("/"))).length === 3);
+  await h.linked(2);
+  const list = JSON.parse(await h.rech("session", "leftovers", "--profile", "qa", "--json"));
+  expect(list.tabs.map((t: { url: string }) => t.url).sort()).toEqual([h.url("/first"), h.url("/linked")]);
+  expect(h.launches()).toBe(h.started);
 }, 240_000);

@@ -391,7 +391,7 @@ function shownTab(tab: LeftoverTab, mask: (s: string) => string): LeftoverTab {
  * needed: this listens on a loopback port and opens the extension's connect page, which connects
  * back the way it does for a session. Neither the answer nor an error holds a secret.
  */
-export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void; close?: "all" | number[]; timeoutMs?: number; answerMs?: number }): Promise<Leftovers> {
+export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void | Promise<void>; close?: "all" | number[]; timeoutMs?: number; answerMs?: number }): Promise<Leftovers> {
   const mask = (s: string) => o.token ? s.replaceAll(o.token, "[redacted:extension-token]") : s;
   const path = `/extension/${crypto.randomUUID()}`;
   let settle!: { resolve: (value: Leftovers) => void; reject: (error: Error) => void };
@@ -428,7 +428,7 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
     url.searchParams.set("expires", String(Date.now() + 30_000));
     url.searchParams.set("rech", JSON.stringify({ task: "leftovers" }));
     url.searchParams.set("token", o.token);
-    o.openPage(url.href);
+    await o.openPage(url.href);
     const { tabs, report } = await done;
     return { tabs: tabs.map(tab => shownTab(tab, mask)), report };
   } catch (error) {
