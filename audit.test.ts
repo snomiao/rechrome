@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { adminEvents, appendAudit, auditArgs, linesBackward, maskUrl, pageUrlOf, parseAuditQuery, readAudit, shareEvents, transportOf, whyOf, AUDIT_MAX_BYTES } from "./audit.ts";
+import { adminEvents, appendAudit, auditArgs, linesBackward, maskAddresses, maskUrl, pageUrlOf, parseAuditQuery, readAudit, shareEvents, transportOf, whyOf, AUDIT_MAX_BYTES } from "./audit.ts";
 import { createShare, redeemInvite, updateShares, type ShareConfig } from "./shares.ts";
 import { createGrant, emptyAdmin, redeemGrant, updateAdmin } from "./admin.ts";
 import { bearerOf, newToken } from "./secret.ts";
@@ -47,6 +47,12 @@ test("non-secret arguments stay readable: refs, keys, safe options; URLs lose qu
   expect(maskUrl("about:blank")).toBe("about:blank");
   expect(maskUrl("https://example.com/a/b")).toBe("https://example.com/a/b");
   expect(maskUrl("https://example.com/?flag")).toBe("https://example.com/?…");
+});
+
+test("addresses inside a text are masked, with or without their scheme; the text around them stays", () => {
+  expect(maskAddresses('Cannot access "https://u:pw@example.com/a?token=abc#frag" now')).toBe('Cannot access "https://…@example.com/a?token=…#…" now');
+  expect(maskAddresses("example.com/cb?code=abc&state=def#access_token=ghi")).toBe("example.com/cb?code=…&state=…#access_token=…");
+  expect(maskAddresses("What? 1 + 1 = 2; a = b & c")).toBe("What? 1 + 1 = 2; a = b & c");
 });
 
 test("the page URL comes from the CLI's own ### Page section, masked", () => {

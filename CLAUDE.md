@@ -54,6 +54,11 @@ predictability contract: a human can tell which browser they're driving from whe
     test with `--disable-field-trial-config`.
   - A page that doesn't answer is not a page nobody typed in: it may only be slow. `_wasTypedIn` returns
     `undefined` for that, and only a page that stays silent through `PATIENCE_MS` counts as hung.
+  - A check is only good right before the tab goes: closing the others takes seconds, and meanwhile a session
+    comes back or the user turns to the tab. `_closeOne` asks again when a tab's turn comes, then checks and
+    marks it (`_going`) in one tick, and `takeBack` takes its tabs in one tick too. No `await` in between.
+  - What `leftovers` returns about a tab goes through `shownTab`, errors through `shownText` (`session-tabs.ts`):
+    the connect page's address holds the extension's token, and Chrome shows an address as the title of a page without one.
 - **The relay handles one message per task** (`ExtensionConnection` in the fork's `cdpRelay.ts`). `ws` emits
   messages that arrive together in one go, and there events overtook answers: Playwright then dropped the
   script contexts of a page that was already loaded (a popup, a tab taken back), and every script in it hung

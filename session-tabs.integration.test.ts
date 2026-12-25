@@ -7,7 +7,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
-import { join } from "path";
+import { dirname, join } from "path";
 
 const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const cleanups: Array<() => unknown> = [];
@@ -201,7 +201,8 @@ async function startHost(env: Record<string, string>, opts: { modern?: boolean; 
   /** Kill a session's browser process, as a crash would: its tabs stay. */
   const kill = (session: string) => process.kill(JSON.parse(readFileSync(join(root, "state", `${session}.json`), "utf8")).pid, "SIGKILL");
   const audit = () => readFileSync(join(root, ".rechrome", "audit.jsonl"), "utf8");
-  return { rech, cli, browser, daemonLog, lastSession, tabsOf, until, kill, audit };
+  const api = async (path: string, body: object) => (await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { Authorization: `Bearer ${listener.key}` }, body: JSON.stringify(body) })).text();
+  return { root, api, rech, cli, browser, daemonLog, lastSession, tabsOf, until, kill, audit };
 }
 
 test("ending a session closes its tabs: rech close, --keep-tabs, the idle reaper, and session prune", async () => {
@@ -428,4 +429,58 @@ test("tabs that are to stay open: the extension is told, or keeps no list at all
   expect(closed.code).toBe(3);
   expect(closed.stderr).toContain("its tabs may still be open: RECH_TAB_GRACE is 0. Close them in Chrome.");
   expect(closed.stderr).not.toContain("to open the session");         // the hint for a session that is not open
+}, 60_000);
+
+// A stand-in for Chrome that is given the extension's connect page and answers as the extension would.
+const FAKE_CHROME = String.raw`#!/usr/bin/env bun
+import { readFileSync } from "fs";
+const page = new URL(process.argv.at(-1));
+const answer = JSON.parse(readFileSync(import.meta.dir + "/answer.json", "utf8").replaceAll("CONNECT_PAGE", page.href));
+const ws = new WebSocket(page.searchParams.get("mcpRelayUrl"));
+ws.onopen = () => ws.send(JSON.stringify({ method: "extension.initialized", params: [{ version: "0.2.4", leftovers: true }] }));
+ws.onmessage = e => {
+  const { id, params: [{ close }] } = JSON.parse(e.data);
+  const tabs = answer.tabs?.map(t => close ? { ...t, closed: !t.inUse } : t);
+  ws.send(JSON.stringify({ id, ...(answer.error ? { error: answer.error } : { result: { tabs, ...(close ? { report: { total: tabs.length, closed: 1, failed: 0, visible: 1, blanked: false } } : {}) } }) }));
+};
+ws.onclose = () => process.exit(0);
+setTimeout(() => process.exit(1), 20_000);
+`;
+
+test("tabs left behind: neither the API nor the CLI shows what their addresses and titles hold (#184)", async () => {
+  const bin = await mkdtemp("/tmp/rst-");
+  cleanups.push(() => rm(bin, { recursive: true, force: true }));
+  await writeFile(join(bin, "chrome.ts"), FAKE_CHROME, { mode: 0o755 });
+  const h = await startHost({ PLAYWRIGHT_MCP_EXECUTABLE_PATH: join(bin, "chrome.ts"), PATH: `${dirname(process.execPath)}:${process.env.PATH}` }, { profiles: "*" });
+  const secrets = /synthetic|token-QA|mcpRelayUrl/;
+  const answer = (a: object) => writeFile(join(bin, "answer.json"), JSON.stringify(a));
+  await answer({ tabs: [
+    { id: 11, url: "CONNECT_PAGE", title: "CONNECT_PAGE", inUse: true },
+    { id: 12, url: "https://a.test/cb?code=synthetic-code#access_token=synthetic-token", title: "See https://b.test/?key=synthetic-key", inUse: false },
+  ] });
+  const shown = [
+    { id: 11, url: `chrome-extension://${"a".repeat(32)}/connect.html`, title: "" },
+    { id: 12, url: "https://a.test/cb?code=…#…", title: "See https://b.test/?key=…" },
+  ];
+
+  const listed = await h.api("/sessions/leftovers", { profile: "qa" });
+  expect(listed).not.toMatch(secrets);
+  expect(JSON.parse(listed)).toMatchObject({ profile: "qa", tabs: shown });
+  const json = await h.rech("session", "leftovers", "--json");
+  expect(json.code).toBe(0);
+  expect(JSON.parse(json.stdout)).toMatchObject({ profile: "qa", tabs: shown, closed: 0, left: 2 });
+  const table = await h.rech("session", "leftovers");
+  expect(table.stdout).toContain("https://a.test/cb?code=…#…");
+  const closed = await h.rech("session", "leftovers", "--close");
+  expect(closed.code).toBe(3);
+  expect(closed.stdout).toContain("Closed 1 of 2. Somebody may be using the rest. To close them too: rech session leftovers 11 --close");
+
+  await answer({ error: 'Cannot access "CONNECT_PAGE" or https://a.test/?code=synthetic-code' });
+  const refused = await h.api("/sessions/leftovers", { profile: "qa" });
+  expect(JSON.parse(refused).stderr).toContain("Cannot access");
+  const failed = await h.rech("session", "leftovers", "--json");
+  expect(failed.code).not.toBe(0);
+  expect(failed.stderr).toContain("Cannot access");
+  for (const out of [json, table, closed, failed]) expect(out.stdout + out.stderr).not.toMatch(secrets);
+  expect(refused + h.daemonLog()).not.toMatch(secrets);
 }, 60_000);

@@ -107,6 +107,11 @@ export function maskUrl(url: string): string {
   return `${u.slice(0, q)}?${query}${frag}`;
 }
 
+/** Free text (a page's title, an error) with every address in it masked, also one without its scheme. */
+export const maskAddresses = (text: string): string => String(text)
+  .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"<>]+/gi, url => maskUrl(url))
+  .replace(/([?&#;][^\s=&?#;]{1,64}=)[^\s&#"<>]+/g, "$1…");
+
 const looksLikeUrl = (s: string) => /^[a-z][a-z0-9+.-]*:\/\/\S/i.test(s);
 const clip = (s: string, n: number) => [...s].length > n ? [...s].slice(0, n).join("") + "…" : s;
 

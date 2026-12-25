@@ -18,6 +18,7 @@
 
 import { createHash } from "crypto";
 import { connect } from "net";
+import { maskAddresses, maskUrl, scrub } from "./audit.ts";
 import { daemonSessionSockets, sessionSocketCandidates, socketRequest } from "./fill-secret.ts";
 
 /**
@@ -312,17 +313,39 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
 export type LeftoverTab = { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse: boolean; closed?: boolean };
 export type Leftovers = { tabs: LeftoverTab[]; report?: { total: number; closed: number; failed: number; visible: number; blanked: boolean } };
 
+/** An extension's own pages by their path only: the connect page's address holds the extension's token. */
+const stripExtensionPages = (s: string) => s.replace(/(\bchrome-extension:\/\/[^\s?#"<>]*)[?#][^\s"<>]*/gi, "$1");
+const shownText = (s: string, mask: (s: string) => string) => scrub(maskAddresses(stripExtensionPages(s)), mask);
+
+/**
+ * A tab as it may be shown: known fields only, the address without its parameter values, and no title
+ * that is just the address again (Chrome's title for a page without one).
+ */
+function shownTab(tab: LeftoverTab, mask: (s: string) => string): LeftoverTab {
+  const raw = String(tab.url ?? ""), title = String(tab.title ?? "");
+  const url = raw.startsWith("data:") ? raw.replace(/,.*/s, ",…") : maskUrl(stripExtensionPages(raw));
+  let host = "";
+  try { host = new URL(raw).host; } catch { /* no address yet */ }
+  const isAddress = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:data|blob|about|view-source):\S)/i.test(title)
+    || !!host && title.startsWith(host) && /^(?:$|[/?#])/.test(title.slice(host.length));
+  return {
+    id: Number(tab.id), url: scrub(url, mask), title: isAddress ? "" : shownText(title, mask),
+    openedAt: tab.openedAt, lastUsedAt: tab.lastUsedAt, inUse: !!tab.inUse, closed: tab.closed,
+  };
+}
+
 /**
  * Asks the extension for the tabs rech provably opened that belong to no session, and has it close
  * them (`close`: tab ids, or "all" but one the user has in front or in DevTools). No session is
  * needed: this listens on a loopback port and opens the extension's connect page, which connects
- * back the way it does for a session.
+ * back the way it does for a session. Neither the answer nor an error holds a secret.
  */
-export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void; close?: "all" | number[]; timeoutMs?: number }): Promise<Leftovers> {
+export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void; close?: "all" | number[]; timeoutMs?: number; answerMs?: number }): Promise<Leftovers> {
+  const mask = (s: string) => o.token ? s.replaceAll(o.token, "[redacted:extension-token]") : s;
   const path = `/extension/${crypto.randomUUID()}`;
   let settle!: { resolve: (value: Leftovers) => void; reject: (error: Error) => void };
   const done = new Promise<Leftovers>((resolve, reject) => { settle = { resolve, reject }; });
-  const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Reload it at chrome://extensions, then try again"));
+  const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Run `rech setup` for this profile, which copies the new extension, reload it at chrome://extensions, then try again"));
   let ownTab: number | undefined;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -333,14 +356,18 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
         try { m = JSON.parse(String(data)); } catch { return; }
         if (m.method === "chrome.tabs.onCreated") ownTab = m.params?.[0]?.id; // an older extension offers its page as a tab
         else if (m.method === "extension.initialized") {
-          if (m.params?.[0]?.leftovers) ws.send(JSON.stringify({ id: 1, method: "rechrome.leftovers", params: [{ close: o.close }] }));
-          else { if (ownTab !== undefined) ws.send(JSON.stringify({ id: 2, method: "chrome.tabs.remove", params: [ownTab] })); setTimeout(tooOld, 300); }
+          if (m.params?.[0]?.leftovers) {
+            ws.send(JSON.stringify({ id: 1, method: "rechrome.leftovers", params: [{ close: o.close }] }));
+            // It looks at every tab in the profile, and closes them one by one. (serve drops a request after 150 s.)
+            clearTimeout(timer);
+            timer = setTimeout(() => settle.reject(new Error(`the extension is not done yet${o.close ? ". It may still be closing tabs" : ""}: list them again in a while`)), o.answerMs ?? 140_000);
+          } else { if (ownTab !== undefined) ws.send(JSON.stringify({ id: 2, method: "chrome.tabs.remove", params: [ownTab] })); setTimeout(tooOld, 300); }
         } else if (m.id === 1) m.error ? settle.reject(new Error(m.error)) : settle.resolve(m.result);
       },
       close() { settle.reject(new Error("the extension closed the connection")); },
     },
   });
-  const timer = setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
+  let timer = setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
   try {
     const url = new URL(`chrome-extension://${o.extensionId}/connect.html`);
     url.searchParams.set("mcpRelayUrl", `ws://127.0.0.1:${server.port}${path}`);
@@ -351,7 +378,10 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
     url.searchParams.set("rech", JSON.stringify({ task: "leftovers" }));
     url.searchParams.set("token", o.token);
     o.openPage(url.href);
-    return await done;
+    const { tabs, report } = await done;
+    return { tabs: tabs.map(tab => shownTab(tab, mask)), report };
+  } catch (error) {
+    throw new Error(shownText(error instanceof Error ? error.message : String(error), mask));
   } finally {
     clearTimeout(timer);
     server.stop(true); // the extension closes its page when the connection ends

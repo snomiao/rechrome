@@ -383,7 +383,7 @@ describe("leftoverTabs", () => {
   test("an older extension would start a session: its page is closed, and the answer says what to do", async () => {
     const commands: any[] = [];
     const asked = leftoverTabs({ extensionId: "a".repeat(32), token, openPage: extension({}, m => commands.push(m)) });
-    await expect(asked).rejects.toThrow("Reload it at chrome://extensions");
+    await expect(asked).rejects.toThrow(/Run `rech setup` .* reload it at chrome:\/\/extensions/);
     expect(commands).toEqual([{ id: 2, method: "chrome.tabs.remove", params: [99] }]);
   });
 
@@ -393,6 +393,46 @@ describe("leftoverTabs", () => {
     const failing = await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: extension({ leftovers: true }, (m, ws) => ws.send(JSON.stringify({ id: m.id, error: "no such tab" }))) }).catch(e => String(e));
     expect(failing).toContain("no such tab");
     expect(silent + failing).not.toContain(token);
+  });
+
+  // Every secret here is made up, and holds the word "synthetic" so that one check finds them all.
+  test("addresses and titles come without their secrets", async () => {
+    const connect = `chrome-extension://${"a".repeat(32)}/connect.html?mcpRelayUrl=ws%3A%2F%2F127.0.0.1%3A1%2Fsynthetic&token=${token}`;
+    const answer = [
+      { url: connect, title: connect },
+      { url: "https://user:synthetic-pw@a.test/cb?code=synthetic-code&page=2#access_token=synthetic-token", title: "Signing in" },
+      { url: "http://a.test/cb?synthetic words", title: "a.test/cb?synthetic words" },          // Chrome's title for a page without one
+      { url: "https://a.test/", title: "Go to https://b.test/r?key=synthetic-key now" },
+      { url: "data:text/html,<p>synthetic", title: "data:text/html,<p>synthetic" },
+      { url: `https://a.test/${token}`, title: `the token is ${token}` },
+      { url: "https://a.test/about", title: "About: us", extra: "synthetic" },
+    ].map((t, i) => ({ id: i, inUse: false, ...t }));
+    const found = await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: extension({ leftovers: true }, (m, ws) => ws.send(JSON.stringify({ id: m.id, result: { tabs: answer } }))) });
+    expect(JSON.stringify(found)).not.toMatch(/synthetic/);
+    expect(JSON.stringify(found)).not.toContain(token);
+    expect(found.tabs.map(t => [t.url, t.title])).toEqual([
+      [`chrome-extension://${"a".repeat(32)}/connect.html`, ""],
+      ["https://…@a.test/cb?code=…&page=…#…", "Signing in"],
+      ["http://a.test/cb?…", ""],
+      ["https://a.test/", "Go to https://b.test/r?key=… now"],
+      ["data:text/html,…", ""],
+      ["https://a.test/[redacted:extension-token]", "the token is [redacted:extension-token]"],
+      ["https://a.test/about", "About: us"],
+    ]);
+  });
+
+  test("errors come without them too, from the extension and from opening the page", async () => {
+    const failing = await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: extension({ leftovers: true }, (m, ws) => ws.send(JSON.stringify({ id: m.id, error: `Cannot access "https://a.test/?code=synthetic" with ${token}` }))) }).catch(e => String(e));
+    expect(failing).toBe('Error: Cannot access "https://a.test/?code=…" with [redacted:extension-token]');
+    const unopened = await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: page => { throw new Error(`cannot open ${page}`); } }).catch(e => String(e));
+    expect(unopened).toContain("cannot open chrome-extension://");
+    expect(unopened).not.toContain(token);
+  });
+
+  test("an extension that is still at work has longer than one that doesn't answer, and is not called missing", async () => {
+    const slow = (ms: number) => extension({ leftovers: true }, (m, ws) => setTimeout(() => ws.send(JSON.stringify({ id: m.id, result: { tabs: [tab] } })), ms));
+    expect(await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: slow(600), timeoutMs: 300 })).toEqual({ tabs: [tab] });
+    await expect(leftoverTabs({ extensionId: "a".repeat(32), token, openPage: slow(600), close: "all", answerMs: 100 })).rejects.toThrow("not done yet. It may still be closing tabs");
   });
 });
 
