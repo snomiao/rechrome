@@ -1104,30 +1104,18 @@ export const EXTENSION_DIST_DIR = join(HOME, ".rechrome", "extension");
 // so we can locate the extension by ID even when the on-disk path differs from what Chrome stored.
 export const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm";
 
-/** Brings ~/.rechrome/extension up to this rech's files. Returns what to tell the user when Chrome must reload it. */
-async function ensureExtensionDistInstalled(): Promise<string | undefined> {
+/** Brings ~/.rechrome/extension up to this rech's files. */
+function ensureExtensionDistInstalled(): void {
   const source = existsSync(BUNDLED_EXTENSION_DIST_DIR)
     ? BUNDLED_EXTENSION_DIST_DIR
     : existsSync(LEGACY_EXTENSION_DIST_DIR)
       ? LEGACY_EXTENSION_DIST_DIR
       : null;
   if (!source) return;
-  const reloadNote = installExtensionDist(source, EXTENSION_DIST_DIR);
-  if (reloadNote) console.log(`      ${reloadNote}`);
-  return reloadNote;
-}
-
-/**
- * Chrome keeps running the extension it loaded, but reads its pages from disk each time one opens. So once
- * files change under an installed extension, new pages meet the old worker until the user reloads it.
- */
-export function installExtensionDist(source: string, dest: string): string | undefined {
-  const before = extensionManifest(dest);
-  if (!syncExtensionDist(source, dest) || !before) return; // nothing changed, or nothing was installed yet
-  const { name, version } = extensionManifest(dest) ?? {};
-  const versions = before.version === version ? `still ${version}, but with changed files` : `${before.version ?? "?"} → ${version}`;
-  return `Extension files updated (${versions}). Reload "${name}" at chrome://extensions in every Chrome profile that has it; `
-    + "until then Chrome runs the old version. Reloading ends the rech sessions open in that profile.";
+  const before = extensionManifest(EXTENSION_DIST_DIR);
+  if (!syncExtensionDist(source, EXTENSION_DIST_DIR) || !before) return; // nothing changed, or nothing was installed yet
+  const version = extensionManifest(EXTENSION_DIST_DIR)?.version;
+  console.log(`      Extension files updated (${before.version === version ? `still ${version}, but with changed files` : `${before.version ?? "?"} → ${version}`})`);
 }
 
 function extensionManifest(dir: string): { name?: string; version?: string } | undefined {
@@ -1141,16 +1129,67 @@ export function syncExtensionDist(source: string, dest: string): boolean {
   // Not by the manifest: workers and pages can change without it.
   let changed = false;
   mkdirSync(dest, { recursive: true });
-  for (const entry of readdirSync(source, { withFileTypes: true })) {
-    const from = join(source, entry.name), to = join(dest, entry.name);
-    if (entry.isDirectory()) {
+  for (const name of readdirSync(source)) {
+    const from = join(source, name), to = join(dest, name);
+    if (statSync(from).isDirectory()) {
       changed = syncExtensionDist(from, to) || changed;
-    } else if (entry.isFile() && (!existsSync(to) || !readFileSync(from).equals(readFileSync(to)))) {
-      cpSync(from, to, { force: true });
+    } else if (!existsSync(to) || !readFileSync(from).equals(readFileSync(to))) {
+      cpSync(from, to, { dereference: true }); // this also replaces a file that is read-only, like the package it came from
       changed = true;
     }
   }
   return changed;
+}
+
+/** What Chrome recorded about an extension in a profile. */
+type ExtensionRecord = {
+  path?: string;
+  state?: number; // 0 = explicitly disabled
+  last_update_time?: string; // when it was loaded or reloaded, in microseconds since 1601
+  service_worker_registration_info?: { version?: string }; // of the worker that Chrome runs
+};
+
+/** Chrome may keep unpacked extensions in either file; Secure Preferences wins when both have the same one. */
+async function extensionRecords(userDataDir: string, profileDir: string): Promise<Record<string, ExtensionRecord>> {
+  const records: Record<string, ExtensionRecord> = {};
+  for (const name of ["Preferences", "Secure Preferences"]) {
+    try {
+      const data = await file(join(userDataDir, profileDir, name)).json();
+      Object.assign(records, data?.extensions?.settings ?? {});
+    } catch {}
+  }
+  return records;
+}
+
+/**
+ * Chrome runs the extension it last loaded, also after a restart, but reads its pages from disk each time one opens.
+ * So once files change, new pages meet the old worker until somebody presses Reload. This is what to tell the user
+ * about the profiles where that is still to be done, going by Chrome's own record of them.
+ */
+export async function extensionReloadNote(dist = EXTENSION_DIST_DIR): Promise<string | undefined> {
+  const [userDataDir, cache, manifest] = [await findChromeUserDataDir(), await readChromeProfileCache(), extensionManifest(dist)];
+  if (!userDataDir || !cache || !manifest) return;
+  const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+  // Not mtime: a copy can keep the original's. Not the folders and dotfiles either: Finder leaves .DS_Store files behind.
+  const files = readdirSync(dist, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && !entry.name.startsWith("."));
+  const changedAt = Math.max(...files.map(entry => statSync(join(entry.parentPath, entry.name)).ctimeMs));
+  const reload: string[] = [], elsewhere: string[] = [];
+  for (const [dir, { user_name, name }] of Object.entries(cache)) {
+    const record = (await extensionRecords(userDataDir, dir))[EXTENSION_ID];
+    if (!record?.path || record.state === 0) continue;
+    const who = `${user_name || name || dir} [${dir}]`;
+    const worker = record.service_worker_registration_info?.version;
+    const loadedAt = Number(record.last_update_time) / 1000 - 11_644_473_600_000;
+    if (real(record.path) !== real(dist)) elsewhere.push(`${who}: ${record.path}`);
+    else if ((worker && worker !== manifest.version) || loadedAt < changedAt) reload.push(who);
+  }
+  const notes: string[] = [];
+  if (reload.length) notes.push(`Reload "${manifest.name}" at chrome://extensions in ${reload.join(", ")}. Until then Chrome runs the old version there, also after a restart. `
+    + "Reloading ends the rech sessions open in that profile.");
+  // Not "remove it first": that would delete the token that this profile is registered with.
+  if (elsewhere.length) notes.push(`These profiles run the extension from another place, so updates don't reach them. Load unpacked ${dist} there, on top of the one it has:\n`
+    + elsewhere.map(line => `  ${line}`).join("\n"));
+  return notes.join("\n") || undefined;
 }
 
 async function findInstalledExtension(
@@ -1169,18 +1208,9 @@ async function findInstalledExtension(
     try { knownPaths.add(realpathSync(p)); } catch {}
   }
   // Read each profile's settings once so we can prioritize stable-ID matches over path fallbacks.
-  const perProfile: Array<{ prof: string; settings: Record<string, any> }> = [];
+  const perProfile: Array<{ prof: string; settings: Record<string, ExtensionRecord> }> = [];
   for (const prof of profiles) {
-    const settings: Record<string, any> = {};
-    // Chrome may store unpacked extensions in either preferences file.
-    // Secure Preferences wins when both contain the same extension.
-    for (const name of ["Preferences", "Secure Preferences"]) {
-      try {
-        const data = await file(join(userDataDir, prof, name)).json();
-        Object.assign(settings, data?.extensions?.settings ?? {});
-      } catch {}
-    }
-    perProfile.push({ prof, settings });
+    perProfile.push({ prof, settings: await extensionRecords(userDataDir, prof) });
   }
   // Pass 1: stable ID match (manifest `key` set, path-independent). This must win over any path
   // fallback so a stale legacy install sitting on a known path can't shadow the current extension.
@@ -3658,7 +3688,9 @@ async function provisionProfile(name: string, opts: { headed?: boolean } = {}): 
   const token = randomBytes(32).toString("base64url");
 
   console.log(`\n[1/3] Provisioning managed profile "${name}"`);
-  await ensureExtensionDistInstalled();
+  ensureExtensionDistInstalled();
+  const reloadNote = await extensionReloadNote();
+  if (reloadNote) console.log(`      ${reloadNote}`);
   console.log(`      user-data-dir: ${userDataDir}`);
   console.log(`      extension:     ${dist}`);
   console.log(`      Launching ${opts.headed ? "headed" : "headless"} Chrome to seed the auth token...`);
@@ -4470,9 +4502,10 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   }
 
   let guide: ReturnType<typeof createSetupGuide> | undefined;
-  let reloadNote: string | undefined;
   async function getExtAndToken(profileDir: string, profileDisplay: string, _profileKey: string, providedToken?: string): Promise<{ extId: string; token: string } | null> {
-    reloadNote = await ensureExtensionDistInstalled() ?? reloadNote;
+    ensureExtensionDistInstalled();
+    const reloadNote = await extensionReloadNote();
+    if (reloadNote) console.log(`      ${reloadNote}`);
     guide?.close();
     guide = createSetupGuide(EXTENSION_DIST_DIR, profileDisplay);
     console.log(`      Live setup guide: ${guide.url}`);
@@ -4606,12 +4639,13 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   await saveTokenEntry(profileEmail, { extensionId: extId, token, profileDir, userDataDir: userDataDir ?? undefined });
   const existingPrefix = prefix !== "/" ? (await readListeners())?.listeners.find(l => l.host === desiredBind && l.profiles !== "*" && normalizePrefix(l.prefix) === prefix) : undefined;
   const exposurePort = opts.port ?? existingPrefix?.port ?? (prefix !== "/" ? port + 1 : port);
-  const exposure = await exposeProfile(profileEmail, desiredBind, exposurePort, prefix);
+  // Setup runs again after updates, so it leaves the profile's other listeners alone unless it is told where to listen.
+  const exposure = opts.listen || opts.port || prefix !== "/" ? await exposeProfile(profileEmail, desiredBind, exposurePort, prefix) : management;
   const tailscaleChoice = listenChoices.find(c => c.kind === "tailscale")?.address;
   rechUrl.hostname = exposure.host;
   rechUrl.port = String(exposure.port);
   rechUrl.username = exposure.key;
-  rechUrl.pathname = prefix;
+  rechUrl.pathname = normalizePrefix(exposure.prefix);
   // Ensure the newly bound listener is live before offering its connection URL.
   let exposed = false;
   for (let i = 0; i < 20; i++) {
@@ -4706,7 +4740,8 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     console.log(`\nDone! Test with:\n  rech open github.com/snomiao`);
   else
     console.error(`\nSetup was saved, but the selected profile did not pass the bridge check. Reload the extension at chrome://extensions and run \`rech setup --profile ${profileEmail}\` again.`);
-  if (reloadNote) console.log(`\n${reloadNote}`); // it scrolled away since step 3
+  const reloadNote = await extensionReloadNote(); // what step 3 said scrolled away, and may be done by now
+  if (reloadNote) console.log(`\n${reloadNote}`);
 }
 
 const SIGNAL_SELFHOST_DOC = "https://github.com/snomiao/rechrome/blob/main/docs/signal-selfhost.md";
