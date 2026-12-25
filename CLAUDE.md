@@ -153,11 +153,13 @@ How a profile gets its auth token and extension, and the platform constraints be
   first load of `status.html`/`connect.html`; random 32-byte base64url). The daemon's token-bypass
   connect compares `?token=` against this value (`extension/src/ui/connect.tsx`).
 - **`rech setup` auto-reads the token** straight from the profile's `Local Storage/leveldb`
-  (`readExtensionTokenFromProfile` in `rechrome.ts`) — read-only, never takes LevelDB's lock, safe while
-  the user's Chrome runs. It anchors on the `auth-token` marker + `\x01`+43-char base64url value
-  shape (LevelDB prefix-compression can split the origin string, so don't match the full origin).
-  Verified to extract the exact registry token for every installed profile. So setup needs **no
-  manual paste**; `--token`/`RECH_TOKEN` still override for headless edge cases.
+  (`readExtensionTokenFromProfile` in `extension-token.ts`) — read-only, never takes LevelDB's lock,
+  safe while the user's Chrome runs. Decode SST prefix-compressed keys, Snappy blocks, and WAL write
+  batches; match the exact extension origin and select the greatest internal sequence number,
+  including deletions. Never restore the old raw `auth-token` byte scan: it picked an obsolete token
+  from `000005.ldb` while missing the current compressed value, causing repeated Invalid token /
+  connection timeouts. Both default and explicit `--profile` clients refresh the registry before
+  connecting. Setup needs **no manual paste**; `--token`/`RECH_TOKEN` still override for headless cases.
 - **Extension install still needs a one-time GUI "Load unpacked"** in the target profile. There is no
   non-GUI install path for the user's real Chrome: Secure Preferences is HMAC-signed (can't forge an
   install entry), and **branded Google Chrome 149+ rejects `--load-extension`** outright (stderr:
@@ -229,12 +231,18 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   effect; the daemon runs the `serve` source directly (no build step). Restarting it does not touch
   Chrome or live browser sessions (macOS and Linux; for Windows see #162).
 - **An installed daemon restarts itself into an update** (`restartWhenQuiet` in `serve.ts`): a trial
-  start in an empty HOME first, then when nobody uses it, through its supervisor's own command
-  (`supervisorRestart`). Never by exiting: oxmgr counts exits and leaves a process stopped after its
-  `--max-restarts` (10 by default). `~/.rechrome/restarting` is there meanwhile, and commands on the
-  same machine wait for it (`waitForRestart`). A checkout's daemon never does this, and the trial must
-  not reach the user's state: anything a starting daemon binds or writes outside HOME needs an off
-  switch there (`trialStart`). Test: `self-restart.integration.test.ts` (`RECH_RESTART_POLL_MS`).
+  start in an empty HOME first, then when nobody uses it (`isQuiet`), through its supervisor's own
+  command (`supervisorRestart`). Never by exiting: oxmgr counts exits and leaves a process stopped after
+  its `--max-restarts` (10 by default). A checkout's daemon never does this. Easy to break:
+  - `~/.rechrome/restarting` is there meanwhile. Commands on the same machine wait for it
+    (`waitForRestart`), and the next daemon reads in it whose the open sessions are. Whatever else only
+    lives in the daemon's memory has to go in there too, or has to hold the restart back in `isQuiet`, as
+    a typed secret does: that never goes to disk.
+  - The trial must not reach the user's state: anything a starting daemon binds or writes outside HOME
+    needs an off switch there (`trialStart`).
+  - Test: `self-restart.integration.test.ts` (`RECH_RESTART_POLL_MS`).
+- **Every pull request runs `bun run test` and the tab tests in a real browser** on GitHub
+  (`.github/workflows/test.yml`). The suite has time limits that a busy Mac misses: believe that run.
 
 ## Driving rech as a client (screenshotting a page)
 
@@ -244,10 +252,10 @@ For an agent that just wants to *use* rech to open/verify a URL in the user's Ch
   from this repo (or `bunx rechrome <cmd>`).
 - **Env:** `PLAYWRIGHT_CLI="bunx playwright-cli" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"`
   (npm `playwright-cli` works when the vendored fork isn't checked out). It auto-loads `RECHROME_URL`
-  from the nearest `.env.local` (walks cwd→root and **overwrites** `process.env`, so a URL passed on the
-  CLI is ignored — edit the file).
-- **`bun rechrome.ts status` first.** "bearer key rejected" = the `<KEY>@host` userinfo rotated (it does so
-  every Mac serve restart) → ask the user for a fresh `RECHROME_URL`; can't SSH into the Mac.
+  from the nearest `.env.local` (walks cwd→root). Explicit environment variables win over files,
+  so `RECHROME_URL='http://KEY@host:13775' bun rechrome.ts status` overrides the saved URL.
+- **`bun rechrome.ts status` first.** "bearer key rejected" = the `<KEY>@host` in the URL is an old one (it
+  survives restarts, but `rech listener rotate-key` and a new setup change it) → ask the user for a fresh `RECHROME_URL`.
 - **Commands:** `open <url>` · `screenshot [--full-page] [--filename x.png]` · `resize <w> <h>` ·
   `eval "() => …"` (add `--wait none` when it only reads) · `upload <file> [--into <ref> | --drop <ref> | --paste [<ref>]]` (an image into a
   picker/file input/drop zone/editor; `--into <button ref>` clicks the "add image" button and fills

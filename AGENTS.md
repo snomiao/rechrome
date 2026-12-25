@@ -206,6 +206,11 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
 - **The connect flow has two paths: token-bypass and Allow-click.** The daemon uses **token-bypass**
   (auto-connect, no UI click). A test that only drives the Allow-click path (`clickAllowAndSelect`)
   misses bypass-only bugs — cover token-bypass explicitly.
+- **The npm tarball's CLI (`vendor/`) is unpacked from the committed `vendor-src/`**, which must be
+  built from the pinned submodules: `vendor-src/SOURCE` records the commits, and release CI fails
+  (`scripts/check-vendor-src.sh`) on a mismatch. The weekly `refresh-vendor.yml` bumps the pins to
+  the forks' main + rebuilds + opens a PR when a fork moved. Bumping a pin by hand? Also run
+  `scripts/build-playwright.sh && scripts/refresh-vendor-src.sh` (or trigger the workflow).
 - **macOS TCC: a launchd/oxmgr-started serve cannot read `~/Library/Application Support/Google/Chrome`**
   (EPERM on Local State and the profile's leveldb) unless its bun binary has Full Disk Access; a
   Terminal/agent-started one inherits the grant. The relay's install check then reports a misleading
@@ -214,9 +219,30 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   (never TCC-guarded), not Local State. Reproduce with a throwaway LaunchAgent on another port and a fake
   `HOME` (symlink its `Library/Application Support/Google/Chrome` to the real one); never bind 13775.
   See `docs/macos-daemon.md`.
+- **serve sends most commands to the session's process itself** (`runOnSession` in `serve.ts`), parsed by the vendored CLI's
+  own `sessionRequest()`. The CLI is started only for its own commands (`open`, `close`, …), a session that isn't open, and
+  mistakes, which it explains. Both ways must behave the same: `run-on-session.test.ts` compares them for every command.
+- **A snapshot file is on disk before anybody looked for passwords in it.** So `/files/` serves a text file at once only when
+  the command that wrote it has scanned it (`checkedFiles` in `serve.ts`) and the session says that the file is its own
+  (`wrote`, `ownFiles` in the fork's `response.ts`). Anything else waits for the commands in flight, never for later ones: that
+  starved downloads until the client saw ECONNRESET. A failed download fails the command only when the file is its purpose
+  (`wantsFile` in `editor-input.ts`, and its Rust copy).
 - **A daemon (`serve`) change needs the daemon restarted** (`oxmgr restart rechrome`) to take
   effect; the daemon runs the `serve` source directly (no build step). Restarting it does not touch
-  Chrome or live browser sessions.
+  Chrome or live browser sessions (macOS and Linux; for Windows see #162).
+- **An installed daemon restarts itself into an update** (`restartWhenQuiet` in `serve.ts`): a trial
+  start in an empty HOME first, then when nobody uses it (`isQuiet`), through its supervisor's own
+  command (`supervisorRestart`). Never by exiting: oxmgr counts exits and leaves a process stopped after
+  its `--max-restarts` (10 by default). A checkout's daemon never does this. Easy to break:
+  - `~/.rechrome/restarting` is there meanwhile. Commands on the same machine wait for it
+    (`waitForRestart`), and the next daemon reads in it whose the open sessions are. Whatever else only
+    lives in the daemon's memory has to go in there too, or has to hold the restart back in `isQuiet`, as
+    a typed secret does: that never goes to disk.
+  - The trial must not reach the user's state: anything a starting daemon binds or writes outside HOME
+    needs an off switch there (`trialStart`).
+  - Test: `self-restart.integration.test.ts` (`RECH_RESTART_POLL_MS`).
+- **Every pull request runs `bun run test` and the tab tests in a real browser** on GitHub
+  (`.github/workflows/test.yml`). The suite has time limits that a busy Mac misses: believe that run.
 
 ## Driving rech as a client (screenshotting a page)
 
@@ -228,10 +254,12 @@ For an agent that just wants to *use* rech to open/verify a URL in the user's Ch
   (npm `playwright-cli` works when the vendored fork isn't checked out). It auto-loads `RECHROME_URL`
   from the nearest `.env.local` (walks cwd→root). Explicit environment variables win over files,
   so `RECHROME_URL='http://KEY@host:13775' bun rechrome.ts status` overrides the saved URL.
-- **`bun rechrome.ts status` first.** "bearer key rejected" = the `<KEY>@host` userinfo rotated (it does so
-  every Mac serve restart) → ask the user for a fresh `RECHROME_URL`; can't SSH into the Mac.
+- **`bun rechrome.ts status` first.** "bearer key rejected" = the `<KEY>@host` in the URL is an old one (it
+  survives restarts, but `rech listener rotate-key` and a new setup change it) → ask the user for a fresh `RECHROME_URL`.
 - **Commands:** `open <url>` · `screenshot [--full-page] [--filename x.png]` · `resize <w> <h>` ·
-  `eval "() => …"`. Screenshots download to `<project root>/.rechrome/output/` (the worktree root; the folder git-ignores itself).
+  `eval "() => …"` (add `--wait none` when it only reads) · `upload <file> [--into <ref> | --drop <ref> | --paste [<ref>]]` (an image into a
+  picker/file input/drop zone/editor; `--into <button ref>` clicks the "add image" button and fills
+  its chooser. On a shared listener the host must first run `rech listener set <name> --uploads`). Screenshots download to `<project root>/.rechrome/output/` (the worktree root; the folder git-ignores itself).
 - **Each call is a SEPARATE session.** An `eval` that scrolls does NOT persist into the next
   `screenshot` (it re-opens at top) — but **`resize` DOES** persist (it's a window property). To shoot
   below the fold on a page that scrolls an inner container (where `--full-page` only captures the
