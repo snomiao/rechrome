@@ -80,6 +80,8 @@ bun i -g rechrome          # or run once with: bunx rechrome <command>
 
 This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
 
+With pnpm 10 or later and no Bun, install with `pnpm add -g rechrome --allow-build=rechrome`, so that the launcher can switch to Node.js. Inside a project, pnpm 11 and later need `pnpm add rechrome --allow-build=rechrome` even with Bun.
+
 A global install keeps itself up to date in the background; [Updates](#updates) says how, and how to turn it off.
 
 ### 1. Set up Chrome on this machine
