@@ -13,6 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { applyIsolateArg, extractGlobalProfileArg, normalizeCommandArgs, normalizeRemote, parseUrl, rechSeparatorIndex, unknownCommandHint, withDefaultScheme, shareLinkParts, RECH_COMMANDS } from "../../rechrome.ts";
+import { operandIndex } from "../../editor-input.ts";
 import { serviceUrl } from "../../listeners.ts";
 import { bearerOf, formatToken } from "../../secret.ts";
 import { redact } from "../../redact.ts";
@@ -76,6 +77,12 @@ for (let i = 0; i < 500; i++) {
   const args = Array.from({ length: Math.floor(rand() * 6) }, () => pick(ARG));
   add("args", [args, rechSeparatorIndex(args), normalizeCommandArgs(args), (() => { try { return extractGlobalProfileArg(args); } catch (e) { return { error: (e as Error).message }; } })(),
     args.some(a => a === "--isolate" || a === "--isolated") ? "random" : (() => { try { return applyIsolateArg(args); } catch (e) { return { error: (e as Error).message }; } })()]);
+}
+// Options in front of the command word, which moves only when it is certain (commandFirst).
+const LINE = ["open", "close", "goto", "tab-new", "tab-select", "focus", "type", "list", "tabs", "a", "x.com", "true", "false", "--raw", "--json", "--headed", "--no-headed", "--no-raw", "--no-", "--submit", "--all", "--help", "-h", "-v", "--keep-tabs", "--fg", "--foreground", "--bg", "--background", "--browser", "--browser=b", "--raw=1", "--wait", "--timeout", "--unknown", "-s", "-s=a", "--session", "--session=a", "-x", "-", "--", "---x"];
+for (let i = 0; i < 1500; i++) {
+  const args = Array.from({ length: 1 + Math.floor(rand() * 6) }, () => pick(LINE));
+  add("command", [args, normalizeCommandArgs(args), operandIndex(args)]);
 }
 const HINTED = ["Unknown command: ", "  click ", "  close ", "  snapshot ", "  a1-b ", "  Ab ", "   x ", "clik", "SNAPSHOTT", "zzzz", "\u212alick", "\u0130", "\ud800", "x", "\n", "\r", "\u2028", " ", "\t"];
 const UNKNOWN = ["clik", "CLICK", "snapshott", "Snap", "tab-lst", "zzzzzzzzz", "c", "\u212alick", "\u0130mage", "s\ud800", "close-all", "setup", "statsu", "audoi", "x\u00e9"];

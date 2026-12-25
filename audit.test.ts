@@ -214,3 +214,19 @@ test("diffs are pure: nothing changed, nothing recorded", () => {
   const admin = emptyAdmin();
   expect(adminEvents(structuredClone(admin), admin)).toEqual([]);
 });
+
+test("what an address or a title holds stays out: path parameters, a second address, one base64 value", () => {
+  for (const [url, shown] of [
+    ["https://a.test/shop/cart.do;jsessionid=SECRET?item=5", "https://a.test/shop/cart.do;jsessionid=…?item=…"],
+    ["https://a.test/a;x=SECRET;y=SECRET/b", "https://a.test/a;x=…;y=…/b"],
+    ["view-source:https://user:SECRET@a.test/x", "view-source:https://…@a.test/x"],
+    ["https://p.test/https://user:SECRET@a.test/x", "https://p.test/https://…@a.test/x"],
+    ["https://a.test/confirm?U0VDUkVUU0VDUkVU==", "https://a.test/confirm?…"],
+    ["https://a.test/@user/b?q=", "https://a.test/@user/b?q="],
+  ]) expect(maskUrl(url!)).toBe(shown!);
+  for (const [text, shown] of [
+    ["java - What does i&1==0 mean? - Stack Overflow", "java - What does i&1==0 mean? - Stack Overflow"],
+    ["S&P500=high", "S&P500=high"],
+    ["at login?code=SECRET now", "at login?code=… now"], ["a=1&code=SECRET", "a=1&code=…"], ["?code=SECRET", "?code=…"],
+  ]) expect(maskAddresses(text!)).toBe(shown!);
+});

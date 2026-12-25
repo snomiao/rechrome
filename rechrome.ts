@@ -25,14 +25,14 @@ import { pathToFileURL } from "url";
 import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
-import { isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
+import { installEnv, isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, ownOptions, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { packageRoot, upgrade, versionAt } from "./updates.mjs";
+import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
 export const DEFAULT_PORT = 13775;
@@ -165,6 +165,11 @@ const bunLoaded = bunAutoloadedKeys(process.env,
     .map(name => { try { return readFileSync(join(process.cwd(), name), "utf8"); } catch { return ""; } }));
 const inheritedEnvKeys = new Set(Object.keys(process.env).filter(key => !bunLoaded.has(key)));
 
+// What a process manager is started with: this process's environment as Bun.spawn hands it on by
+// itself, without the files loaded below (docs/oxmgr-env-leak.md: the manager keeps what it gets,
+// and gives it to everything it runs), but with UPDATES_ENV, which Bun.spawn leaves out.
+const managerEnv: Record<string, string | undefined> = ownOptions(markEnv());
+
 /** Where RECHROME_URL came from: "environment", an env file's path, or undefined when unset. */
 export let rechromeUrlSource: string | undefined;
 
@@ -199,6 +204,8 @@ export async function loadNearestEnv(extraFallbacks: string[] = [GLOBAL_ENV_FILE
     await applyFile(join(d, ".env.local"));
   }
   for (const f of extraFallbacks) await applyFile(f);
+  // Says in UPDATES_ENV which update settings are a file's, for the processes started from here.
+  markEnv();
 }
 
 async function loadEnv() {
@@ -1119,19 +1126,92 @@ export const EXTENSION_DIST_DIR = join(HOME, ".rechrome", "extension");
 // so we can locate the extension by ID even when the on-disk path differs from what Chrome stored.
 export const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm";
 
-async function ensureExtensionDistInstalled(): Promise<string> {
+/** Brings ~/.rechrome/extension up to this rech's files. */
+function ensureExtensionDistInstalled(): void {
   const source = existsSync(BUNDLED_EXTENSION_DIST_DIR)
     ? BUNDLED_EXTENSION_DIST_DIR
     : existsSync(LEGACY_EXTENSION_DIST_DIR)
       ? LEGACY_EXTENSION_DIST_DIR
       : null;
-  if (!source) return EXTENSION_DIST_DIR;
-  const sourceManifest = await file(join(source, "manifest.json")).text().catch(() => "");
-  const destManifest = await file(join(EXTENSION_DIST_DIR, "manifest.json")).text().catch(() => "");
-  if (sourceManifest && sourceManifest === destManifest) return EXTENSION_DIST_DIR;
-  mkdirSync(EXTENSION_DIST_DIR, { recursive: true });
-  cpSync(source, EXTENSION_DIST_DIR, { recursive: true, force: true });
-  return EXTENSION_DIST_DIR;
+  if (!source) return;
+  const before = extensionManifest(EXTENSION_DIST_DIR);
+  if (!syncExtensionDist(source, EXTENSION_DIST_DIR) || !before) return; // nothing changed, or nothing was installed yet
+  const version = extensionManifest(EXTENSION_DIST_DIR)?.version;
+  console.log(`      Extension files updated (${before.version === version ? `still ${version}, but with changed files` : `${before.version ?? "?"} → ${version}`})`);
+}
+
+function extensionManifest(dir: string): { name?: string; version?: string } | undefined {
+  const path = join(dir, "manifest.json");
+  if (!existsSync(path)) return;
+  try { return JSON.parse(readFileSync(path, "utf8")); } catch { return {}; } // damaged, so there was one
+}
+
+/** Copies the files that differ, and says whether there were any. Leaves unchanged and other files alone. */
+export function syncExtensionDist(source: string, dest: string): boolean {
+  // Not by the manifest: workers and pages can change without it.
+  let changed = false;
+  mkdirSync(dest, { recursive: true });
+  for (const name of readdirSync(source)) {
+    const from = join(source, name), to = join(dest, name);
+    if (statSync(from).isDirectory()) {
+      changed = syncExtensionDist(from, to) || changed;
+    } else if (!existsSync(to) || !readFileSync(from).equals(readFileSync(to))) {
+      cpSync(from, to, { dereference: true }); // this also replaces a file that is read-only, like the package it came from
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** What Chrome recorded about an extension in a profile. */
+type ExtensionRecord = {
+  path?: string;
+  state?: number; // 0 = explicitly disabled
+  last_update_time?: string; // when it was loaded or reloaded, in microseconds since 1601
+  service_worker_registration_info?: { version?: string }; // of the worker that Chrome runs
+};
+
+/** Chrome may keep unpacked extensions in either file; Secure Preferences wins when both have the same one. */
+async function extensionRecords(userDataDir: string, profileDir: string): Promise<Record<string, ExtensionRecord>> {
+  const records: Record<string, ExtensionRecord> = {};
+  for (const name of ["Preferences", "Secure Preferences"]) {
+    try {
+      const data = await file(join(userDataDir, profileDir, name)).json();
+      Object.assign(records, data?.extensions?.settings ?? {});
+    } catch {}
+  }
+  return records;
+}
+
+/**
+ * Chrome runs the extension it last loaded, also after a restart, but reads its pages from disk each time one opens.
+ * So once files change, new pages meet the old worker until somebody presses Reload. This is what to tell the user
+ * about the profiles where that is still to be done, going by Chrome's own record of them.
+ */
+export async function extensionReloadNote(dist = EXTENSION_DIST_DIR): Promise<string | undefined> {
+  const [userDataDir, cache, manifest] = [await findChromeUserDataDir(), await readChromeProfileCache(), extensionManifest(dist)];
+  if (!userDataDir || !cache || !manifest) return;
+  const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+  // Not mtime: a copy can keep the original's. Not the folders and dotfiles either: Finder leaves .DS_Store files behind.
+  const files = readdirSync(dist, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && !entry.name.startsWith("."));
+  const changedAt = Math.max(...files.map(entry => statSync(join(entry.parentPath, entry.name)).ctimeMs));
+  const reload: string[] = [], elsewhere: string[] = [];
+  for (const [dir, { user_name, name }] of Object.entries(cache)) {
+    const record = (await extensionRecords(userDataDir, dir))[EXTENSION_ID];
+    if (!record?.path || record.state === 0) continue;
+    const who = `${user_name || name || dir} [${dir}]`;
+    const worker = record.service_worker_registration_info?.version;
+    const loadedAt = Number(record.last_update_time) / 1000 - 11_644_473_600_000;
+    if (real(record.path) !== real(dist)) elsewhere.push(`${who}: ${record.path}`);
+    else if ((worker && worker !== manifest.version) || loadedAt < changedAt) reload.push(who);
+  }
+  const notes: string[] = [];
+  if (reload.length) notes.push(`Reload "${manifest.name}" at chrome://extensions in ${reload.join(", ")}. Until then Chrome runs the old version there, also after a restart. `
+    + "Reloading ends the rech sessions open in that profile.");
+  // Not "remove it first": that would delete the token that this profile is registered with.
+  if (elsewhere.length) notes.push(`These profiles run the extension from another place, so updates don't reach them. Load unpacked ${dist} there, on top of the one it has:\n`
+    + elsewhere.map(line => `  ${line}`).join("\n"));
+  return notes.join("\n") || undefined;
 }
 
 async function findInstalledExtension(
@@ -1150,18 +1230,9 @@ async function findInstalledExtension(
     try { knownPaths.add(realpathSync(p)); } catch {}
   }
   // Read each profile's settings once so we can prioritize stable-ID matches over path fallbacks.
-  const perProfile: Array<{ prof: string; settings: Record<string, any> }> = [];
+  const perProfile: Array<{ prof: string; settings: Record<string, ExtensionRecord> }> = [];
   for (const prof of profiles) {
-    const settings: Record<string, any> = {};
-    // Chrome may store unpacked extensions in either preferences file.
-    // Secure Preferences wins when both contain the same extension.
-    for (const name of ["Preferences", "Secure Preferences"]) {
-      try {
-        const data = await file(join(userDataDir, prof, name)).json();
-        Object.assign(settings, data?.extensions?.settings ?? {});
-      } catch {}
-    }
-    perProfile.push({ prof, settings });
+    perProfile.push({ prof, settings: await extensionRecords(userDataDir, prof) });
   }
   // Pass 1: stable ID match (manifest `key` set, path-independent). This must win over any path
   // fallback so a stale legacy install sitting on a known path can't shadow the current extension.
@@ -2906,7 +2977,7 @@ let _oxmgrVersion: string | null | undefined;
 function oxmgrVersion(bin: string): string | null {
   if (_oxmgrVersion !== undefined) return _oxmgrVersion;
   try {
-    const p = Bun.spawnSync([bin, "--version"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+    const p = Bun.spawnSync([bin, "--version"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
     const m = /(\d+\.\d+\.\d+[^\s]*)/.exec(p.stdout?.toString() ?? "");
     _oxmgrVersion = m ? m[1]! : null;
   } catch {
@@ -2943,7 +3014,7 @@ function findWorkingOxmgr(): string | null {
   ].filter((p): p is string => !!p && existsSync(p));
   const works = (p: string) => {
     try {
-      const r = Bun.spawnSync([p, "--version"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+      const r = Bun.spawnSync([p, "--version"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
       if (r.exitCode !== 0) return false;
       const m = /(\d+\.\d+\.\d+[^\s]*)/.exec(r.stdout?.toString() ?? "");
       _oxmgrVersion = m ? m[1]! : null;
@@ -2978,7 +3049,8 @@ function daemonManager(): DaemonManager {
 // Spawn the resolved process manager by its absolute path (Bun.which). `env` is
 // merged over process.env for the child: pm2 captures the CLI's environment for
 // the managed process (it has no per-var flag like oxmgr's --env), so install
-// passes daemon env this way.
+// passes daemon env this way. Either way UPDATES_ENV goes along (updates.mjs), so
+// that the managed serve takes no update setting from a project's file.
 async function runPm(mgr: DaemonManager, args: string[], env?: Record<string, string>): Promise<number> {
   // A .cmd/.bat shim runs through cmd.exe, which treats & | < > ^ in an argument as syntax
   // (e.g. the &s in a RECHROME_URL passed with --env): fail clearly instead of mangling it.
@@ -2988,7 +3060,7 @@ async function runPm(mgr: DaemonManager, args: string[], env?: Record<string, st
     stdout: "inherit",
     stderr: "inherit",
     windowsHide: true, // no console-window flash for the manager child on Windows
-    ...(env ? { env: { ...process.env, ...env } } : {}),
+    env: env ? { ...ownOptions(markEnv()), ...env } : managerEnv,
   });
   await proc.exited;
   return proc.exitCode ?? 1;
@@ -3005,7 +3077,7 @@ async function oxmgrEnsureAutostart(mgr: DaemonManager): Promise<void> {
   let alreadyInstalled = false;
   try {
     alreadyInstalled =
-      Bun.spawnSync([mgr.bin, "service", "status"], { stdout: "ignore", stderr: "ignore", windowsHide: true }).exitCode === 0;
+      Bun.spawnSync([mgr.bin, "service", "status"], { env: managerEnv, stdout: "ignore", stderr: "ignore", windowsHide: true }).exitCode === 0;
   } catch { /* treat a probe failure as not-installed and attempt install */ }
   if (alreadyInstalled) return;
   await runPm(mgr, ["service", "install"]);
@@ -3022,10 +3094,21 @@ export function isPm2Resurrect(command: string, bin: string): boolean {
   return exe === bin.replaceAll("/", "\\").toLowerCase() || /^pm2(?:\.exe|\.cmd|\.bat)?$/.test(exe);
 }
 
+/**
+ * What a service definition that sets HOME and PATH from `env` must say with them: UPDATES_ENV,
+ * where an env file may have set one. `?` stops that daemon's updates until it is set up again
+ * from elsewhere. Only these: no other variable of the definition steers an update.
+ */
+export function serviceMark(env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const names = [...(env.UPDATES_ENV ?? "").matchAll(/(?<!\S)[-?](HOME|USERPROFILE|PATH)(?!\S)/gi)].map(m => m[1]!);
+  return names.length ? { UPDATES_ENV: names.map(name => `?${name}`).join(" ") } : {};
+}
+
 export function pm2LogonScript(bin: string, env = process.env): string {
   // Preserve the pm2 home/PATH used by install, including npm and Bun shims.
   const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
-  return `$env:PM2_HOME=${quote(env.PM2_HOME || join(HOME, ".pm2"))}; $env:PATH=${quote(env.PATH || "")}; & ${quote(bin)} resurrect; exit $LASTEXITCODE`;
+  const mark = serviceMark(env).UPDATES_ENV;
+  return `${mark ? `$env:UPDATES_ENV=${quote(mark)}; ` : ""}$env:PM2_HOME=${quote(env.PM2_HOME || join(HOME, ".pm2"))}; $env:PATH=${quote(env.PATH || "")}; & ${quote(bin)} resurrect; exit $LASTEXITCODE`;
 }
 
 const PM2_LOGON_SCRIPT = join(RECH_DIR, "pm2-logon.ps1");
@@ -3072,7 +3155,7 @@ export function pm2WindowsAutostart(bin: string, install = false, run: RegistryR
 // Capture the process-manager's process list as text (oxmgr `list` / pm2 `jlist`).
 // Match a name in it with listsProcess, not a substring test.
 async function pmList(mgr: DaemonManager = daemonManager()): Promise<string> {
-  const proc = Bun.spawn([mgr.bin, mgr.id === "pm2" ? "jlist" : "list"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+  const proc = Bun.spawn([mgr.bin, mgr.id === "pm2" ? "jlist" : "list"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
   return await new Response(proc.stdout).text();
 }
 
@@ -3138,7 +3221,7 @@ export function playwrightCliArgv(command: string = resolvePlaywrightCli()): str
  * since installing oxmgr would not satisfy it. When only the deprecated pm2 fallback
  * is available (POSIX without oxmgr), the offer is made too, but declining keeps pm2.
  */
-async function ensureDaemonManager(ask: (q: string, def?: string) => Promise<string>, yes = false): Promise<void> {
+export async function ensureDaemonManager(ask: (q: string, def?: string) => Promise<string>, yes = false): Promise<void> {
   let fallback: DaemonManager | undefined;
   try {
     fallback = daemonManager();
@@ -3154,9 +3237,12 @@ async function ensureDaemonManager(ask: (q: string, def?: string) => Promise<str
     throw new Error(`Setup cancelled. To install oxmgr, run \`${command.join(" ")}\`, then rerun setup.`);
   }
   console.log(`      Installing oxmgr: ${command.join(" ")}`);
-  const installer = Bun.which(command[0]) ?? (command[0] === "bun" ? process.execPath : null);
+  // With the user's own settings, and not in the current directory: its files may name another registry.
+  const env = installEnv();
+  const installer = Bun.which(command[0], { PATH: env.PATH }) ?? (command[0] === "bun" ? process.execPath : null);
   if (!installer) throw new Error(`${command[0]} is not on PATH. Install it or run \`${command.join(" ")}\` in your terminal, then rerun setup.`);
   const proc = Bun.spawn([installer, ...command.slice(1)], {
+    cwd: HOME, env,
     stdin: "inherit", stdout: "inherit", stderr: "inherit", windowsHide: true,
   });
   const code = await proc.exited;
@@ -3216,6 +3302,7 @@ export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: 
     PWMCP_TEST_CONNECTION_TIMEOUT: process.env.PWMCP_TEST_CONNECTION_TIMEOUT || "30000",
     PLAYWRIGHT_CLI: resolvedPlaywrightCli,
     RECH_SERVE_MANAGED: "1", // the manager restarts it; never idle-self-exit (see serve.ts)
+    ...serviceMark(markEnv()),
   };
   if (process.env.RECH_HOST) daemonEnv.RECH_HOST = process.env.RECH_HOST;
   if (isReadable(process.env.RECH_TLS_CERT)) daemonEnv.RECH_TLS_CERT = process.env.RECH_TLS_CERT!;
@@ -3660,11 +3747,14 @@ async function provisionProfile(name: string, opts: { headed?: boolean } = {}): 
     console.error(`Invalid profile name: "${name ?? ""}". Use letters/digits/._- (not "Default"/"Profile N").`);
     process.exit(1);
   }
-  const dist = await ensureExtensionDistInstalled();
+  const dist = EXTENSION_DIST_DIR;
   const userDataDir = join(RECH_DIR, "profiles", name);
   const token = randomBytes(32).toString("base64url");
 
   console.log(`\n[1/3] Provisioning managed profile "${name}"`);
+  ensureExtensionDistInstalled();
+  const reloadNote = await extensionReloadNote();
+  if (reloadNote) console.log(`      ${reloadNote}`);
   console.log(`      user-data-dir: ${userDataDir}`);
   console.log(`      extension:     ${dist}`);
   console.log(`      Launching ${opts.headed ? "headed" : "headless"} Chrome to seed the auth token...`);
@@ -4477,7 +4567,9 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
 
   let guide: ReturnType<typeof createSetupGuide> | undefined;
   async function getExtAndToken(profileDir: string, profileDisplay: string, _profileKey: string, providedToken?: string): Promise<{ extId: string; token: string } | null> {
-    await ensureExtensionDistInstalled();
+    ensureExtensionDistInstalled();
+    const reloadNote = await extensionReloadNote();
+    if (reloadNote) console.log(`      ${reloadNote}`);
     guide?.close();
     guide = createSetupGuide(EXTENSION_DIST_DIR, profileDisplay);
     console.log(`      Live setup guide: ${guide.url}`);
@@ -4611,12 +4703,13 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   await saveTokenEntry(profileEmail, { extensionId: extId, token, profileDir, userDataDir: userDataDir ?? undefined });
   const existingPrefix = prefix !== "/" ? (await readListeners())?.listeners.find(l => l.host === desiredBind && l.profiles !== "*" && normalizePrefix(l.prefix) === prefix) : undefined;
   const exposurePort = opts.port ?? existingPrefix?.port ?? (prefix !== "/" ? port + 1 : port);
-  const exposure = await exposeProfile(profileEmail, desiredBind, exposurePort, prefix);
+  // Setup runs again after updates, so it leaves the profile's other listeners alone unless it is told where to listen.
+  const exposure = opts.listen || opts.port || prefix !== "/" ? await exposeProfile(profileEmail, desiredBind, exposurePort, prefix) : management;
   const tailscaleChoice = listenChoices.find(c => c.kind === "tailscale")?.address;
   rechUrl.hostname = exposure.host;
   rechUrl.port = String(exposure.port);
   rechUrl.username = exposure.key;
-  rechUrl.pathname = prefix;
+  rechUrl.pathname = normalizePrefix(exposure.prefix);
   // Ensure the newly bound listener is live before offering its connection URL.
   let exposed = false;
   for (let i = 0; i < 20; i++) {
@@ -4711,6 +4804,8 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     console.log(`\nDone! Test with:\n  rech open github.com/snomiao`);
   else
     console.error(`\nSetup was saved, but the selected profile did not pass the bridge check. Reload the extension at chrome://extensions and run \`rech setup --profile ${profileEmail}\` again.`);
+  const reloadNote = await extensionReloadNote(); // what step 3 said scrolled away, and may be done by now
+  if (reloadNote) console.log(`\n${reloadNote}`);
 }
 
 const SIGNAL_SELFHOST_DOC = "https://github.com/snomiao/rechrome/blob/main/docs/signal-selfhost.md";
@@ -5231,6 +5326,15 @@ async function sessionCommand(action: string, name?: string, opts: { idle?: stri
   console.log(`\nUse one: rech -s=<session> open https://example.com (an ${NAMED_ISO_PREFIX}<name> session: rech --isolate=<name> …) · close it: rech session close <session>`);
 }
 
+/** Which options belong to which `rech session` action: one that is ignored could close more than was meant. */
+export function sessionOptionProblem(action: string, given: Record<string, unknown>): string | undefined {
+  const own: Record<string, string[]> = { prune: ["idle", "dry-run"], leftovers: ["close", "profile", "json"] };
+  const wrong = ["idle", "dry-run", "close", "profile", "json"].filter(o => given[o] !== undefined && !own[action]?.includes(o));
+  if (!wrong.length) return;
+  const where = (o: string) => Object.keys(own).find(a => own[a]!.includes(o))!;
+  return `rech session ${action} has no ${wrong.map(o => `--${o}`).join(", ")} (${wrong.map(o => `--${o}: rech session ${where(o)}`).join("; ")}). Nothing was done.`;
+}
+
 /** `rech session prune`: the host closes this link's sessions idle at least `idleMs`, with their tabs. */
 async function pruneSessions(url: string, idleMs: number, idleText: string, dryRun: boolean): Promise<void> {
   const res = await fetch(serviceUrl(url, "sessions/prune"), {
@@ -5260,22 +5364,28 @@ async function leftoversCommand(url: string, ids: string | undefined, opts: { cl
   const res = await fetch(serviceUrl(url, "sessions/leftovers"), {
     method: "POST",
     headers: { Authorization: `Bearer ${parseUrl(url).key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ profile: opts.profile ?? resolveEffectiveProfile(parseUrl(url).profileDirectory), ...(opts.close ? { close: picked?.map(Number) ?? "all" } : {}) }),
+    body: JSON.stringify({ profile: opts.profile ?? (process.env.RECHROME_PROFILE?.trim() || undefined) ?? resolveEffectiveProfile(parseUrl(url).profileDirectory), ...(opts.close ? { close: picked?.map(Number) ?? "all" } : {}) }),
     signal: AbortSignal.timeout(300_000),
   });
-  const body = await res.json().catch(() => null) as { profile?: string; tabs?: { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; closed?: boolean }[]; report?: { visible: number; blanked: boolean }; stderr?: string } | null;
+  const body = await res.json().catch(() => null) as { profile?: string; tabs?: { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse?: boolean; closesAt?: number; closed?: boolean }[]; report?: { visible: number; blanked: boolean }; stderr?: string } | null;
   if (!res.ok || !Array.isArray(body?.tabs)) throw new Error(body?.stderr?.trim() || `The host can't look for tabs left behind (HTTP ${res.status}); it may run an older rech.`);
   const { tabs, report } = body;
   const left = tabs.filter(t => !t.closed);
   if (opts.json) console.log(JSON.stringify({ profile: body.profile, tabs, closed: tabs.length - left.length, left: left.length }, null, 2));
-  else if (!tabs.length) console.log(`No tabs left behind by rech in ${body.profile}${picked ? " with these numbers" : ""}.`);
+  else if (!tabs.length) console.log(`No tabs left behind by rech in ${body.profile}${picked ? " with these numbers" : opts.close ? ", or only some that still wait for their session" : ""}.`);
   else {
     const short = (s: string, n: number) => [...s].length > n ? [...s].slice(0, n - 1).join("") + "…" : s;
     const day = (t?: number) => t ? fmtDate(t) : "-";
     printTable([["TAB", "OPENED", "LAST IN FRONT", ...(report ? ["CLOSED"] : []), "TITLE", "ADDRESS"],
       ...tabs.map(t => [String(t.id), day(t.openedAt), day(t.lastUsedAt), ...(report ? [t.closed ? "yes" : "no"] : []), short(t.title || "-", 40), short(t.url, 80)])]);
-    if (!report) console.log(`\nrech opened these and no session uses them. Close them all: rech session leftovers --close · only some: rech session leftovers ${tabs[0]!.id} --close`);
-    else console.log(`\nClosed ${tabs.length - left.length} of ${tabs.length}.${report.blanked ? " The last one is Chrome's only tab: closing it would quit Chrome, so it shows about:blank."
+    // Their session was just lost: it may take them back, or the extension closes them.
+    const waiting = report ? [] : tabs.filter(t => t.closesAt);
+    if (waiting.length) console.log(`\nStill waiting for their session, and closed without it by ${new Date(Math.max(...waiting.map(t => t.closesAt!))).toLocaleTimeString("en-GB")}: ${waiting.map(t => t.id).join(", ")}. --close leaves these alone unless you give their numbers.`);
+    // Whoever closes a tab by its number should know that they, or somebody else, may be using it.
+    const inUse = report ? [] : tabs.filter(t => t.inUse);
+    if (inUse.length) console.log(`\nPerhaps in use (in front, open in DevTools, or its page doesn't answer): ${inUse.map(t => t.id).join(", ")}. --close leaves ${inUse.length === 1 ? "it" : "them"} open, unless you give the number.`);
+    if (!report && waiting.length < tabs.length) console.log(`\nrech opened these and no session uses them. Close them all: rech session leftovers --close · only some: rech session leftovers ${tabs.find(t => !t.closesAt)!.id} --close`);
+    if (report) console.log(`\nClosed ${tabs.length - left.length} of ${tabs.length}.${report.blanked ? " The last one is Chrome's only tab: closing it would quit Chrome, so it shows about:blank."
       : report.visible ? ` Somebody may be using the rest. To close them too: rech session leftovers ${left.map(t => t.id).join(",")} --close` : ""}`);
   }
   if (report && left.length) process.exitCode = 3; // as `rech close` with a tab left open
@@ -5810,8 +5920,12 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("close", { type: "boolean", describe: "With leftovers: close the tabs it lists" })
       .option("profile", { type: "string", requiresArg: true, describe: "With leftovers: the Chrome profile to look in (default: this link's)" })
       .option("json", { type: "boolean", describe: "With leftovers: print JSON" }),
-      a => a.action === "prune" ? handlers.session("prune", a.name, { idle: a.idle, dryRun: a.dryRun })
-        : a.action === "leftovers" ? handlers.session("leftovers", a.name === undefined ? undefined : String(a.name), { close: a.close, profile: a.profile, json: a.json }) : handlers.session(a.action === "list" ? "ls" : a.action!, a.name))
+      a => {
+        const problem = sessionOptionProblem(a.action!, a);
+        if (problem) throw new Error(problem);
+        return a.action === "prune" ? handlers.session("prune", a.name, { idle: a.idle, dryRun: a.dryRun })
+        : a.action === "leftovers" ? handlers.session("leftovers", a.name === undefined ? undefined : String(a.name), { close: a.close, profile: a.profile, json: a.json }) : handlers.session(a.action === "list" ? "ls" : a.action!, a.name);
+      })
     .command("signal [action]", "Run a WebRTC signal server for your own shares (see docs/signal-selfhost.md)", y => y
       .positional("action", { type: "string", choices: ["serve"], default: "serve" })
       .option("host", { type: "string", requiresArg: true, describe: "Address to bind (default 127.0.0.1; put HTTPS in front)" })

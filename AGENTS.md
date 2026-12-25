@@ -52,6 +52,9 @@ predictability contract: a human can tell which browser they're driving from whe
     whole browser crashes if a debugger had changed the page's size, as DevTools' device toolbar does, so never
     discard a tab with a debugger on it (`isDebugged`). Chrome for Testing hides both with its field trials:
     test with `--disable-field-trial-config`.
+  - A connection's end is about the tabs that connection put on the list (`_recorded`), not about the session: the relay
+    refuses a retry's second connect page while the first one works. And everything the worker waits for can outlive its
+    client: after an `await`, look at `connection.closed` and at who has the tab now.
   - A page that doesn't answer is not a page nobody typed in: it may only be slow. `_wasTypedIn` returns
     `undefined` for that, and only a page that stays silent through `PATIENCE_MS` counts as hung.
   - A check is only good right before the tab goes: closing the others takes seconds, and meanwhile a session
@@ -77,6 +80,13 @@ predictability contract: a human can tell which browser they're driving from whe
 - **The command word may come after options** (`rech --raw close`). Look at `args[0]` only after
   `commandFirst` (`editor-input.ts`, and its Rust copy in `rs/src/args.rs`); without it, `--raw close` ended
   the session, left its tab open and exited 0.
+  - The word moves only when that command has every option in front of it. `-s a close`, `--help close` and
+    `--submit type close` stay as written: guessing closed the wrong tabs. Options are read by the rules of the
+    CLI's own parser (`minimist.ts`), and a test compares the lists with its `help.json`.
+  - The log and the audit trail show a command word only when it is in `KNOWN_COMMANDS` (`audit.ts`): behind an
+    unknown option, typed text or an address stands in its place.
+- **`close` on a lost session is remembered** (`endedSessions` in `serve.ts`): the next `open` sends `fresh`, and
+  the extension keeps the old tabs waiting to be closed instead of giving them back.
 - **Profile precedence**: an explicit `?profile=` in `RECHROME_URL` wins over the
   `PLAYWRIGHT_MCP_PROFILE_DIRECTORY` env var; a mismatch warns once (`resolveEffectiveProfile`). A silent
   mismatch is how an OAuth flow can target the WRONG account.

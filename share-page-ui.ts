@@ -402,7 +402,8 @@ function act(args: string[]) {
     const reply = await run(args);
     const failed = report(args, reply);
     const hadSnapshot = await apply(reply);
-    if (args[0] === "close" && reply.ok) { refs = []; renderElements(); renderTabs([]); setText("page-url", "(nothing open)"); setText("page-title", ""); $("shot").hidden = true; setText("shot-note", "No screenshot yet."); return; }
+    // 3: the session has ended, but a tab stayed open.
+    if (args[0] === "close" && (reply.ok || reply.status === 3)) { refs = []; renderElements(); renderTabs([]); setText("page-url", "(nothing open)"); setText("page-title", ""); $("shot").hidden = true; setText("shot-note", "No screenshot yet."); return; }
     if (reply.pending) { busy(`Waiting for the host to approve this browser. On the host: rech share approve ${dev?.saved.share} ${dev?.saved.device.id}`, "failed"); return; }
     if (failed && !reply.stdout.includes("### Page")) return;
     if (!LOOKS.has(args[0]!)) {
