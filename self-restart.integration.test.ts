@@ -27,6 +27,7 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   await symlink(join(import.meta.dir, "node_modules"), join(root, "node_modules"));
   await writeFile(join(cli, "node_modules", "playwright-core", "package.json"), '{"name":"playwright-core","version":"0.0.0"}');
   await writeFile(join(cli, "node_modules", "playwright-core", "lib", "tools", "cli-client", "program.js"), "");
+  await writeFile(join(cli, "package.json"), '{"type":"commonjs"}'); // as scripts/vendor-cli.sh does, for real Node
   await writeFile(join(cli, "playwright-cli.js"), `
     const session = process.argv.find(a => a.startsWith("-s="))?.slice(3), sockets = process.env.PLAYWRIGHT_SOCKETS_DIR;
     if (sockets === ${JSON.stringify(join(home, "socks"))}) require("fs").writeFileSync(sockets + "/cli/" + session + ".sock", "");

@@ -167,7 +167,7 @@ const deniedFiles = new Set<string>();
 const pendingDownloads = new Map<string, ReturnType<typeof setTimeout>>();
 const DOWNLOAD_PICKUP_MS = 10 * 60_000;
 /** Once it was fetched. Not at once: a client whose connection broke off before the end asks again. */
-const DOWNLOAD_FETCHED_MS = 30_000;
+const DOWNLOAD_FETCHED_MS = Number(process.env.RECH_DOWNLOAD_FETCHED_MS) || 30_000;
 const deleteDownloadIn = (real: string, ms: number): void => {
   clearTimeout(pendingDownloads.get(real));
   pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch { /* already gone */ } }, ms));
