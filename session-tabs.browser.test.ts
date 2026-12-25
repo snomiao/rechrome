@@ -468,6 +468,9 @@ test.skipIf(!enabled || process.env.RECH_TEST_HEADED !== "1")("a session that ha
   const browser = await startBrowser(h.root, h.browser, { profile: "other", headed: true });
   h.explainWith(browser);
   await h.rech("-s=second", "open", h.url("/second"));
+  // Chrome asks before it leaves a page with unsaved input, and the session is no longer there to answer by then.
+  await h.rech("-s=second", "eval", "() => { onbeforeunload = e => e.preventDefault(); }");
+  await h.rech("-s=second", "press", "a");
   expect(await h.rech("-s=second", "close")).toContain("closed 1 tab");
   await until("the tab is gone", async () => !(await browser.pages()).includes(h.url("/second")));
   // Otherwise the daemon would count on the session to come back.
