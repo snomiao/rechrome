@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
-import { commandTime, loadReadCommand, runOnSession } from "./serve.ts";
+import { TimeoutStreak, commandTime, loadReadCommand, runOnSession } from "./serve.ts";
 
 const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const CLI = join(import.meta.dir, "vendor", "playwright-cli", "playwright-cli.js");
@@ -168,6 +168,13 @@ async function startDaemon(name: string) {
 }
 
 const NO_PASSWORDS = text(JSON.stringify({ result: JSON.stringify({ values: [], failedFrames: 0 }) }));
+
+test("commands that time out side by side count as one timeout, not as a session or daemon that hangs", () => {
+  const sideBySide = new TimeoutStreak();
+  expect([[0, 60], [1, 61], [2, 62], [59, 119]].map(([from, to]) => sideBySide.add(from!, to))).toEqual([1, 1, 1, 1]);
+  const inTurn = new TimeoutStreak();
+  expect([[0, 60], [60, 120], [125, 185]].map(([from, to]) => inTurn.add(from!, to))).toEqual([1, 2, 3]);
+});
 
 test("a command that had to wait first still ends before the client gives up (70 s)", () => {
   expect([0, 5_000, 20_000, 40_000, 65_000].map(commandTime)).toEqual([60_000, 60_000, 46_000, 26_000, 15_000]);

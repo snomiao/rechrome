@@ -118,12 +118,24 @@ export function sessionTtlMs(namespacedSession: string, ttl = { iso: ISO_SESSION
 //     CLI `close` for it so the next command respawns a clean cliDaemon.
 //   - global: after WATCHDOG_TIMEOUTS consecutive timeouts across ALL sessions with no success
 //     in between (= the shared relay is dead), exit(1); oxmgr's `--restart always` respawns us
-//     clean and the extension WS reconnects. Each timeout burns 60s of wall time, so this can't
-//     spin faster than ~once/minute even under concurrent load.
+//     clean and the extension WS reconnects. Each timeout burns 60s of wall time, and commands
+//     that ran side by side count once (TimeoutStreak), so this takes minutes of nothing else.
 const SESSION_CLOSE_TIMEOUTS = Number(process.env.RECH_SESSION_CLOSE_TIMEOUTS) || 2;
 const WATCHDOG_TIMEOUTS = Number(process.env.RECH_WATCHDOG_TIMEOUTS) || 3;
-let consecutiveTimeouts = 0;                       // global; reset on any non-timeout /run
-const sessionTimeouts = new Map<string, number>(); // per-session consecutive-timeout streak
+/**
+ * Counts timeouts that came one after the other. Commands that ran side by side met the same slow moment, so together they
+ * count once: five pages opened at once on a busy computer once made the daemon restart, which broke off everybody's commands.
+ */
+export class TimeoutStreak {
+  count = 0;
+  private countedAt = 0;
+  add(startedAt: number, now = Date.now()): number {
+    if (startedAt >= this.countedAt) { this.count++; this.countedAt = now; }
+    return this.count;
+  }
+}
+let timeouts = new TimeoutStreak();                       // global; reset on any non-timeout /run
+const sessionTimeouts = new Map<string, TimeoutStreak>(); // per session
 // Most-recently-used non-iso sessions, so the deep health probe can target something real
 // instead of spawning a fresh session (which could open a browser window).
 const recentSessions = new Map<string, number>();
@@ -1301,6 +1313,7 @@ export async function serve() {
         // Shallow ping proves only that the HTTP listener is up (it stayed up through past
         // relay wedges). `degraded` surfaces the passive timeout streak from real traffic so
         // clients / `rech status` can see trouble without an active probe.
+        const consecutiveTimeouts = timeouts.count;
         const degraded = consecutiveTimeouts > 0;
         if (scoped || !reqUrl.searchParams.get("deep"))
           return Response.json({
@@ -1951,30 +1964,31 @@ export async function serve() {
       // reaching it (provesRelayAlive). Treating those as success reset the global streak on
       // every per-session heal, so WATCHDOG_TIMEOUTS could never be reached. See that helper.
       if (timedOut) {
-        consecutiveTimeouts++;
-        const streak = (sessionTimeouts.get(namespacedSession) ?? 0) + 1;
-        sessionTimeouts.set(namespacedSession, streak);
-        log(`timeout: session=${namespacedSession} sessionStreak=${streak} globalStreak=${consecutiveTimeouts}`);
+        const ofSession = sessionTimeouts.get(namespacedSession) ?? new TimeoutStreak();
+        sessionTimeouts.set(namespacedSession, ofSession);
+        const streak = ofSession.add(started);
+        timeouts.add(started);
+        log(`timeout: session=${namespacedSession} sessionStreak=${streak} globalStreak=${timeouts.count}`);
         if (streak >= SESSION_CLOSE_TIMEOUTS) {
           log(`session ${namespacedSession} wedged (${streak} consecutive timeouts) — closing so the next command respawns a clean cliDaemon`);
           // Its tabs get a short try (a wedged relay often can't close them either), unless the
           // watchdog below is about to restart the daemon: then the close starts right away.
-          if (consecutiveTimeouts >= WATCHDOG_TIMEOUTS) void cliClose(namespacedSession, runWorkDir);
+          if (timeouts.count >= WATCHDOG_TIMEOUTS) void cliClose(namespacedSession, runWorkDir);
           else void endSession(namespacedSession, "wedged", { timeoutMs: 5_000 });
           sessionTimeouts.delete(namespacedSession);
         }
-        if (consecutiveTimeouts >= WATCHDOG_TIMEOUTS) {
-          log(`relay wedged: ${consecutiveTimeouts} consecutive timeouts, no success between — exiting for oxmgr (--restart always) to respawn clean; extension WS will reconnect (Chrome untouched)`);
+        if (timeouts.count >= WATCHDOG_TIMEOUTS) {
+          log(`relay wedged: ${timeouts.count} consecutive timeouts, no success between — exiting for oxmgr (--restart always) to respawn clean; extension WS will reconnect (Chrome untouched)`);
           setTimeout(() => process.exit(1), 100); // brief delay to flush this response
         }
       } else if (relayAlive) {
-        consecutiveTimeouts = 0;
+        timeouts = new TimeoutStreak();
         sessionTimeouts.delete(namespacedSession);
       } else {
         // Returned, but proved nothing about the relay (local short-circuit). Leave BOTH
         // streaks untouched: not a timeout, so don't punish it — but don't let it forgive
         // the timeouts that came before, which is the bug this branch exists to fix.
-        log(`inconclusive: session=${namespacedSession} did not reach the relay — streaks kept (globalStreak=${consecutiveTimeouts})`);
+        log(`inconclusive: session=${namespacedSession} did not reach the relay — streaks kept (globalStreak=${timeouts.count})`);
       }
 
       // Detect files mentioned in output
