@@ -354,12 +354,12 @@ printf '%s\n' "$PW" | rech fill-secret e7 --from-stdin
 | `rech read-cookie <name> <domain> --allow-domain <glob> \| <cmd>` | Pipe a cookie (including `HttpOnly` cookies via `context.cookies()`) into `<cmd>`. Pipe-only stdout, never logged, masked afterwards. Scoped gate: `--read-cookies`. |
 | `rech read-headers --allow-domain <glob>... [--seconds N] [--goto <url>]` | Capture response status codes and headers (no bodies) for `1`–`50` seconds (default `5`) into a redacted JSON file in `<project>/.rechrome/output/`. Credential headers (`cookie`, `set-cookie`, `authorization`, `*-token`, `*-secret`, `*-api-key`, etc.) and URL query/fragment/userinfo values are `<redacted>`. Scoped gate: `--read-headers`. |
 
-Example:
+Example. The value is read first, because a pipe starts the next command even when the read fails, and that one could then store an empty value:
 
 ```bash
-rech read-secret e12 --allow-domain api.example.com | vault-put my-app/signing-secret
-rech read-storage local appConfig teams.T0123.token --allow-domain app.example.com | auth-cli import
-rech read-cookie session_id chat.example.com --allow-domain chat.example.com | auth-cli cookie
+v=$(rech read-secret e12 --allow-domain api.example.com) && printf %s "$v" | vault-put my-app/signing-secret
+v=$(rech read-storage local appConfig teams.T0123.token --allow-domain app.example.com) && printf %s "$v" | auth-cli import
+v=$(rech read-cookie session_id chat.example.com --allow-domain chat.example.com) && printf %s "$v" | auth-cli cookie
 rech read-headers --allow-domain app.example.com --seconds 10 --goto https://app.example.com/
 ```
 

@@ -411,10 +411,15 @@ export function fillSecretOnSession(opts: { socketRoot: string; session: string;
 // logged, is masked in every later output, and the client writes it raw to a pipe only, never
 // to a terminal. On a profile-scoped listener it is refused unless the host turned it on.
 
+/** For the usage texts: in a pipe, the program that stores the value starts even when there is none. */
+const readFirst = (command: string) => `  A pipe starts that program even when the read fails, and it could then store an empty value.
+  To read first:  v=$(rech ${command} ...) && printf %s "$v" | <command>`;
+
 export const READ_SECRET_USAGE = `Usage: rech read-secret <ref|selector> --allow-domain <glob> [--allow-domain <glob>]... | <vault command>
   Writes the field's current value, raw and without a newline, to stdout, which must be a pipe
   into the program that stores it (never a terminal or a file). The value is never logged and
   is masked in later outputs.
+${readFirst("read-secret")}
   --allow-domain GLOB   required: refuse unless the field's page host matches, e.g. app.slack.com`;
 
 /** Client args → the wire args (same shape); --allow-domain is required. */
@@ -508,6 +513,7 @@ export async function readSecretOnSession(opts: { socketRoot: string; session: s
 export const READ_STORAGE_USAGE = `Usage: rech read-storage <local|session> <key> [json-path] --allow-domain <glob> [--goto <url>] | <command>
   Writes the storage value, raw and without a newline, to stdout, which must be a pipe into the
   program that stores it (never a terminal or a file). Never logged; masked in later outputs.
+${readFirst("read-storage")}
   <local|session>       localStorage or sessionStorage
   <key>                 the storage key, e.g. localConfig_v2
   [json-path]           optional: a path into the JSON value, e.g. teams.T0123.token or teams[T0123].token
@@ -655,6 +661,7 @@ export async function readStorageOnSession(opts: { socketRoot: string; session: 
 export const READ_COOKIE_USAGE = `Usage: rech read-cookie <name> <domain> --allow-domain <domain> | <command>
   Writes the cookie's value, raw and without a newline, to stdout, which must be a pipe into the
   program that stores it (never a terminal or a file). Never logged; masked in later outputs.
+${readFirst("read-cookie")}
   <name>                the cookie name, e.g. d
   <domain>              the cookie's domain, e.g. acme.slack.com
   --allow-domain GLOB   required: the cookie's domain must match, e.g. acme.slack.com`;
