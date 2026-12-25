@@ -512,9 +512,9 @@ for (const [atStart, setting] of [["a new tab", 5], ["what was open last time", 
     const isPinned = async (browser: typeof h.browser) => JSON.stringify(await browser.ask("chrome.tabs.query({ pinned: true }).then(tabs => tabs.map(tab => tab.url))")) === pinned;
     await h.browser.set("chrome://settings/onStartup", `globalThis.chrome?.settingsPrivate && new Promise(done => chrome.settingsPrivate.setPref("session.restore_on_startup", ${setting}, "", done))`);
     await h.browser.open(h.url("/pinned"));
-    await until("the user's tab", async () => (await h.browser.pages()).includes(h.url("/pinned")));
-    await h.browser.ask(`chrome.tabs.query({ url: ${JSON.stringify(h.url("/pinned"))} }).then(([tab]) => chrome.tabs.update(tab.id, { pinned: true }))`);
-    expect(await isPinned(h.browser)).toBe(true);
+    // An extension knows the tab's address a moment later than the debugging port.
+    const pin = `chrome.tabs.query({ url: ${JSON.stringify(h.url("/pinned"))} }).then(tabs => Promise.all(tabs.map(tab => chrome.tabs.update(tab.id, { pinned: true }))))`;
+    await until("the user's tab, pinned", async () => { await h.browser.ask(pin); return await isPinned(h.browser); });
     await h.rech("-s=first", "close");
     await h.browser.quit();
 
