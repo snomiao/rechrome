@@ -417,6 +417,9 @@ test("options in front of the command: when it isn't certain what is meant, no t
   expect(shown).not.toContain("SECRET");
 }, 90_000);
 
+// After a close, the session's process says the first. When it is gone before that arrives, the daemon says the second.
+const BY_COMMAND = /^: command: (its last tab was closed|closed) by command\n/;
+
 test("with an extension that closes tabs itself: what close says, and why sessions end (#184)", async () => {
   const h = await startHost({}, { modern: true, profiles: "*" });
 
@@ -432,7 +435,7 @@ test("with an extension that closes tabs itself: what close says, and why sessio
   await h.rech("-s=done", "open", "https://a.test");
   const done = h.lastSession();
   await h.rech("-s=done", "close");
-  await h.until("the log says it was a command", () => h.daemonLog().includes(`session ${done} ended: command: its last tab was closed by command`));
+  await h.until("the log says it was a command", () => BY_COMMAND.test(h.daemonLog().split(`session ${done} ended`)[1] ?? ""));
 
   // --- a tab stays behind: exit 3, on stderr too, and in the JSON --------------------------------
   await h.rech("-s=stuck", "open", "https://stuck.test");
@@ -506,7 +509,7 @@ test("a session the daemon ends itself: the next command hears the real reason (
   await h.rech("-s=idle", "open", "https://a.test");
   await h.rech("-s=idle", "close");
   await h.until("the second end", () => h.daemonLog().split(`session ${idle} ended`).length === 3);
-  expect(h.daemonLog().split(`session ${idle} ended`)[2]).toStartWith(": command: its last tab was closed by command");
+  expect(h.daemonLog().split(`session ${idle} ended`)[2]).toMatch(BY_COMMAND);
 }, 60_000);
 
 test("a session's process that is stopped before it can say why was not killed or crashed (#184)", async () => {
