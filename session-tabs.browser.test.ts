@@ -356,7 +356,7 @@ async function startLinked(env: Record<string, string> = {}, { headed = false } 
 }
 
 test.skipIf(!enabled)("only the first session starts Chrome, the others open over the link to the daemon (#186)", async () => {
-  const h = await startLinked({ RECH_TAB_GRACE: "30000" });
+  const h = await startLinked({ RECH_TAB_GRACE: "600000" });         // nothing here closes because its time is up
   expect(await h.rech("status")).toMatch(/link: +qa \(extension [\d.]+\)/);
 
   // Several at once. Each has its own tab, and there is no page left of how they connected.
@@ -371,7 +371,16 @@ test.skipIf(!enabled)("only the first session starts Chrome, the others open ove
   const tab = (await h.browser.page(h.url("/lost")))!;
   expect((await h.run("-s=lost", "open")).stderr).toContain("it has its tab back");
   expect((await h.browser.page(h.url("/lost")))?.id).toBe(tab.id);
-  expect(JSON.parse(await h.rech("session", "leftovers", "--profile", "qa", "--json")).tabs).toEqual([]);
+  const leftovers = async () => JSON.parse(await h.rech("session", "leftovers", "--profile", "qa", "--json")).tabs as { id: number }[];
+  expect(await leftovers()).toEqual([]);
+
+  // A lost one's tab is the last of the profile. It goes after the answer: Chrome would unload the extension with it.
+  await h.openAndLose("last", h.url("/last"));
+  await until("the loss", async () => (await leftovers()).length === 1);
+  const [{ id }] = await leftovers() as [{ id: number }];
+  await h.browser.ask(`chrome.tabs.query({}).then(tabs => chrome.tabs.remove(tabs.filter(tab => tab.id !== ${id}).map(tab => tab.id)))`);
+  expect((await h.run("session", "leftovers", String(id), "--close", "--profile", "qa")).code).toBe(0);
+  await until("the last tab is gone", async () => !(await h.browser.pages()).length);
   expect(h.launches()).toBe(h.started);
 }, 240_000);
 
@@ -429,14 +438,7 @@ test.skipIf(!enabled)("after a restart of Chrome, the link is back, and its sess
   await until("the tabs that Chrome brings back", async () => (await browser.pages()).filter(u => u.startsWith(h.url("/"))).length === 3);
   await h.linked(2);
   const list = JSON.parse(await h.rech("session", "leftovers", "--profile", "qa", "--json"));
-  const left = [h.url("/first"), h.url("/linked")];
-  expect(list.tabs.map((t: { url: string }) => t.url).sort()).toEqual(left);
-  // Chrome would unload the profile with its last tab, and the extension with it. So that one goes after the answer.
-  await browser.ask(`chrome.tabs.query({}).then(tabs => chrome.tabs.remove(tabs.filter(tab => !${JSON.stringify(left)}.includes(tab.url)).map(tab => tab.id)))`);
-  await until("nothing else is open", async () => JSON.stringify(await browser.pages()) === JSON.stringify(left));
-  const picked = list.tabs.map((t: { id: number }) => t.id).join(",");
-  expect((await h.run("session", "leftovers", picked, "--close", "--profile", "qa")).code).toBe(0);
-  await until("they are gone", async () => !(await browser.pages()).length);
+  expect(list.tabs.map((t: { url: string }) => t.url).sort()).toEqual([h.url("/first"), h.url("/linked")]);
   expect(h.launches()).toBe(h.started);
 }, 240_000);
 
