@@ -1273,9 +1273,14 @@ class FrontTabs {
     __publicField(this, "_fronts", /* @__PURE__ */ new Map());
     // By tab: it comes up by itself once. After that, it is in front because the user went to it.
     __publicField(this, "_givenBack", /* @__PURE__ */ new Map());
+    // Those that are just doing so. Chrome says they are in front, but the user didn't go there.
+    __publicField(this, "_comingUp", /* @__PURE__ */ new Set());
     // One event after the other, in the order Chrome sent them.
     __publicField(this, "_queue");
-    chrome.tabs.onActivated.addListener(({ tabId, windowId }) => this._then(() => this._cameToFront(tabId, windowId)));
+    chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+      if (!this._comingUp.has(tabId))
+        this._then(() => this._cameToFront(tabId, windowId));
+    });
     chrome.tabs.onReplaced.addListener((added, removed) => this._then(() => {
       for (const [windowId, tabs] of this._fronts)
         this._fronts.set(windowId, tabs.map((tabId) => tabId === removed ? added : tabId));
@@ -1319,20 +1324,22 @@ class FrontTabs {
   }
   // `tabId` came up by itself: puts the tab in front again that was there before, except when that is `unless`.
   giveBack(tabId, unless) {
-    const done = this._givenBack.get(tabId) ?? this._giveBack(tabId, unless);
-    this._givenBack.set(tabId, done);
+    let done = this._givenBack.get(tabId);
+    if (!done) {
+      this._comingUp.add(tabId);
+      done = this._giveBack(tabId, unless).finally(() => this._comingUp.delete(tabId));
+      this._givenBack.set(tabId, done);
+    }
     return done;
   }
   async _giveBack(tabId, unless) {
-    var _a, _b;
+    var _a;
     const before = await this.before(tabId);
-    if (before === void 0 || before === unless)
-      return;
-    if ((_a = await getTab(tabId)) == null ? void 0 : _a.active)
+    if (before !== void 0 && before !== unless && ((_a = await getTab(tabId)) == null ? void 0 : _a.active))
       await chrome.tabs.update(before, { active: true }).catch(() => {
       });
-    if (!((_b = await getTab(tabId)) == null ? void 0 : _b.active))
-      this._then(() => this._forget(tabId));
+    const tab = await getTab(tabId);
+    this._then(() => (tab == null ? void 0 : tab.active) ? this._cameToFront(tabId, tab.windowId) : this._forget(tabId));
   }
   _forget(tabId) {
     for (const [windowId, tabs] of this._fronts)
