@@ -14,6 +14,14 @@ describe("listsProcess", () => {
     expect(listsProcess("oxmgr", "│ 0 │ rechrome │ running │", "rechrome")).toBe(true);
     expect(listsProcess("oxmgr", "│ 0 │ rechrome-serve │ /x/rechrome/rechrome.ts │", "rechrome")).toBe(false);
   });
+  test("with a process ID: running as that process", () => {
+    const table = "| 60 | rechrome-serve | running | single | 41 |\n| 61 | rechrome | running | single | 42 |\n| 62 | rechrome-old | running | single | 43 |";
+    expect(listsProcess("oxmgr", table, "rechrome", 42)).toBe(true);
+    for (const pid of [41, 43, 4]) expect(listsProcess("oxmgr", table, "rechrome", pid)).toBe(false);
+    const list = JSON.stringify([{ name: "rechrome-serve", pid: 41 }, { name: "rechrome", pid: 42 }]);
+    expect(listsProcess("pm2", list, "rechrome", 42)).toBe(true);
+    expect(listsProcess("pm2", list, "rechrome", 41)).toBe(false);
+  });
 });
 
 describe("isDeprecatedPm2Fallback", () => {

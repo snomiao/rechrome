@@ -5947,6 +5947,81 @@
       ]
     },
     {
+      "name": "r7: an older daemon that soon starts the version of this rech",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1,\"restarts\":\"1.3.0\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: an older daemon that soon starts a newer one",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1,\"restarts\":\"1.4.0\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: an older daemon that soon starts one that is still older",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1,\"restarts\":\"1.2.5\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: an older daemon that soon starts nothing readable",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1,\"restarts\":{\"a\":1}}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: a newer daemon that soon starts a newer one still",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.4.0\",\"protocol\":1,\"restarts\":\"1.5.0\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "r7: a daemon that doesn't say says nothing",
       "args": [
         "snapshot"

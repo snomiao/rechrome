@@ -721,6 +721,9 @@ native("r7: a newer daemon is named, with what to do", ["click", "e1"], versione
 native("r7: a daemon on another protocol", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("2.0.0", 2))] }));
 native("r7: a pre-release daemon", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.3.0-rc.1"))] }));
 native("r7: the same version says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.3.0"))] }));
+for (const [label, restarts] of [["the version of this rech", "1.3.0"], ["a newer one", "1.4.0"], ["one that is still older", "1.2.5"], ["nothing readable", { a: 1 }]])
+  native(`r7: an older daemon that soon starts ${label}`, ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, { ...at("1.2.0"), restarts })] }));
+native("r7: a newer daemon that soon starts a newer one still", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, { ...at("1.4.0"), restarts: "1.5.0" })] }));
 native("r7: a daemon that doesn't say says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n")] }));
 native("r7: a checkout's rech says nothing", ["snapshot"], versioned("0.0.0-semantically-released", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }));
 native("r7: an unknown version says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, { version: "1.2.0 <b>", protocol: "1" })] }));

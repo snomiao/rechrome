@@ -75,7 +75,7 @@ the `PATH` (serve needs `node` for the Playwright CLI):
 
 ```sh
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.rechrome.serve.plist
-launchctl kickstart -k gui/$(id -u)/dev.rechrome.serve   # restart after an upgrade
+launchctl kickstart -k gui/$(id -u)/dev.rechrome.serve   # restart it (after an update, it does this by itself)
 ```
 
 Run only one serve per port. Stop the oxmgr entry or the keep-alive loop before

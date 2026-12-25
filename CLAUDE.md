@@ -227,7 +227,14 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   (`wantsFile` in `editor-input.ts`, and its Rust copy).
 - **A daemon (`serve`) change needs the daemon restarted** (`oxmgr restart rechrome`) to take
   effect; the daemon runs the `serve` source directly (no build step). Restarting it does not touch
-  Chrome or live browser sessions.
+  Chrome or live browser sessions (macOS and Linux; for Windows see #162).
+- **An installed daemon restarts itself into an update** (`restartWhenQuiet` in `serve.ts`): a trial
+  start in an empty HOME first, then when nobody uses it, through its supervisor's own command
+  (`supervisorRestart`). Never by exiting: oxmgr counts exits and leaves a process stopped after its
+  `--max-restarts` (10 by default). `~/.rechrome/restarting` is there meanwhile, and commands on the
+  same machine wait for it (`waitForRestart`). A checkout's daemon never does this, and the trial must
+  not reach the user's state: anything a starting daemon binds or writes outside HOME needs an off
+  switch there (`trialStart`). Test: `self-restart.integration.test.ts` (`RECH_RESTART_POLL_MS`).
 
 ## Driving rech as a client (screenshotting a page)
 

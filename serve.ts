@@ -9,9 +9,9 @@ import { WebrtcHost } from "./webrtc.ts";
 import { appendAudit, auditArgs, maskAddresses, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
 import { createConnection } from "node:net";
-import { windowsSessionWarning } from "./daemon-manager.ts";
+import { launchdJob, windowsSessionWarning } from "./daemon-manager.ts";
 import { createHash, randomBytes, X509Certificate } from "crypto";
-import { mkdirSync, lstatSync, statSync, chmodSync, unlinkSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
+import { mkdirSync, mkdtempSync, lstatSync, statSync, chmodSync, unlinkSync, rmSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
 import { basename, join, resolve, relative, isAbsolute, sep } from "path";
 import { createRequire } from "node:module";
 import { tmpdir, hostname } from "os";
@@ -39,13 +39,15 @@ import {
   addRtcListenerTo,
   rechromeVersion,
   openExtensionPage,
+  noteRestart,
+  supervisorRestart,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, ownFilesOf, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
-import { watch as watchUpdates } from "./updates.mjs";
-import { PROTOCOL, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
+import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as watchUpdates } from "./updates.mjs";
+import { PROTOCOL, compareVersions, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
 import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
@@ -644,14 +646,84 @@ export function parseIdleTimeout(raw: string | undefined, fallback = 5 * 60_000)
 }
 
 // A supervisor owns this serve's lifetime, so it is never a leaked foreground serve:
-// RECH_SERVE_MANAGED=1 (set by `rech setup`'s oxmgr/pm2 install), or a LaunchAgent — launchd
-// starts it with ppid 1 and its job label in XPC_SERVICE_NAME. ppid 1 alone is not enough:
-// `setsid rech serve` or `(rech serve &)` also starts with ppid 1 and must still self-exit.
-// Terminal apps set XPC_SERVICE_NAME to "0" or "application.<bundle id>…".
+// RECH_SERVE_MANAGED=1 (set by `rech setup`'s oxmgr/pm2 install), or a LaunchAgent.
 export function isManagedServe(startPpid: number, env: Record<string, string | undefined> = process.env): boolean {
-  if (env.RECH_SERVE_MANAGED === "1") return true;
-  const label = env.XPC_SERVICE_NAME;
-  return startPpid === 1 && !!label && label !== "0" && !label.startsWith("application.");
+  return env.RECH_SERVE_MANAGED === "1" || !!launchdJob(startPpid, env);
+}
+
+/**
+ * Takes up an installed update: when `installed` is newer than `running` and starts well in a trial, `restart` is called
+ * as soon as `isQuiet`. Returns which version that will be, for those who ask meanwhile.
+ */
+export function restartWhenQuiet(o: {
+  running: string;
+  installed: () => string | null;
+  isQuiet: () => boolean;
+  /** Both return what is in the way; `restart` returns at all only when it didn't happen. */
+  trial: (version: string) => Promise<string | undefined>;
+  restart: (version: string) => Promise<string | undefined>;
+  log: (line: string) => void;
+  everyMs?: number;
+}): () => string | undefined {
+  const every = o.everyMs ?? 10_000;
+  let seen: string | undefined, good: string | undefined, said: string | undefined, isAtIt = false;
+  let failed: { version: string; again: number } | undefined;
+  const newer = () => { const v = o.installed(); return v && compareVersions(v, o.running) === 1 ? v : undefined; };
+  const problemWith = (step: Promise<string | undefined>) => step.catch(error => error instanceof Error ? error.message : String(error));
+  const tick = async () => {
+    const version = newer();
+    // Not at first sight: the package manager may still be copying files.
+    if (!version || version !== seen) { seen = version; good = undefined; return; }
+    if (failed?.version === version && Date.now() < failed.again) return;
+    let problem = good === version ? undefined : await problemWith(o.trial(version));
+    if (!problem) {
+      good = version;
+      failed = undefined;
+      if (o.isQuiet()) problem = await problemWith(o.restart(version));
+    }
+    if (!problem) return;
+    good = undefined;
+    failed = { version, again: Date.now() + 60 * every };
+    const line = `rechrome ${version} is installed, but this daemon goes on running ${o.running}: ${problem}`;
+    if (line !== said) o.log(said = line);
+  };
+  setInterval(() => {
+    if (isAtIt) return;
+    isAtIt = true;
+    void tick().finally(() => { isAtIt = false; });
+  }, every).unref?.();
+  return () => { const v = newer(); return v === failed?.version ? undefined : v; };
+}
+
+/** Starts a daemon with `command` in an empty home folder and has it run a command. Returns what went wrong. */
+export async function trialStart(command: string[], version: string, timeoutMs = 90_000): Promise<string | undefined> {
+  // It must not find any of the user's profiles, shares and live sessions, nor take a port of theirs.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "rech-trial-"))), key = randomBytes(18).toString("base64url");
+  const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = free.port;
+  await free.stop(true);
+  const kept = Object.entries(process.env).filter(([name]) => !/^(RECH|PLAYWRIGHT|PWMCP|XDG)/i.test(name));
+  const own = ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMPDIR", "TEMP", "TMP", "PLAYWRIGHT_SOCKETS_DIR"].map(name => [name, home]);
+  const child = Bun.spawn(command, {
+    cwd: home, stdin: "ignore", stdout: "ignore", stderr: Bun.file(join(home, "errors.log")), windowsHide: true,
+    env: { ...Object.fromEntries([...kept, ...own]), RECHROME_URL: `http://127.0.0.1:${port}/#key=${key}`, RECHROME_UPDATES: "off", RECH_LINK_PORT: "off", RECH_SERVE_IDLE_TIMEOUT_MS: "60000" },
+  });
+  const brief = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 400) || "it says nothing";
+  const ask = async (path: string, init: RequestInit = {}) => (await fetch(`http://127.0.0.1:${port}/${path}`, { ...init, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(30_000) })).json() as Promise<any>;
+  try {
+    const until = Date.now() + timeoutMs;
+    let up: any;
+    while (!(up = await ask("ping").catch(() => undefined)) && child.exitCode === null && Date.now() < until) await Bun.sleep(200);
+    if (!up) return `it doesn't start (${child.exitCode === null ? "no answer" : `exit code ${child.exitCode}`}): ${brief(await Bun.file(join(home, "errors.log")).text().catch(() => ""))}`;
+    if (up.version !== version) return `it says it is ${up.version}`;
+    const { status, stderr } = await ask("run", { method: "POST", body: JSON.stringify({ args: ["--version"], identity: { key: "/trial" }, env: {} }) });
+    return status === 0 ? undefined : `its playwright-cli doesn't run: ${brief(String(stderr))}`;
+  } catch (error) {
+    return `its trial failed: ${error instanceof Error ? error.message : error}`;
+  } finally {
+    child.kill();
+    await child.exited;
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 
 // Pure decision predicate (testable). idleTimeoutMs <= 0 disables orphan self-exit.
@@ -777,6 +849,8 @@ export async function serve() {
   // The version this process runs, read once: after an update the package on disk is newer, but
   // this daemon goes on running what it started with until it is restarted.
   const ownVersion = rechromeVersion();
+  let nextVersion: () => string | undefined = () => undefined; // the one it starts by itself, see the end
+  const ownFields = () => { const restarts = nextVersion(); return { ...versionFields(ownVersion), ...(restarts ? { restarts } : {}) }; };
   readCommand = loadReadCommand();
   let windowsSessionError: string | undefined;
   let windowsSession = await inspectWindowsSession().catch(error => {
@@ -814,7 +888,8 @@ export async function serve() {
   let orphaned = false;
   let idleSince = Date.now();
   const markActivity = () => { idleSince = Date.now(); };
-  const managed = isManagedServe(process.ppid);
+  const startPpid = process.ppid;
+  const managed = isManagedServe(startPpid);
   if (managed) log("serve is supervised (launchd, a process manager, or RECH_SERVE_MANAGED=1) — idle self-exit disabled");
   setInterval(() => {
     if (process.ppid === 1) orphaned = true;
@@ -1118,6 +1193,23 @@ export async function serve() {
     reloadShares: () => reloadShares(),
   });
 
+  // Who is using this daemon now, for a restart at a moment when nobody is.
+  const use = { requests: 0, local: 0, remote: 0 };
+  const tracked = async (req: Request, transport: ReturnType<typeof transportOf>, answer: () => Promise<Response>): Promise<Response> => {
+    use.requests++;
+    try { return await answer(); }
+    finally {
+      use.requests--;
+      // The tray asks for /ping every 2 seconds, and an open settings window for its lists.
+      if (req.method !== "GET" || !/\/(ping|api\/[^/]+)$/.test(new URL(req.url).pathname)) use[transport === "loopback" ? "local" : "remote"] = Date.now();
+    }
+  };
+  // A file is still on its way when its request has been handled.
+  const isSending = () => webrtc.answering > 0 || [...servers.values()].some(server => server.pendingRequests > 0);
+  const isQuiet = (): boolean => !use.requests && !isSending() && !recordings.size && !ending.size && !audioHandler.isInUse(liveSessions())
+    // A program that sends one command after the other pauses between them. One on another computer gets an error during
+    // the restart, where a local one waits.
+    && Date.now() - use.local > 5_000 && Date.now() - use.remote > 120_000;
   const handle = async (req: Request, initialListener: Listener, remoteAddr: () => string, socketAddr?: () => string | undefined): Promise<Response> => {
       let listener = initialListener;
       const reqUrl = new URL(req.url);
@@ -1317,7 +1409,7 @@ export async function serve() {
         const degraded = consecutiveTimeouts > 0;
         if (scoped || !reqUrl.searchParams.get("deep"))
           return Response.json({
-            ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem, ...versionFields(ownVersion),
+            ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem, ...ownFields(),
             ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError, adminApi: 1 } : {}),
             ...(cred ? {
               share: cred.share.label, kind: cred.kind, host: hostname().replace(/\.local$/, ""), ...(cred.kind === "device" ? { device: { id: cred.device.id, name: cred.device.name, approved: cred.device.approved } } : { invite: inviteState(cred.share) }), expiresAt: cred.share.expiresAt,
@@ -1328,13 +1420,13 @@ export async function serve() {
         // most-recently-used session — never a fresh one, which could spawn a browser window.
         const target = [...recentSessions.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
         if (!target)
-          return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem, ...versionFields(ownVersion) });
+          return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem, ...ownFields() });
         const probe = ["tab-list", `-s=${target}`];
         const { timedOut } = await runOnSession(probe, target, workDir, 5000) ?? await runCli(probe, workDir, 5000);
         const healthy = !timedOut;
         return Response.json({
           ok: healthy, bind: listenHost, relay: healthy ? "healthy" : "degraded",
-          consecutiveTimeouts, degraded: degraded || !healthy, chromeAccessProblem, ...versionFields(ownVersion),
+          consecutiveTimeouts, degraded: degraded || !healthy, chromeAccessProblem, ...ownFields(),
         });
       }
       // A browser opening a shared URL gets copyable connect instructions. The key stays in the
@@ -2109,7 +2201,7 @@ export async function serve() {
     if (!body || typeof body !== "object" || Array.isArray(body)) return res;
     const headers = new Headers(res.headers);
     headers.delete("content-length");
-    return Response.json({ ...body, ...versionFields(ownVersion) }, { status: res.status, headers });
+    return Response.json({ ...body, ...ownFields() }, { status: res.status, headers });
   };
   // A client newer than this daemon: on this machine, rechrome was updated and the daemon not yet
   // restarted; from elsewhere, this machine's rechrome is behind. Said once per version in the log.
@@ -2119,8 +2211,9 @@ export async function serve() {
     if (!client.version || newerClients.has(key) || versionOrder(client, ownVersion) <= 0) return;
     newerClients.add(key);
     const protocols = client.protocol !== undefined && client.protocol !== PROTOCOL ? `, protocol ${PROTOCOL} against its ${client.protocol}` : "";
-    log(local
-      ? `a rech on this machine runs rechrome ${client.version}, newer than this daemon (${ownVersion}${protocols}): restart the daemon to run the version installed here (Chrome is not touched)`
+    const next = nextVersion();
+    log(next && (compareVersions(next, client.version) ?? -1) >= 0 ? `rechrome ${next} is installed; this daemon (${ownVersion}) starts it as soon as nobody uses it`
+      : local ? `a rech on this machine runs rechrome ${client.version}, newer than this daemon (${ownVersion}${protocols}): restart the daemon to run the version installed here (Chrome is not touched)`
       : `a client runs rechrome ${client.version}, newer than this daemon (${ownVersion}${protocols}): update rechrome here (rech upgrade), then restart the daemon (Chrome is not touched)`);
   };
   /** Write a command's audit entry from its answer: ok, error (with the first line of why) or refused. */
@@ -2150,7 +2243,7 @@ export async function serve() {
   const webrtc = new WebrtcHost(async (req, token, listenerName) => {
     const headers = new Headers(req.headers);
     headers.set("Authorization", `Bearer ${bearerOf(token)}`);
-    return handle(new Request(req, { headers }), webrtcListener(listenerName), () => "webrtc");
+    return tracked(req, "webrtc", () => handle(new Request(req, { headers }), webrtcListener(listenerName), () => "webrtc"));
   }, log, versionFields(ownVersion));
 
   // ---- admin access (admin.ts): the hosted settings page, on its own sockets and rooms ----------
@@ -2218,7 +2311,7 @@ export async function serve() {
     }
     return reply(res);
   };
-  const adminRtc = new WebrtcHost((req, token, listenerName) => adminHandle(req, { name: listenerName ?? "webrtc" }, token), log, versionFields(ownVersion));
+  const adminRtc = new WebrtcHost((req, token, listenerName) => tracked(req, "webrtc", () => adminHandle(req, { name: listenerName ?? "webrtc" }, token)), log, versionFields(ownVersion));
   const adminServers = new Map<string, { server: ReturnType<typeof Bun.serve>; transport: AdminHttp }>();
   const adminBindErrors = new Map<string, string>();
   const adminAddress = (t: AdminHttp) => `${t.host.includes(":") ? `[${t.host}]` : t.host}:${t.port}`;
@@ -2238,7 +2331,10 @@ export async function serve() {
         entry.server = Bun.serve({
           hostname: transport.host, port: transport.port,
           error(err) { log(`admin: unhandled error: ${err.message}`); return Response.json({ error: err.message }, { status: 500 }); },
-          fetch: (req, server) => adminHandle(req, entry.transport, undefined, server.requestIP(req)?.address),
+          fetch: (req, server) => {
+            const addr = server.requestIP(req)?.address;
+            return tracked(req, transportOf(entry.transport.host ?? "", addr, req.headers), () => adminHandle(req, entry.transport, undefined, addr));
+          },
         });
         adminServers.set(address, entry);
         adminBindErrors.delete(address);
@@ -2288,7 +2384,8 @@ export async function serve() {
       if (req.method === "POST" || req.url.includes("/files/")) server.timeout(req, RUN_IDLE_SECONDS);
       const listener = policies.get(listenerAddress(initial));
       if (!listener) return new Response("Listener removed", { status: 403 });
-      return handle(req, listener, () => `${req.headers.get("x-forwarded-for") || server.requestIP(req)?.address || "unknown"}`, () => server.requestIP(req)?.address);
+      const addr = server.requestIP(req)?.address;
+      return tracked(req, transportOf(listener.host, addr, req.headers), () => handle(req, listener, () => `${req.headers.get("x-forwarded-for") || addr || "unknown"}`, () => addr));
     },
   });
 
@@ -2397,6 +2494,7 @@ export async function serve() {
     if (rooms.length || webrtc.size) log(`webrtc: listening for ${creds.length} share credential(s) in ${rooms.length} room(s)`);
   };
   await reload(true);
+  noteRestart(false); // commands on this machine may have been waiting for it
   await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
   await reloadAdmin().catch(error => log(`admin.json rejected: ${error}`));
   let adminError = "";
@@ -2434,6 +2532,24 @@ export async function serve() {
   }, 2000);
   // Updates (README "Updates"): hourly, the day's check is started detached when it is due (at
   // level auto it installs the new version), and a newer rechrome, available or installed, goes to
-  // the log once. The daemon goes on running its own version; nothing restarts it.
+  // the log once.
   watchUpdates({ pkg: "rechrome", tool: "rechrome", from: import.meta.url, level: "auto", onNotice: notice => log(notice.replaceAll("\n", " ")) });
+  // At level auto, a supervised daemon also starts the installed version by itself. Sessions and Chrome live on.
+  const root = packageRoot(import.meta.url, "rechrome");
+  if (!managed || updateLevel("rechrome", "auto") !== "auto" || !root || !installedCopy(root)) return;
+  let supervisor: Awaited<ReturnType<typeof supervisorRestart>>;
+  nextVersion = restartWhenQuiet({
+    running: ownVersion, installed: () => versionAt(root), isQuiet, log, everyMs: Number(process.env.RECH_RESTART_POLL_MS) || 10_000,
+    trial: async version => (supervisor = await supervisorRestart(startPpid)) ? trialStart(process.argv, version) : "it doesn't know what started it, so restart it yourself",
+    restart: async version => {
+      noteRestart(true);
+      await Bun.sleep(1000); // for commands that have just looked for the note
+      if (!isQuiet()) { noteRestart(false); return; }
+      log(`restarting to run rechrome ${version} (this is ${ownVersion}): ${supervisor!.command}`);
+      supervisor!.run();
+      await Bun.sleep(40_000); // it has ended by then
+      noteRestart(false);
+      return `${supervisor!.command} did not restart it`;
+    },
+  });
 }

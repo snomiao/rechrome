@@ -97,6 +97,8 @@ export type HostHandler = (req: Request, token: string, listener?: string) => Pr
  *  `me`: this daemon's version and protocol, for its hellos and confirm frames (peer-version.ts). */
 export class WebrtcHost {
   private rooms = new Map<string, { cred: HostCredential; signal?: SignalSocket; peers: Map<string, { pc: any; channel?: SealedChannel }>; backoff: number; openedAt?: number; stopped: boolean; refused?: string; retry?: ReturnType<typeof setTimeout> }>();
+  /** Requests whose answer is not fully sent yet. */
+  answering = 0;
   constructor(private handler: HostHandler, private log: Log, private me: PeerVersion = {}) {}
 
   /** Open rooms for new credentials, close rooms for ones that are gone. */
@@ -216,6 +218,7 @@ export class WebrtcHost {
     if (f?.t !== "req" || typeof f.id !== "string" || typeof f.path !== "string" || !f.path.startsWith("/")) return;
     const ac = new AbortController();
     aborts.set(f.id, ac);
+    this.answering++;
     try {
       const req = new Request(`http://webrtc.rech${f.path}`, {
         method: f.method || "GET",
@@ -237,7 +240,7 @@ export class WebrtcHost {
       await channel.sendFrame({ t: "end", id: f.id });
     } catch (error) {
       if (!ac.signal.aborted) await channel.sendFrame({ t: "end", id: f.id, error: String(error instanceof Error ? error.message : error) });
-    } finally { aborts.delete(f.id); }
+    } finally { aborts.delete(f.id); this.answering--; }
   }
 }
 

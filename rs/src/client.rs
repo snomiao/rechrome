@@ -335,6 +335,9 @@ impl Client {
         if peer::version_order(&daemon, &ours) == 0 {
             return;
         }
+        if peer::restarts_into(answer, &daemon, &ours) {
+            return;
+        }
         let host_port = format!("{}:{}", self.url.host, self.url.port_number());
         let key = format!("{host_port} {theirs} {ours}");
         let Some(notice) = peer::daemon_version_notice(&daemon, &ours, &format!("at {host_port}")) else { return };

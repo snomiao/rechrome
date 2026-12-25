@@ -116,19 +116,33 @@ export function isDeprecatedPm2Fallback(mgr: DaemonManager, opts: { isWindows: b
   return mgr.id === "pm2" && !opts.isWindows && !opts.override;
 }
 
+/**
+ * The launchd job a process with this first parent belongs to. ppid 1 alone says little: `setsid rech serve` or
+ * `(rech serve &)` has it too. A process under oxmgr inherits the name of oxmgr's own job, and Terminal apps set
+ * "0" or "application.<bundle id>…".
+ */
+export function launchdJob(startPpid: number, env: Record<string, string | undefined>): string | undefined {
+  const label = env.XPC_SERVICE_NAME;
+  return startPpid === 1 && label && label !== "0" && !label.startsWith("application.") ? label : undefined;
+}
+
 // Whether a manager's process list (pm2 `jlist` JSON / oxmgr `list` table) registers exactly
 // `name`. A substring test false-positives on other processes whose names, paths or args
 // mention it (a pm2 app running from a `.../rechrome/...` checkout, or legacy `rechrome-serve`).
-export function listsProcess(id: DaemonManager["id"], output: string, name: string): boolean {
+// With `pid`: as this process.
+export function listsProcess(id: DaemonManager["id"], output: string, name: string, pid?: number): boolean {
   if (id === "pm2") {
     try {
       const list = JSON.parse(output);
-      return Array.isArray(list) && list.some((p: { name?: unknown } | null) => p?.name === name);
+      return Array.isArray(list) && list.some((p: { name?: unknown; pid?: unknown } | null) => p?.name === name && (pid === undefined || p.pid === pid));
     } catch {
       return false;
     }
   }
-  return output.split(/[\s│|┃]+/).includes(name);
+  return output.split("\n").some(line => {
+    const cells = line.split(/[\s│|┃]+/);
+    return cells.includes(name) && (pid === undefined || cells.includes(String(pid)));
+  });
 }
 
 export type WindowsDesktopSession = {

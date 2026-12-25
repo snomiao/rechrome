@@ -25,7 +25,7 @@ import { pathToFileURL } from "url";
 import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
-import { installEnv, isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, ownOptions, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
+import { installEnv, isDeprecatedPm2Fallback, launchdJob, listsProcess, oxmgrInstallCommand, ownOptions, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
@@ -63,6 +63,25 @@ export const LOG_DIR = join(RECH_DIR, "logs");
 // Before the rename, logs and daemon output lived in <install dir>/.rech.
 export const LEGACY_RECH_DIR = join(import.meta.dir, ".rech");
 const TOKENS_FILE = join(RECH_DIR, "profiles.yaml");
+
+/** There while the daemon restarts itself (serve.ts restartWhenQuiet): commands then wait for it instead of failing. */
+const RESTART_NOTE = join(RECH_DIR, "restarting");
+/** Longer than a start takes on a busy computer. After that, somebody has to look at the daemon. */
+const RESTART_MS = 45_000;
+export function noteRestart(on: boolean): void {
+  try { if (on) writeFileSync(RESTART_NOTE, `${new Date().toISOString()}\n`); else unlinkSync(RESTART_NOTE); } catch { /* there is none */ }
+}
+/** Before a request to a daemon at `host`: waits while this machine's daemon restarts. Returns whether it did. */
+export async function waitForRestart(host: string): Promise<boolean> {
+  if (!isLoopback(host) && host !== "localhost") return false;
+  const isOn = () => { try { return Date.now() - statSync(RESTART_NOTE).mtimeMs < RESTART_MS; } catch { return false; } };
+  let waited = 0;
+  for (; isOn(); waited++) {
+    if (waited === 30) console.error("[rech] waiting for this machine's daemon, which is restarting");
+    await Bun.sleep(100);
+  }
+  return waited > 0;
+}
 
 type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
 
@@ -2107,6 +2126,7 @@ async function callServe(
   const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
+  await waitForRestart(host);
   const doFetch = async (): Promise<Response> => {
     if (process.env.RECH_NO_CLIENT_DAEMON !== "1") {
       try {
@@ -2134,7 +2154,11 @@ async function callServe(
       signal: AbortSignal.timeout(runTimeoutMs),
     });
   };
-  const res = await doFetch().catch(async (e) => {
+  const first = await doFetch().catch(error => error as Error & { code?: string });
+  const refused = first instanceof Response ? first.status === 502 && (await first.clone().text()).includes("ECONNREFUSED") : first.code === "ConnectionRefused";
+  // Refused, so nothing has run: the daemon began to restart after the look above.
+  const sent = refused && await waitForRestart(host) ? doFetch() : first instanceof Response ? Promise.resolve(first) : Promise.reject(first);
+  const res = await sent.catch(async (e) => {
     if (throwOnFailure) throw new Error("Cannot reach the rechrome daemon. Check that it is running.");
     console.error(`[rech] ${e.message}`);
     const sandboxWarning = sandboxConnectionWarning();
@@ -2221,10 +2245,15 @@ async function daemonPlace(url: string): Promise<{ key: string; place: DaemonPla
   return { key: `${host}:${port}`, place: { local: false, where: `at ${host}:${port}` } };
 }
 
+/** The version a daemon says it starts at the next quiet moment. */
+const restartsInto = (answer: unknown): string | undefined => peerVersionOf({ version: (answer as { restarts?: unknown } | null)?.restarts }).version;
+
 /** After a daemon's answer: if it runs another rechrome, say so once, and how to bring them in line. */
 async function noteDaemonVersion(url: string, answer: unknown): Promise<void> {
   const daemon = peerVersionOf(answer), ours = rechromeVersion();
   if (!daemon.version || !versionOrder(daemon, ours)) return;
+  // It starts the version installed on its machine by itself (serve.ts restartWhenQuiet).
+  if (versionOrder(daemon, ours) < 0 && (compareVersions(restartsInto(answer) ?? "", ours) ?? -1) >= 0) return;
   const { key, place } = await daemonPlace(url);
   sayOnce(`${key} ${daemon.version} ${ours}`, daemonVersionNotice(daemon, ours, place));
 }
@@ -3135,6 +3164,26 @@ export function pm2WindowsAutostart(bin: string, install = false, run: RegistryR
   return pm2WindowsAutostart(bin, false, run, scriptIO);
 }
 
+/**
+ * How this daemon has whatever started it start it again; undefined when that is nothing we know. It is not enough to
+ * exit: oxmgr counts how often a process did, and after the tenth time leaves it stopped.
+ * `startPpid` is the parent it was started by (it becomes 1 when that one is gone).
+ */
+export async function supervisorRestart(startPpid: number): Promise<{ command: string; run: () => void } | undefined> {
+  // On Windows, oxmgr from 0.6 on ends every process the daemon started along with it: the sessions, and a Chrome that
+  // they opened (#162).
+  if (IS_WINDOWS) return;
+  const by = (argv: string[]) => ({
+    command: argv.join(" "),
+    run: () => Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true, env: managerEnv }).unref(),
+  });
+  const job = launchdJob(startPpid, process.env);
+  if (job) return by(["/bin/launchctl", "kickstart", "-k", `gui/${process.getuid!()}/${job}`]);
+  if (process.ppid !== startPpid) return;
+  for (const [id, bin] of [["oxmgr", findWorkingOxmgr()], ["pm2", Bun.which("pm2")]] as const)
+    if (bin && listsProcess(id, await pmList({ id, bin }).catch(() => ""), PM_PROCESS_NAME, process.pid)) return by([bin, "restart", PM_PROCESS_NAME]);
+}
+
 // Capture the process-manager's process list as text (oxmgr `list` / pm2 `jlist`).
 // Match a name in it with listsProcess, not a substring test.
 async function pmList(mgr: DaemonManager = daemonManager()): Promise<string> {
@@ -3335,6 +3384,8 @@ export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: 
       "start",
       "--name", PM_PROCESS_NAME,
       "--restart", "always",
+      // By default it leaves the daemon stopped after ten restarts, however long ago the first one was.
+      "--max-restarts", "1000000",
       "--cwd", home,
       ...envArgs,
       `${q(bunBin)} ${q(rechScript)} serve`,
@@ -5246,6 +5297,7 @@ export function isAudioInvocation(args: string[]): boolean {
 
 export async function transportUrl(url: string, options: { preserveListener?: boolean } = {}): Promise<string> {
   const parts = shareLinkParts(url);
+  if (!parts?.webrtc) await waitForRestart(parseUrl(url).host);
   if (!parts?.webrtc) return options.preserveListener ? url : preferManagementListener(url, await readListeners().catch(() => null));
   const info = await spawnBridge(parts.token, parts.origin, selfCommand());
   const bridged = new URL(`http://127.0.0.1:${info.port}/`);
@@ -5428,7 +5480,7 @@ async function status(): Promise<void> {
   } else {
     console.log(`serve:    ✗ ${serviceUrl(url)} answers HTTP ${pingResponse.status}, not a rechrome daemon — this link's listener was likely removed or moved; ask its host for a fresh link (\`rech share <profile>\`), then \`rech connect '<url>'\``);
   }
-  if (pingResponse?.ok && pingBody) console.log(`version:  ${await statusVersionLine(url, peerVersionOf(pingBody))}`);
+  if (pingResponse?.ok && pingBody) console.log(`version:  ${await statusVersionLine(url, peerVersionOf(pingBody), restartsInto(pingBody))}`);
   if (rechromeUrlSource) console.log(`config:   ${rechromeUrlSource === "environment" ? "RECHROME_URL from the environment" : rechromeUrlSource}${rechromeUrlSource === GLOBAL_ENV_FILE ? "  (machine-wide)" : ""}`);
   if (rechromeUrlSource && rechromeUrlSource !== "environment")
     for (const w of await secretFileWarnings(rechromeUrlSource).catch(() => [])) console.log(`secret:   ⚠ ${w}`);
@@ -5491,8 +5543,9 @@ async function status(): Promise<void> {
 
 /** `rech status`'s version line: which rechrome the daemon and this rech run, and what to do when
  *  they differ. A daemon that doesn't say predates saying it. */
-async function statusVersionLine(url: string, daemon: PeerVersion): Promise<string> {
+async function statusVersionLine(url: string, daemon: PeerVersion, restarts?: string): Promise<string> {
   const ours = rechromeVersion();
+  if (restarts) return `the daemon runs rechrome ${daemon.version} and starts ${restarts}, which is installed, as soon as nobody uses it; this rech is ${ours}`;
   if (!daemon.version) return `this rech ${ours}; the daemon doesn't say its version, so it is older than this rech`;
   const notice = versionOrder(daemon, ours) ? daemonVersionNotice(daemon, ours, (await daemonPlace(url)).place) : null;
   if (notice) return `⚠ ${notice.replace(/^\[rech\] /, "")}`;
