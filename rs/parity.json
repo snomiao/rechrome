@@ -1489,50 +1489,6 @@
       ]
     },
     {
-      "name": "args: close after an option",
-      "args": [
-        "-s=s1",
-        "--raw",
-        "close"
-      ],
-      "env": {
-        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
-      },
-      "after": [
-        "cat <ROOT>/requests.log 2>/dev/null || true"
-      ]
-    },
-    {
-      "name": "args: open after options, with a value and without",
-      "args": [
-        "--json",
-        "--browser",
-        "chrome",
-        "open",
-        "example.org"
-      ],
-      "env": {
-        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
-      },
-      "after": [
-        "cat <ROOT>/requests.log 2>/dev/null || true"
-      ]
-    },
-    {
-      "name": "args: another command after an option stays where it is",
-      "args": [
-        "--raw",
-        "eval",
-        "close"
-      ],
-      "env": {
-        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
-      },
-      "after": [
-        "cat <ROOT>/requests.log 2>/dev/null || true"
-      ]
-    },
-    {
       "name": "args: list",
       "args": [
         "list",
@@ -2016,35 +1972,6 @@
       "name": "answer: existing session without a URL",
       "args": [
         "open"
-      ],
-      "env": {
-        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
-        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"tabs\\n\",\"stderr\":\"\",\"existingSession\":true}}]}}"
-      },
-      "after": [
-        "cat <ROOT>/requests.log 2>/dev/null || true"
-      ]
-    },
-    {
-      "name": "answer: existing session, open with options but no URL",
-      "args": [
-        "-s=s1",
-        "--raw",
-        "open"
-      ],
-      "env": {
-        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
-        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"tabs\\n\",\"stderr\":\"\",\"existingSession\":true}}]}}"
-      },
-      "after": [
-        "cat <ROOT>/requests.log 2>/dev/null || true"
-      ]
-    },
-    {
-      "name": "answer: existing session, open with the session behind it",
-      "args": [
-        "open",
-        "-s=s1"
       ],
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",

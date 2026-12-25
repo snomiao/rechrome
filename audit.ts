@@ -92,39 +92,20 @@ const SAFE_OPTIONS = new Set([
 export const SECRET_COMMANDS = new Set(["fill-secret", "read-secret", "read-cookie", "read-storage", "read-headers", "upload"]);
 const CODE_COMMANDS = new Set(["eval", "run-code"]);
 
-/** Command words that are shown. Anything else in their place may be what somebody typed. */
-export const KNOWN_COMMANDS: ReadonlySet<string> = new Set(`
-  open attach close detach goto type click dblclick fill drag drop hover select upload check uncheck snapshot eval console dialog-accept
-  dialog-dismiss resize run-code delete-data go-back go-forward reload press keydown keyup mousemove mousedown mouseup mousewheel screenshot pdf
-  tab-list tab-new tab-close tab-select state-load state-save cookie-list cookie-get cookie-set cookie-delete cookie-clear localstorage-list
-  localstorage-get localstorage-set localstorage-delete localstorage-clear sessionstorage-list sessionstorage-get sessionstorage-set
-  sessionstorage-delete sessionstorage-clear requests request request-headers request-body response-headers response-body route route-list
-  unroute network-state-set config-print install install-browser tracing-start tracing-stop video-start video-stop video-chapter show pause-at
-  resume step-over generate-locator highlight list close-all kill-all tray keyboard-type insert-text tabs
-  ${[...SECRET_COMMANDS].join(" ")} paste record audio network status session help version`.split(/\s+/).filter(Boolean));
-
 const typed = (value: string) => `[typed: ${[...value].length} chars]`;
 
-/** A URL with its userinfo, parameter values (`;id=` in the path too) and fragment masked: what an audit line may say about it. */
+/** A URL with its userinfo, query values and fragment masked: what an audit line may say about it. */
 export function maskUrl(url: string): string {
   let u = String(url);
-  u = u.replace(/((?<![a-z0-9+.-])[a-z0-9+.-]*:\/\/)[^/?#]*@/gi, "$1…@"); // view-source: and proxies hold a second address
+  u = u.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1…@");
   const hash = u.indexOf("#");
   const frag = hash >= 0 && hash < u.length - 1 ? "#…" : "";
   if (hash >= 0) u = u.slice(0, hash);
   const q = u.indexOf("?");
-  const path = (q < 0 ? u : u.slice(0, q)).replace(/(;[^=;/]+=)[^;/]+/g, "$1…");
-  if (q < 0) return path + frag;
-  const query = u.slice(q + 1).split("&").map(p => /^[^=]{12,}={1,2}$/.test(p) ? "…" /* base64 */ : p.includes("=") ? `${p.slice(0, p.indexOf("="))}=${p.indexOf("=") < p.length - 1 ? "…" : ""}` : p ? "…" : p).join("&");
-  return `${path}?${query}${frag}`;
+  if (q < 0) return u + frag;
+  const query = u.slice(q + 1).split("&").map(p => p.includes("=") ? `${p.slice(0, p.indexOf("="))}=${p.indexOf("=") < p.length - 1 ? "…" : ""}` : p ? "…" : p).join("&");
+  return `${u.slice(0, q)}?${query}${frag}`;
 }
-
-// Both patterns start only where a run of letters begins: from each letter of a long one, they took seconds.
-/** Free text (a page's title, an error) with every address in it masked, also one without its scheme. */
-export const maskAddresses = (text: string): string => String(text)
-  .replace(/(?<![a-z0-9+.-])[a-z0-9+.-]*:\/\/[^\s"<>]+/gi, url => maskUrl(url))
-  .replace(/[^\s"<>]+/g, word => /^[^?#;&=./]+&/.test(word) ? word // "S&P500=", "i&1==0": no address
-    : word.replace(/([?&#;][^=&?#;]{1,64}=)[^&#]+/g, "$1…"));
 
 const looksLikeUrl = (s: string) => /^[a-z][a-z0-9+.-]*:\/\/\S/i.test(s);
 const clip = (s: string, n: number) => [...s].length > n ? [...s].slice(0, n).join("") + "…" : s;
@@ -132,21 +113,18 @@ const clip = (s: string, n: number) => [...s].length > n ? [...s].slice(0, n).jo
 /**
  * A command's arguments as the audit trail (and the daemon's log) may show them: the command,
  * refs, keys and URLs kept; text typed with fill/type/… replaced by its length; values of options
- * not known to be harmless replaced by their length; URLs masked; code clipped. Without a command
- * this knows, every word may be typed text (`--unknown type <text>`), and is treated so. `typedValues` are
+ * not known to be harmless replaced by their length; URLs masked; code clipped. `typedValues` are
  * the raw texts taken out, so a caller can mask them in other output too.
  */
 export function auditArgs(args: readonly string[]): { args: string[]; typedValues: string[] } {
-  const cmd = args[0]?.startsWith("-") ? "" : args[0] ?? ""; // "": only options
+  const cmd = args[0] ?? "";
   if (cmd === "paste") return {args:["paste"], typedValues:args.slice(1) as string[]};
-  const known = KNOWN_COMMANDS.has(cmd);
-  const typedAt = known ? TYPED_AT[cmd] : 1;
+  const typedAt = TYPED_AT[cmd];
   let literal = false;
   const typedValues: string[] = [];
-  const out: string[] = !cmd ? [] : known ? [cmd] : looksLikeUrl(cmd) ? [maskUrl(cmd)] : [typed(cmd)];
-  if (cmd && !known && !looksLikeUrl(cmd)) typedValues.push(cmd);
+  const out: string[] = cmd ? [cmd] : [];
   let positional = 0;
-  for (const raw of args.slice(cmd ? 1 : 0)) {
+  for (const raw of args.slice(1)) {
     const a = String(raw);
     if (a === "--" && !literal) { literal = true; out.push(a); continue; }
     const opt = !literal && /^--?([A-Za-z][\w-]*)(=([\s\S]*))?$/.exec(a);
@@ -158,7 +136,6 @@ export function auditArgs(args: readonly string[]): { args: string[]; typedValue
       continue;
     }
     positional++;
-    if (!known && (KNOWN_COMMANDS.has(a) || looksLikeUrl(a))) { out.push(looksLikeUrl(a) ? maskUrl(a) : a); continue; }
     if (typedAt !== undefined && positional >= typedAt) { typedValues.push(a); out.push(typed(a)); continue; }
     if (looksLikeUrl(a)) out.push(maskUrl(a));
     else out.push(clip(a, CODE_COMMANDS.has(cmd) ? 500 : 200));

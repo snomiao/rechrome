@@ -1,19 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Playwright Extension",
-  "version": "0.2.4",
+  "version": "0.2.2",
   "description": "Connect your browser to AI agents through Playwright MCP server and CLI. Enables AI-driven web testing, debugging, and automation. Modified by rechrome contributors.",
   "minimum_chrome_version": "116",
   "permissions": [
     "debugger",
     "activeTab",
     "tabs",
-    "tabGroups",
-    "storage",
-    "alarms",
-    "idle",
-    "scripting",
-    "webNavigation"
+    "tabGroups"
   ],
   "host_permissions": [
     "<all_urls>"

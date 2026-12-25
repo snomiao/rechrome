@@ -1,4 +1,4 @@
-import { commandFirst, commandWordFirst, editorWire, isPlainClose, isPlainDetach, onlyPrints, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs, unreadableSession, withoutOpenOptions } from "./editor-input.ts";
+import { editorWire, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs } from "./editor-input.ts";
 import { receiveUpload, readRequestJson, reapInputFiles } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
@@ -6,7 +6,7 @@ import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialFo
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
-import { appendAudit, auditArgs, maskAddresses, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
+import { appendAudit, auditArgs, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
 import { createConnection } from "node:net";
 import { windowsSessionWarning } from "./daemon-manager.ts";
@@ -37,7 +37,6 @@ import {
   freeListenerPort,
   addRtcListenerTo,
   rechromeVersion,
-  openExtensionPage,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
@@ -45,7 +44,7 @@ import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
 import { PROTOCOL, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
-import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
+import { closeSessionTabs, describeCloseTabs, envDurationMs, idleSessions, isRechSession, keepLastTab, sessionDisplayName, sessionOfSocket, tabPolicy, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, type CloseTabsReport } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -94,8 +93,6 @@ const sessionBusy = new Map<string, number>();
 // session's last tab can tell whether another session holds a window of that same Chrome open.
 const sessionBrowser = new Map<string, string>();
 const TAB_POLICY = tabPolicy();
-// How long the extension leaves the tabs of a lost session open for it to come back (0: for good).
-const TAB_GRACE_MS = envDurationMs(process.env.RECH_TAB_GRACE, TAB_GRACE_DEFAULT_MS);
 
 export function isIsoSession(namespacedSession: string): boolean {
   return /(?:^|-)iso-[0-9a-f]+$/.test(namespacedSession);
@@ -233,14 +230,6 @@ export function provesRelayAlive(o: { stdout: string; stderr: string }): boolean
   if (/Browser '[^']*' is not open/i.test(out)) return false;
   if (/is not open, please run open first/i.test(out)) return false;
   return true;
-}
-
-/** A command's whole output as one JSON object, or undefined. */
-function parseJsonObject(text: string): Record<string, unknown> | undefined {
-  try {
-    const value = JSON.parse(text);
-    return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
-  } catch { return undefined; }
 }
 
 /**
@@ -858,17 +847,10 @@ export async function serve() {
   // Ending a session (#183): close the tabs it drives in the user's Chrome first (session-tabs.ts),
   // then the CLI's `close`. Every way the daemon ends a session goes through here; a client's own
   // `rech close` closes the tabs the same way and then runs as a normal command (see /run).
-  type Ended = { tabsLeft: number };
-  const ending = new Map<string, Promise<Ended | false>>();
-  /** Why the daemon is ending a session: its process only knows that it was told to close. */
-  const endingWhy = new Map<string, string>();
+  const ending = new Map<string, Promise<boolean>>();
   const deferredNoted = new Set<string>();
   const closeTabsOf = async (session: string, cwd: string, opts: { reap?: boolean; timeoutMs?: number } = {}): Promise<CloseTabsReport | undefined> => {
-    if (TAB_POLICY === "off") {
-      // A session from before the daemon was set to "off": its extension still means to close them.
-      await keepSessionTabs({ socketRoot: tmpSocketRoot(), session, cwd }).catch(() => {});
-      return undefined;
-    }
+    if (TAB_POLICY === "off") return undefined;
     // Off macOS the last tab stays unless another live session, known to be on the same Chrome,
     // holds a window of it open (keepLastTab).
     let otherLive = false;
@@ -879,93 +861,33 @@ export async function serve() {
       }
     }
     const keepLast = keepLastTab({ policy: TAB_POLICY, platform: process.platform, otherLiveOnSameBrowser: otherLive });
-    return await closeSessionTabs({ socketRoot: tmpSocketRoot(), session, cwd, keepLast, skipVisible: !!opts.reap, policy: TAB_POLICY, timeoutMs: opts.timeoutMs });
-  };
-
-  // Why sessions end (#184): each session's process is asked to say so, and it goes into the log.
-  // The last end of a session is also told to whoever uses its name next.
-  const watches = new Map<string, SessionWatch | "starting">();
-  /** `closed`: `rech close` came after it was lost, so its next `open` starts without the old tabs. */
-  // Sessions whose process is being stopped right now. It normally says why it ends; one that hangs is killed and can't.
-  const stopping = new Map<string, { detail: string; tabsLeft: boolean }>();
-  const whileStopping = async <T>(session: string, by: { detail: string; tabsLeft: boolean }, stop: () => Promise<T>): Promise<T> => {
-    stopping.set(session, by);
-    // The news of its end may come a moment after the command that ended it.
-    try { return await stop(); } finally { setTimeout(() => { if (stopping.get(session) === by) stopping.delete(session); }, 5_000); }
-  };
-  type EndedSession = SessionEnd & { at: number; graceMs?: number; closed?: boolean };
-  const endedSessions = new Map<string, EndedSession>();
-  /** Somebody closed a session that was lost before: they don't want its old tabs back. */
-  const forgetTabs = (session: string) => {
-    const end = watches.has(session) ? undefined : endedSessions.get(session);
-    if (end && wasLost(end) && end.graceMs !== undefined) endedSessions.set(session, { ...end, closed: true });
+    return await closeSessionTabs({ socketRoot: tmpSocketRoot(), session, cwd, keepLast, skipVisible: !!opts.reap, timeoutMs: opts.timeoutMs });
   };
   /**
-   * When an `open` got no answer from the extension. The client then sends a `close` of its own and opens
-   * again (`isBridgeTimeout` in rechrome.ts), which is not somebody closing the session.
+   * End a session the daemon (or `rech session prune`) decided to end. Resolves false when an
+   * idle reap is put off: a tab is on screen, or its last tab was kept to keep Chrome open.
+   * A /run for the session waits for this to finish first.
    */
-  const unansweredOpens = new Map<string, number>();
-  const RETRY_CLOSE_MS = 5_000;
-  const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB");
-  /** Its tabs may still be open: nobody closed them, and Chrome is still running. */
-  const wasLost = (end: SessionEnd | undefined) => end?.cause === "extension-gone" || end?.cause === "process-gone";
-  const whyTabsStay = TAB_GRACE_MS ? "the extension this session used is older than 0.2.4 and does not close them" : "RECH_TAB_GRACE is 0";
-  const watchOver = async (session: string, inExtension = true): Promise<SessionWatch | undefined> => {
-    const known = watches.get(session);
-    if (known) return known === "starting" ? undefined : known;
-    watches.set(session, "starting");
-    if (!ending.has(session)) { endingWhy.delete(session); stopping.delete(session); } // from an earlier session of this name
-    let watch: SessionWatch | undefined;
-    try {
-      watch = await watchSession({ socketRoot: tmpSocketRoot(), session }, end => {
-        watches.delete(session);
-        endedSessions.delete(session);
-        const why = endingWhy.get(session);
-        const by = end.cause === "process-gone" ? stopping.get(session) : undefined;
-        if (by) end = { cause: by.tabsLeft ? end.cause : "command", detail: by.detail };
-        else if (why && end.cause === "command") end = { ...end, detail: `closed by rechrome: ${why}` };
-        endedSessions.set(session, { ...end, at: Date.now(), graceMs: watch?.graceMs });
-        if (endedSessions.size > 512) endedSessions.delete(endedSessions.keys().next().value!);
-        const tabs = !wasLost(end) || !inExtension ? ""
-          : TAB_POLICY === "off" ? (watch?.graceMs !== undefined ? "; it was opened before RECH_CLOSE_TABS=off, so the extension still closes tabs it opened since the restart" : "")
-          : watch?.graceMs !== undefined ? `; the extension closes its tabs in ${Math.round(watch.graceMs / 1000)}s unless it comes back`
-          : `; its tabs stay open (${whyTabsStay})`;
-        log(`session ${session} ended: ${end.cause}: ${end.detail}${tabs}`);
-      });
-    } catch (error) { log(`could not watch session ${session}: ${error instanceof Error ? error.message : error}`); }
-    if (watch) watches.set(session, watch); else watches.delete(session);
-    return watch;
-  };
-  /**
-   * End a session the daemon (or `rech session prune`) decided to end, and say how many of its tabs
-   * stayed open. Resolves false when an idle reap is put off: a tab is on screen, or its last tab was
-   * kept to keep Chrome open.
-   * A /run for the session waits for this to finish first. `asked`: a person ended it.
-   */
-  const endSession = (session: string, why: string, opts: { reap?: boolean; timeoutMs?: number; asked?: boolean } = {}): Promise<Ended | false> => {
+  const endSession = (session: string, why: string, opts: { reap?: boolean; timeoutMs?: number } = {}): Promise<boolean> => {
     // One end at a time per session. An explicit end that comes in during an idle reap waits for
     // it, and still closes the session when the reap put it off (a tab on screen).
     const previous = ending.get(session);
-    const run = (async (): Promise<Ended | false> => {
-      if (previous) { const ended = await previous.catch(() => false as const); if (ended || opts.reap) return ended; }
-      endingWhy.set(session, why);
-      if (opts.asked) forgetTabs(session);
-      let tabs: CloseTabsReport | undefined, failed = 0;
+    const run = (async () => {
+      if (previous) { const ended = await previous.catch(() => false); if (ended || opts.reap) return ended; }
+      let tabs: CloseTabsReport | undefined;
       try { tabs = await closeTabsOf(session, workDir, opts); }
-      catch (error) { failed = 1; log(`${why}: could not close the tabs of session ${session}, they may stay open: ${String(error instanceof Error ? error.message : error).split("\n")[0]}`); }
+      catch (error) { log(`${why}: could not close the tabs of session ${session}, they may stay open: ${String(error instanceof Error ? error.message : error).split("\n")[0]}`); }
       if (opts.reap && tabs && (tabs.visible || tabs.blanked)) {
         if (!deferredNoted.has(session)) log(`${why}: keeping session ${session} for now (${describeCloseTabs(tabs)})`);
         deferredNoted.add(session);
-        endingWhy.delete(session);
         return false;
       }
-      endingWhy.set(session, why);
-      await whileStopping(session, { detail: `closed by rechrome: ${why}`, tabsLeft: tabs ? !!tabsLeft(tabs) : !!failed }, () => cliClose(session, workDir));
+      await cliClose(session, workDir);
       sessionActivity.delete(session);
       sessionBrowser.delete(session);
       deferredNoted.delete(session);
       log(`${why}: closed session ${session}${tabs?.total ? ` (${describeCloseTabs(tabs)})` : ""}`);
-      return { tabsLeft: tabs ? tabsLeft(tabs) : failed };
+      return true;
     })();
     ending.set(session, run);
     return run.finally(() => { if (ending.get(session) === run) ending.delete(session); });
@@ -976,9 +898,6 @@ export async function serve() {
     const found = [...liveSessions()].filter(s => !sessionActivity.has(s));
     for (const s of found) {
       sessionActivity.set(s, now);
-      void watchOver(s);
-      // Opened before the daemon was set to "off": if it gets lost, its extension still means to close its tabs.
-      if (TAB_POLICY === "off") void keepSessionTabs({ socketRoot: tmpSocketRoot(), session: s, cwd: workDir }).catch(() => {});
       if (!sessionOwners.has(s)) sessionOwners.set(s, { owner: "", label: "(before a restart)", name: sessionDisplayName(s), lastUsed: now });
     }
     if (found.length) log(`found ${found.length} browser session(s) from before this daemon started; idle ones are closed after ${ISO_SESSION_TTL_MS ? `${Math.round(ISO_SESSION_TTL_MS / 60_000)} min (--isolate)` : "never (--isolate)"} / ${SESSION_TTL_MS ? `${Math.round(SESSION_TTL_MS / 60_000)} min (others)` : "never (others)"}`);
@@ -1031,7 +950,7 @@ export async function serve() {
     closeSession: id => {
       if (!sessionOwners.has(id) && !liveSessions().has(id)) return false;
       sessionOwners.delete(id);
-      void endSession(id, "from the web UI", { asked: true });
+      void endSession(id, "from the web UI");
       return true;
     },
     run: async (profile, session, args) => {
@@ -1171,35 +1090,10 @@ export async function serve() {
           .sort((a, b) => a.last - b.last);
         const pruned = [];
         for (const { session, o, last } of picked) {
-          const ended = !dryRun && await endSession(session, "rech session prune", { asked: true });
-          if (!dryRun && !ended) continue;
-          pruned.push({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: last, ...(ended && ended.tabsLeft ? { tabsLeft: ended.tabsLeft } : {}) });
+          if (!dryRun && !await endSession(session, "rech session prune")) continue;
+          pruned.push({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: last });
         }
         return Response.json({ pruned, dryRun, idleMs, ...versionFields(ownVersion) });
-      }
-
-      // `rech session leftovers`: tabs rech opened in a profile that belong to no session any more.
-      // They can come from any client, so only the management link may see or close them.
-      if (reqUrl.pathname === "/sessions/leftovers" && req.method === "POST") {
-        const denied = authCheck(req, key);
-        if (denied) return denied;
-        const refuse = (stderr: string, status = 200) => Response.json({ stderr, ...versionFields(ownVersion) }, { status });
-        if (cred || !canManage(listener)) return refuse("Only this computer's own link can look for tabs left behind.", 403);
-        const body = await req.json().catch(() => null) as { profile?: unknown; close?: unknown } | null;
-        const close = body?.close === "all" ? "all" as const : Array.isArray(body?.close) ? body.close.filter((id): id is number => Number.isInteger(id)) : undefined;
-        const registry = await readTokenRegistry().catch(() => ({} as Awaited<ReturnType<typeof readTokenRegistry>>));
-        const wanted = typeof body?.profile === "string" && body.profile ? body.profile : "";
-        const dir = wanted && !registry[wanted] ? await resolveProfileDirectory(wanted).catch(() => undefined) : undefined;
-        const [name, entry] = Object.entries(registry).find(([k, e]) => wanted ? k === wanted || (dir !== undefined && e.profileDir === dir && !e.userDataDir) : true) ?? [];
-        if (!entry?.token || !entry.extensionId || (!wanted && Object.keys(registry).length > 1))
-          return refuse(`${wanted ? `"${wanted}" is not a registered profile` : "Which profile? Add --profile <name>"}. Registered here: ${Object.keys(registry).join(", ") || "none"}`);
-        try {
-          const found = await leftoverTabs({ extensionId: entry.extensionId, token: entry.token, openPage: url => openExtensionPage(entry, url), close });
-          log(`leftovers: ${found.tabs.length} tab(s) rech left behind${found.report ? `, closed ${found.report.closed}` : ""} (profile ${name})`);
-          return Response.json({ profile: name, ...found, ...versionFields(ownVersion) });
-        } catch (error) {
-          return refuse(error instanceof Error ? error.message : String(error));
-        }
       }
 
       // Serve files from output dir
@@ -1304,8 +1198,8 @@ export async function serve() {
       let typedValues: string[] = [];
       let busySession: string | undefined; // counted in sessionBusy until this command is answered
       let sessionEnded = false; // a `close`: don't track the session after it
-      // Typed text never reaches the log or the audit trail, even inside an error message, nor does what an address holds.
-      const maskTyped = (text: string) => maskAddresses(typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text));
+      // Typed text never reaches the log or the audit trail, even inside an error message.
+      const maskTyped = (text: string) => typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text);
       try {
       const res = await versioned(await (async () => {
 
@@ -1314,9 +1208,7 @@ export async function serve() {
       catch { return Response.json({ status: 1, stdout: "", stderr: "Invalid JSON or command envelope exceeds the size limit\n" }, { status: 400 }); }
       {
         const raw: unknown[] = Array.isArray(body) ? body : Array.isArray(body?.args) ? body.args : [];
-        // The command word first, as auditArgs expects: behind an option (`--raw type <text>`) the
-        // typed text was shown as it is.
-        const shown = auditArgs(commandWordFirst(splitSessionArgs(raw.filter((a): a is string => typeof a === "string")).args));
+        const shown = auditArgs(splitSessionArgs(raw.filter((a): a is string => typeof a === "string")).args);
         typedValues = shown.typedValues;
         rec.cmd = shown.args[0] ?? "";
         rec.args = shown.args.slice(1);
@@ -1413,7 +1305,7 @@ export async function serve() {
       let editor;
       try { editor = parseEditor(parsed.args); }
       catch { return Response.json({status:1,stdout:"",stderr:"Invalid editor arguments. Use -- before literal text.\n"}, {status:400}); }
-      const filteredArgs = editor ? editorWire(editor) : commandFirst(parsed.args);
+      const filteredArgs = editor ? editorWire(editor) : parsed.args;
       const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
       rec.session = namespacedSession;
       rec.profile = scopedProfile ?? rec.profile ?? clientEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
@@ -1629,16 +1521,8 @@ export async function serve() {
       }
 
       // For open commands, default to about:blank to avoid leaving connect.html visible
-      // `open --help` opens nothing, `close --help` closes nothing.
-      const prints = onlyPrints(filteredArgs);
-      if (unreadableSession(filteredArgs)) {
-        log(`refused a session name rech can't read (session=${namespacedSession})`);
-        rec.result = "refused";
-        return Response.json({ status: 1, stdout: "", stderr: `[rech] write -s=<name> for a session, with "=", and only letters, digits, _ and - in the name (at most 64). Nothing was done.\n`, files: [] });
-      }
-      const isOpenCmd = filteredArgs[0] === "open" && !prints;
-      let openNote = "";
-      const isOpenNoUrl = isOpenCmd && operandIndex(filteredArgs) < 0;
+      const isOpenCmd = filteredArgs[0] === "open";
+      const isOpenNoUrl = isOpenCmd && filteredArgs.length === 1;
       if (isOpenNoUrl) filteredArgs.push("about:blank");
 
       // Merge passthrough env: server .env.local defaults, then client overrides
@@ -1689,9 +1573,6 @@ export async function serve() {
       // was dead — about:blank/<url> is already appended above, so length is always >=2.)
       if (isOpenCmd) {
         try {
-          // Without an answer the CLI's `open` ends the session and starts over. On a busy computer a session
-          // that is fine can take longer than 5 s, so one whose process is known to run gets more time.
-          const running = watches.has(namespacedSession), patience = running ? 20_000 : 5_000;
           const listProc = Bun.spawn([bin, ...binArgs, "tab-list", `-s=${namespacedSession}`], {
             cwd: runWorkDir,
             stdin: "ignore",
@@ -1703,10 +1584,7 @@ export async function serve() {
           const [listStatus, listOut] = await Promise.race([
             Promise.all([listProc.exited, new Response(listProc.stdout).text()]),
             new Promise<[number, string]>((resolve) =>
-              setTimeout(() => {
-                if (listProc.exitCode === null && running) log(`session ${namespacedSession} is running but did not list its tabs in ${patience / 1000}s; starting its browser again`);
-                listProc.kill(); resolve([1, ""]);
-              }, patience)
+              setTimeout(() => { listProc.kill(); resolve([1, ""]); }, 5000)
             ),
           ]);
           if (listStatus === 0 && listOut.trim()) {
@@ -1722,9 +1600,7 @@ export async function serve() {
             }
             // URL specified: navigate to it instead of returning tab-list
             log(`session ${namespacedSession} already has tabs, converting open to goto`);
-            const { args: gotoArgs, dropped } = withoutOpenOptions(filteredArgs);
-            filteredArgs.splice(0, filteredArgs.length, "goto", ...gotoArgs.slice(1));
-            if (dropped.length) openNote = `[rech] this session's browser is already open, so ${dropped.join(", ")} changed nothing\n`;
+            filteredArgs[0] = "goto";
           }
         } catch (e) {
           log(`tab-list check failed: ${e}`);
@@ -1734,10 +1610,6 @@ export async function serve() {
       const childEnv: Record<string, string | undefined> = {
         ...(clientName ? { PLAYWRIGHT_MCP_CLIENT_NAME: shortClientLabel(clientName) } : {}),
         ...passthroughEnv,
-        // Which session the extension is connecting (session-tabs.ts). Without an address, a session
-        // that takes its tabs back stays on the page it was on.
-        PLAYWRIGHT_MCP_EXTENSION_SESSION: extensionMode ? extensionSessionParam({ socketRoot: tmpSocketRoot(), session: namespacedSession, policy: TAB_POLICY, graceMs: TAB_GRACE_MS, fresh: endedSessions.get(namespacedSession)?.closed }) : undefined,
-        PLAYWRIGHT_MCP_EXTENSION_RESUME: isOpenNoUrl ? "1" : undefined,
         // Enable extension bridge when credentials are present
         ...(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_ID && passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN
           ? { PLAYWRIGHT_MCP_EXTENSION: "1" }
@@ -1794,70 +1666,21 @@ export async function serve() {
       // extension only ungroups them and they stay open for good (#183). --keep-tabs leaves them.
       let closedTabs: CloseTabsReport | undefined;
       let tabsNote = "";
-      let tabsLeftOpen = false; // `close` then exits TABS_LEFT_EXIT
-      let tabsNotAsAsked = false; // the same for --keep-tabs, when they will be closed
-      // What became of the session before this command, if it is not running any more.
-      let ended = watches.has(namespacedSession) ? undefined : endedSessions.get(namespacedSession);
-      if (isPlainClose(filteredArgs)) {
-        // Opened again since, by an `open` that failed or timed out: it runs, but nobody watches it.
-        if (ended && await sessionAnswers(namespacedSession)) ended = undefined;
+      if (filteredArgs[0] === "close") {
         const keep = filteredArgs.indexOf("--keep-tabs");
-        const why = (error: unknown) => String(error instanceof Error ? error.message : error).split("\n")[0];
-        // Lost earlier, and the extension is about to close its tabs.
-        const closesAt = ended && wasLost(ended) && ended.graceMs !== undefined && Date.now() < ended.at + ended.graceMs ? ended.at + ended.graceMs : undefined;
-        if (keep > 0) {
-          filteredArgs.splice(keep, 1);
-          if (ended && wasLost(ended) && ended.graceMs !== undefined) {
-            // Its connection is gone, so nobody can tell the extension. An `open` gives the tabs back, also after a `close`.
-            endedSessions.set(namespacedSession, { ...ended, closed: false });
-            if (closesAt === undefined) tabsNote = `[rech] this session was lost at ${clock(ended.at)} (${ended.detail}), so the extension can't be told to keep its tabs. One that is still open closes once nobody looks at it: to keep it, drag it out of the "closing" tab group.\n`;
-          }
-          if (closesAt !== undefined) {
-            tabsNotAsAsked = true;
-            tabsNote = `[rech] this session was lost at ${clock(ended!.at)} (${ended!.detail}), so the extension can't be told to keep its tabs: it closes them at ${clock(closesAt)}. To keep them, drag them out of the "closing" tab group, or take them back with \`rech open\`.\n`;
-          } else if (!tabsNote) try { await keepSessionTabs({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
-          catch (error) {
-            tabsNote = `[rech] could not tell the extension to keep the tabs (${why(error)}); it may close them later. Drag them out of the "closing" tab group to keep them.\n`;
-            log(`close: ${namespacedSession}: --keep-tabs: ${why(error)}`);
-          }
-        } else {
+        if (keep > 0) filteredArgs.splice(keep, 1);
+        else {
           try { closedTabs = await closeTabsOf(namespacedSession, runWorkDir); }
           catch (error) {
-            tabsLeftOpen = true;
-            tabsNote = `[rech] ${why(error)}; they may stay open\n`;
-            log(`close: ${namespacedSession}: ${why(error)}`);
+            const why = String(error instanceof Error ? error.message : error).split("\n")[0];
+            tabsNote = `[rech] ${why}; they may stay open\n`;
+            log(`close: ${namespacedSession}: ${why}`);
           }
           if (closedTabs?.total) log(`close: ${namespacedSession}: ${describeCloseTabs(closedTabs)}`);
-          if (closedTabs && tabsLeft(closedTabs)) {
-            tabsLeftOpen = true;
-            tabsNote = `[rech] ${describeCloseTabs(closedTabs)}\n`;
-          }
-          // Nothing to close now, but the session was lost earlier and nobody closed its tabs.
-          if (!closedTabs?.total && !tabsLeftOpen && extensionMode && TAB_POLICY !== "off" && ended && wasLost(ended)) {
-            const lostNote = `[rech] this session was lost at ${clock(ended.at)} (${ended.detail})`;
-            if (ended.graceMs === undefined) {
-              tabsLeftOpen = true;
-              tabsNote = `${lostNote}, and its tabs may still be open: ${whyTabsStay}. Close them in Chrome${TAB_GRACE_MS ? `, or with \`rech session leftovers --close\`. This needs the newer extension: if you have not updated it yet, run \`rech setup\`, then press Reload at chrome://extensions. That ends the rech sessions open in that profile` : ""}.\n`;
-            } else if (closesAt !== undefined) {
-              tabsNote = `${lostNote}. The extension, unless it was turned off, closes its tabs at ${clock(closesAt)}, or once nobody looks at them.\n`;
-            }
-          }
-          // Remembered until it is opened again: what is still open, and that the old tabs are not wanted back.
-          const isRetry = Date.now() - (unansweredOpens.get(namespacedSession) ?? 0) < RETRY_CLOSE_MS;
-          if (ended && wasLost(ended) && ended.graceMs !== undefined) { if (!isRetry) forgetTabs(namespacedSession); }
-          else if (!tabsLeftOpen) endedSessions.delete(namespacedSession);
         }
         sessionActivity.delete(namespacedSession);
         sessionBrowser.delete(namespacedSession);
         sessionEnded = true;
-      } else if (isPlainDetach(filteredArgs) && !ended) {
-        // It leaves the tabs to the user. Without a word, the extension would take the session for lost and close them.
-        try { await keepSessionTabs({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
-        catch (error) {
-          const why = String(error instanceof Error ? error.message : error).split("\n")[0];
-          tabsNote = `[rech] could not tell the extension to keep the tabs (${why}); it may close them later. Drag them out of the "closing" tab group to keep them.\n`;
-          log(`detach: ${namespacedSession}: ${why}`);
-        }
       }
 
       const commandStartedAt = Date.now();
@@ -1872,7 +1695,6 @@ export async function serve() {
         windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
         env: playwrightCliEnv(childEnv),
       });
-      if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => proc.exited);
 
       const TIMEOUT = 60_000;
       let timedOut = false;
@@ -1929,43 +1751,11 @@ export async function serve() {
       stdout = maskPasswordLines(secretMasker.mask(stdout));
       stderr = maskPasswordLines(secretMasker.mask(stderr));
       if (withheld) { stdout = withholdSnapshots(stdout, withheld); stderr = withholdSnapshots(stderr, withheld); }
-      // Judged by what the CLI itself said, before the text is changed below.
-      const relayAlive = !!closedTabs?.total || provesRelayAlive({ stdout, stderr });
-      if (isOpenCmd && status !== 0 && /Extension connection timeout/i.test(rawOutput)) unansweredOpens.set(namespacedSession, Date.now());
-      else unansweredOpens.delete(namespacedSession);
       if (closedTabs?.total) {
         // Closing its last tab already ended the session, so the CLI found it gone.
-        const json = filteredArgs.includes("--json") ? parseJsonObject(stdout) : undefined;
-        if (json) stdout = `${JSON.stringify({ ...json, status: "closed", tabs: { closed: closedTabs.closed, left: tabsLeft(closedTabs) } }, null, 2)}\n`;
-        else {
-          stdout = stdout.replace(/^Browser '([^']*)' is not open\.?$/m, "Browser '$1' closed");
-          stdout = `${stdout.replace(/\n*$/, "\n")}[rech] ${describeCloseTabs(closedTabs)}\n`;
-        }
+        stdout = stdout.replace(/^Browser '([^']*)' is not open\.?$/m, "Browser '$1' closed");
+        stdout = `${stdout.replace(/\n*$/, "\n")}[rech] ${describeCloseTabs(closedTabs)}\n`;
       }
-      if ((tabsLeftOpen || tabsNotAsAsked) && status === 0) status = TABS_LEFT_EXIT;
-      if (tabsLeftOpen && !closedTabs?.total) {
-        // Not "is not open": clients answer that with how to open the session.
-        const json = filteredArgs.includes("--json") ? parseJsonObject(stdout) : undefined;
-        stdout = json ? `${JSON.stringify({ ...json, tabs: { closed: 0, left: null } }, null, 2)}\n`
-          : stdout.replace(/^Browser '([^']*)' is not open\.?$/m, "Browser '$1' was already gone");
-      }
-      if (!sessionEnded) {
-        if (relayAlive && !timedOut) {
-          const isNew = !watches.has(namespacedSession);
-          const watch = await watchOver(namespacedSession, extensionMode);
-          if (watch && isNew && isOpenCmd && watch.tookBack) {
-            log(`session ${namespacedSession} took back ${watch.tookBack} tab(s)`);
-            const tabs = watch.tookBack === 1 ? "tab" : `${watch.tookBack} tabs`;
-            tabsNote = ended && !wasLost(ended) ? `[rech] this session has the ${tabs} back that stayed open when it ended at ${clock(ended.at)}\n`
-              : `[rech] this session was lost${ended ? ` at ${clock(ended.at)} (${ended.detail})` : ""}; it has its ${tabs} back\n`;
-          }
-          // An `open` that failed has no session: what is known about the last one still holds.
-          if (watch) endedSessions.delete(namespacedSession);
-        } else if (ended && !timedOut && !isOpenCmd) {
-          tabsNote = `[rech] this session ended at ${clock(ended.at)}: ${ended.detail}\n`;
-        }
-      }
-      if (openNote) stderr = openNote + stderr;
       if (tabsNote) stderr = tabsNote + stderr;
       log(`exit: ${status}${stdout.trim() ? ` | ${maskTyped(stdout.trim()).slice(0, 200)}` : ""}`);
       rec.url = pageUrlOf(rawOutput) ?? rec.url;
@@ -1991,7 +1781,7 @@ export async function serve() {
           log(`relay wedged: ${consecutiveTimeouts} consecutive timeouts, no success between — exiting for oxmgr (--restart always) to respawn clean; extension WS will reconnect (Chrome untouched)`);
           setTimeout(() => process.exit(1), 100); // brief delay to flush this response
         }
-      } else if (relayAlive) {
+      } else if (provesRelayAlive({ stdout, stderr })) {
         consecutiveTimeouts = 0;
         sessionTimeouts.delete(namespacedSession);
       } else {
@@ -2083,7 +1873,6 @@ export async function serve() {
         // Normalize any platform separators to "/" so relative paths are portable across
         // a cross-OS daemon↔client (e.g. Windows daemon serving a Linux container client).
         files: outputFiles.map((p) => (outputPrefix + p).replaceAll("\\", "/")),
-        ...(closedTabs ? { tabs: { closed: closedTabs.closed, left: tabsLeft(closedTabs) } } : {}),
       });
       })());
       await recordRun(rec, res, started, maskTyped);
