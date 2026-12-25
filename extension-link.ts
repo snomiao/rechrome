@@ -65,10 +65,8 @@ export function signLink(link: Link, what: "daemon" | "extension" | "request", p
 
 /** Whether the extension's storage in this profile holds `text`. Chrome adds what is new to a log, as it is. */
 function isStoredIn(folder: string, extension: string, text: string): boolean {
-  try {
-    const dir = join(folder, "Local Extension Settings", extension);
-    return readdirSync(dir).some(name => name.endsWith(".log") && readFileSync(join(dir, name)).includes(text));
-  } catch { return false; }
+  const dir = join(folder, "Local Extension Settings", extension);
+  return readdirSync(dir).some(name => name.endsWith(".log") && readFileSync(join(dir, name)).includes(text));
 }
 
 /** The port to listen on: a number, undefined for the daemon's own choice, or false for no link at all (RECH_LINK_PORT). */
@@ -197,12 +195,15 @@ export class ExtensionLinks {
 
   private async _runsIn(ws: Socket, folder: string): Promise<boolean> {
     const { extension, folders } = ws.data;
+    let problem: { code?: string; message: string } | undefined;
     // Chrome's log has a mark every 32 kB, which may fall into the first number.
     for (let tries = 0; tries < 2 && !folders.has(folder); tries++) {
       const proof = randomBytes(16).toString("hex");
       if ((await this._call(ws, "prove", { proof }, PROOF_MS)).error) break;
-      if (isStoredIn(folder, extension, proof)) folders.add(folder);
+      try { if (isStoredIn(folder, extension, proof)) folders.add(folder); } catch (error) { problem = error as Error; }
     }
+    // If it is just not there, this isn't the extension's profile. On macOS, a daemon may need Full Disk Access to look.
+    if (problem && problem.code !== "ENOENT" && !folders.has(folder)) this._o.log(`extension link: can't look into the session's profile (${problem.message})`);
     return folders.has(folder);
   }
 

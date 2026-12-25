@@ -90,7 +90,8 @@ predictability contract: a human can tell which browser they're driving from whe
     a profile of which only a copy is open, and when Chrome has to be started on Linux or Windows.
   - The link's key doesn't say where the extension runs: a copied profile has the same one, and a session may come with
     the token of another profile. So the daemon has the extension write a number to its storage (`prove`) and looks for
-    it in the folder of the session's profile. It also signs each request, and the extension takes each only once: on
+    it in the folder of the session's profile (on macOS it needs Full Disk Access for that, or every session comes through
+    the connect page). It also signs each request, and the extension takes each only once: on
     macOS, another program can listen at the same port on another address, and pass on what both say.
   - A profile that isn't open has no link. When it had one before, the daemon answers "closed", and the relay has Chrome
     load the profile with `--no-startup-window`, then asks again. Without a window Chrome only stays when it is running

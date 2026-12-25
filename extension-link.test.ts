@@ -1,6 +1,6 @@
 // The daemon's end of the standing link, against a stand-in for the extension (daemonLink.ts in the fork).
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { ExtensionLinks, linkPort, signLink, type Link } from "./extension-link.ts";
@@ -254,6 +254,19 @@ test("a session gets the extension that runs in the folder of its profile, and n
   const proofs = extension.proofs;
   expect(await ask(opener, ticket, undefined, { folder: original.folder })).toEqual(OPENED);
   expect(extension.proofs).toBe(proofs);
+});
+
+// As on macOS without Full Disk Access. For root and on Windows, no folder is closed this way.
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a daemon that may not look into the profile's folder says so, and the connect page opens", async () => {
+  const { session, lines } = startLinks(), { opener, ticket, link } = session(), { folder } = makeProfile();
+  const extension = connect(link), storage = join(folder, "Local Extension Settings");
+  await extension.up;
+  chmodSync(storage, 0);
+  cleanups.push(() => chmodSync(storage, 0o700));
+  expect(await ask(opener, ticket, undefined, { folder })).toEqual(NO);
+  expect(lines.at(-2)).toContain("can't look into the session's profile (EACCES");
+  expect(lines.at(-1)).toContain("opening the connect page instead");
+  expect(extension.opened).toEqual([]);
 });
 
 test("an answer counts only from the extension that was asked", async () => {
