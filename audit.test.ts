@@ -50,6 +50,11 @@ test("non-secret arguments stay readable: refs, keys, safe options; URLs lose qu
 });
 
 test("addresses inside a text are masked, with or without their scheme; the text around them stays", () => {
+  // Long unbroken text: the daemon answers nothing else while it masks. It took seconds.
+  const long = "a-".repeat(100_000), from = performance.now();
+  expect(maskAddresses(long)).toBe(long);
+  expect(maskUrl(`https://u:pw@a.test/${long}`)).toBe(`https://…@a.test/${long}`);
+  expect(performance.now() - from).toBeLessThan(500);
   expect(maskAddresses('Cannot access "https://u:pw@example.com/a?token=abc#frag" now')).toBe('Cannot access "https://…@example.com/a?token=…#…" now');
   expect(maskAddresses("example.com/cb?code=abc&state=def#access_token=ghi")).toBe("example.com/cb?code=…&state=…#access_token=…");
   expect(maskAddresses("What? 1 + 1 = 2; a = b & c")).toBe("What? 1 + 1 = 2; a = b & c");

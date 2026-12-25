@@ -1,4 +1,4 @@
-import { commandFirst, commandWordFirst, editorWire, isPlainClose, namesCliSession, onlyPrints, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs, withoutOpenOptions } from "./editor-input.ts";
+import { commandFirst, commandWordFirst, editorWire, isPlainClose, isPlainDetach, onlyPrints, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs, unreadableSession, withoutOpenOptions } from "./editor-input.ts";
 import { receiveUpload, readRequestJson, reapInputFiles } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
@@ -1048,10 +1048,21 @@ export async function serve() {
   /** `closed`: `rech close` came after it was lost, so its next `open` starts without the old tabs. */
   type EndedSession = SessionEnd & { at: number; graceMs?: number; closed?: boolean };
   const endedSessions = new Map<string, EndedSession>();
+  /** Somebody closed a session that was lost before: they don't want its old tabs back. */
+  const forgetTabs = (session: string) => {
+    const end = watches.has(session) ? undefined : endedSessions.get(session);
+    if (end && wasLost(end) && end.graceMs !== undefined) endedSessions.set(session, { ...end, closed: true });
+  };
+  /**
+   * When an `open` got no answer from the extension. The client then sends a `close` of its own and opens
+   * again (`isBridgeTimeout` in rechrome.ts), which is not somebody closing the session.
+   */
+  const unansweredOpens = new Map<string, number>();
+  const RETRY_CLOSE_MS = 5_000;
   const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB");
   /** Its tabs may still be open: nobody closed them, and Chrome is still running. */
   const wasLost = (end: SessionEnd | undefined) => end?.cause === "extension-gone" || end?.cause === "process-gone";
-  const whyTabsStay = TAB_GRACE_MS ? "Chrome runs an older version of the extension, which does not close them; press Reload at chrome://extensions, even if it shows 0.2.4 or later" : "RECH_TAB_GRACE is 0";
+  const whyTabsStay = TAB_GRACE_MS ? "the extension this session used is older than 0.2.4 and does not close them" : "RECH_TAB_GRACE is 0";
   const watchOver = async (session: string, inExtension = true): Promise<SessionWatch | undefined> => {
     const known = watches.get(session);
     if (known) return known === "starting" ? undefined : known;
@@ -1082,15 +1093,16 @@ export async function serve() {
    * End a session the daemon (or `rech session prune`) decided to end, and say how many of its tabs
    * stayed open. Resolves false when an idle reap is put off: a tab is on screen, or its last tab was
    * kept to keep Chrome open.
-   * A /run for the session waits for this to finish first.
+   * A /run for the session waits for this to finish first. `asked`: a person ended it.
    */
-  const endSession = (session: string, why: string, opts: { reap?: boolean; timeoutMs?: number } = {}): Promise<Ended | false> => {
+  const endSession = (session: string, why: string, opts: { reap?: boolean; timeoutMs?: number; asked?: boolean } = {}): Promise<Ended | false> => {
     // One end at a time per session. An explicit end that comes in during an idle reap waits for
     // it, and still closes the session when the reap put it off (a tab on screen).
     const previous = ending.get(session);
     const run = (async (): Promise<Ended | false> => {
       if (previous) { const ended = await previous.catch(() => false as const); if (ended || opts.reap) return ended; }
       endingWhy.set(session, why);
+      if (opts.asked) forgetTabs(session);
       let tabs: CloseTabsReport | undefined, failed = 0;
       try { tabs = await closeTabsOf(session, workDir, opts); }
       catch (error) { failed = 1; log(`${why}: could not close the tabs of session ${session}, they may stay open: ${String(error instanceof Error ? error.message : error).split("\n")[0]}`); }
@@ -1172,7 +1184,7 @@ export async function serve() {
     closeSession: id => {
       if (!sessionOwners.has(id) && !liveSessions().has(id)) return false;
       sessionOwners.delete(id);
-      void endSession(id, "from the web UI");
+      void endSession(id, "from the web UI", { asked: true });
       return true;
     },
     run: async (profile, session, args) => {
@@ -1329,7 +1341,7 @@ export async function serve() {
           .sort((a, b) => a.last - b.last);
         const pruned = [];
         for (const { session, o, last } of picked) {
-          const ended = !dryRun && await endSession(session, "rech session prune");
+          const ended = !dryRun && await endSession(session, "rech session prune", { asked: true });
           if (!dryRun && !ended) continue;
           pruned.push({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: last, ...(ended && ended.tabsLeft ? { tabsLeft: ended.tabsLeft } : {}) });
         }
@@ -1777,8 +1789,11 @@ export async function serve() {
       // For open commands, default to about:blank to avoid leaving connect.html visible
       // `open --help` opens nothing, `close --help` closes nothing.
       const prints = onlyPrints(filteredArgs);
-      // `-s a` with a space is not rech's session option: the CLI looks for a session of its own.
-      const cliSession = !prints && namesCliSession(filteredArgs);
+      if (unreadableSession(filteredArgs)) {
+        log(`refused a session name rech can't read (session=${namespacedSession})`);
+        rec.result = "refused";
+        return Response.json({ status: 1, stdout: "", stderr: `[rech] write -s=<name> for a session, with "=", and only letters, digits, _ and - in the name (at most 64). Nothing was done.\n`, files: [] });
+      }
       const isOpenCmd = filteredArgs[0] === "open" && !prints;
       let openNote = "";
       const isOpenNoUrl = isOpenCmd && operandIndex(filteredArgs) < 0;
@@ -1830,7 +1845,7 @@ export async function serve() {
       // open against an existing session: bare `open` returns a tab-list hint; `open <url>`
       // converts to `goto` to reuse the live browser. (Guarding on filteredArgs.length===1
       // was dead — about:blank/<url> is already appended above, so length is always >=2.)
-      if (isOpenCmd && !cliSession) {
+      if (isOpenCmd) {
         try {
           // Without an answer the CLI's `open` ends the session and starts over. On a busy computer a session
           // that is fine can take longer than 5 s, so one whose process is known to run gets more time.
@@ -1920,19 +1935,25 @@ export async function serve() {
       let tabsLeftOpen = false; // `close` then exits TABS_LEFT_EXIT
       let tabsNotAsAsked = false; // the same for --keep-tabs, when they will be closed
       // What became of the session before this command, if it is not running any more.
-      const ended = watches.has(namespacedSession) ? undefined : endedSessions.get(namespacedSession);
+      let ended = watches.has(namespacedSession) ? undefined : endedSessions.get(namespacedSession);
       if (isPlainClose(filteredArgs)) {
+        // Opened again since, by an `open` that failed or timed out: it runs, but nobody watches it.
+        if (ended && await sessionAnswers(namespacedSession)) ended = undefined;
         const keep = filteredArgs.indexOf("--keep-tabs");
         const why = (error: unknown) => String(error instanceof Error ? error.message : error).split("\n")[0];
         // Lost earlier, and the extension is about to close its tabs.
         const closesAt = ended && wasLost(ended) && ended.graceMs !== undefined && Date.now() < ended.at + ended.graceMs ? ended.at + ended.graceMs : undefined;
         if (keep > 0) {
           filteredArgs.splice(keep, 1);
+          if (ended && wasLost(ended) && ended.graceMs !== undefined) {
+            // Its connection is gone, so nobody can tell the extension. An `open` gives the tabs back, also after a `close`.
+            endedSessions.set(namespacedSession, { ...ended, closed: false });
+            if (closesAt === undefined) tabsNote = `[rech] this session was lost at ${clock(ended.at)} (${ended.detail}), so the extension can't be told to keep its tabs. One that is still open closes once nobody looks at it: to keep it, drag it out of the "closing" tab group.\n`;
+          }
           if (closesAt !== undefined) {
-            // Its connection is gone, so nobody can tell the extension.
             tabsNotAsAsked = true;
             tabsNote = `[rech] this session was lost at ${clock(ended!.at)} (${ended!.detail}), so the extension can't be told to keep its tabs: it closes them at ${clock(closesAt)}. To keep them, drag them out of the "closing" tab group, or take them back with \`rech open\`.\n`;
-          } else try { await keepSessionTabs({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
+          } else if (!tabsNote) try { await keepSessionTabs({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
           catch (error) {
             tabsNote = `[rech] could not tell the extension to keep the tabs (${why(error)}); it may close them later. Drag them out of the "closing" tab group to keep them.\n`;
             log(`close: ${namespacedSession}: --keep-tabs: ${why(error)}`);
@@ -1954,18 +1975,27 @@ export async function serve() {
             const lostNote = `[rech] this session was lost at ${clock(ended.at)} (${ended.detail})`;
             if (ended.graceMs === undefined) {
               tabsLeftOpen = true;
-              tabsNote = `${lostNote}, and its tabs may still be open: ${whyTabsStay}. Close them in Chrome.\n`;
+              tabsNote = `${lostNote}, and its tabs may still be open: ${whyTabsStay}. Close them in Chrome${TAB_GRACE_MS ? `, or with \`rech session leftovers --close\`. This needs the newer extension: if you have not updated it yet, run \`rech setup\`, then press Reload at chrome://extensions. That ends the rech sessions open in that profile` : ""}.\n`;
             } else if (closesAt !== undefined) {
               tabsNote = `${lostNote}. The extension, unless it was turned off, closes its tabs at ${clock(closesAt)}, or once nobody looks at them.\n`;
             }
           }
           // Remembered until it is opened again: what is still open, and that the old tabs are not wanted back.
-          if (ended && wasLost(ended) && ended.graceMs !== undefined) endedSessions.set(namespacedSession, { ...ended, closed: true });
+          const isRetry = Date.now() - (unansweredOpens.get(namespacedSession) ?? 0) < RETRY_CLOSE_MS;
+          if (ended && wasLost(ended) && ended.graceMs !== undefined) { if (!isRetry) forgetTabs(namespacedSession); }
           else if (!tabsLeftOpen) endedSessions.delete(namespacedSession);
         }
         sessionActivity.delete(namespacedSession);
         sessionBrowser.delete(namespacedSession);
         sessionEnded = true;
+      } else if (isPlainDetach(filteredArgs) && !ended) {
+        // It leaves the tabs to the user. Without a word, the extension would take the session for lost and close them.
+        try { await keepSessionTabs({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
+        catch (error) {
+          const why = String(error instanceof Error ? error.message : error).split("\n")[0];
+          tabsNote = `[rech] could not tell the extension to keep the tabs (${why}); it may close them later. Drag them out of the "closing" tab group to keep them.\n`;
+          log(`detach: ${namespacedSession}: ${why}`);
+        }
       }
 
       const commandStartedAt = Date.now();
@@ -2012,6 +2042,8 @@ export async function serve() {
       if (withheld) { stdout = withholdSnapshots(stdout, withheld); stderr = withholdSnapshots(stderr, withheld); }
       // Judged by what the CLI itself said, before the text is changed below.
       const relayAlive = !!closedTabs?.total || provesRelayAlive({ stdout, stderr });
+      if (isOpenCmd && status !== 0 && /Extension connection timeout/i.test(rawOutput)) unansweredOpens.set(namespacedSession, Date.now());
+      else unansweredOpens.delete(namespacedSession);
       if (closedTabs?.total) {
         // Closing its last tab already ended the session, so the CLI found it gone.
         const json = filteredArgs.includes("--json") ? parseJsonObject(stdout) : undefined;
@@ -2045,7 +2077,6 @@ export async function serve() {
         }
       }
       if (openNote) stderr = openNote + stderr;
-      if (cliSession) stderr = `[rech] write -s=<name> with "=" for one of rech's sessions; this line went to playwright-cli's own\n${stderr}`;
       if (tabsNote) stderr = tabsNote + stderr;
       log(`exit: ${status}${stdout.trim() ? ` | ${maskTyped(stdout.trim()).slice(0, 200)}` : ""}`);
       rec.url = pageUrlOf(rawOutput) ?? rec.url;

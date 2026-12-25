@@ -108,7 +108,7 @@ const typed = (value: string) => `[typed: ${[...value].length} chars]`;
 /** A URL with its userinfo, parameter values (`;id=` in the path too) and fragment masked: what an audit line may say about it. */
 export function maskUrl(url: string): string {
   let u = String(url);
-  u = u.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/gi, "$1…@"); // view-source: and proxies hold a second address
+  u = u.replace(/((?<![a-z0-9+.-])[a-z0-9+.-]*:\/\/)[^/?#]*@/gi, "$1…@"); // view-source: and proxies hold a second address
   const hash = u.indexOf("#");
   const frag = hash >= 0 && hash < u.length - 1 ? "#…" : "";
   if (hash >= 0) u = u.slice(0, hash);
@@ -119,9 +119,10 @@ export function maskUrl(url: string): string {
   return `${path}?${query}${frag}`;
 }
 
+// Both patterns start only where a run of letters begins: from each letter of a long one, they took seconds.
 /** Free text (a page's title, an error) with every address in it masked, also one without its scheme. */
 export const maskAddresses = (text: string): string => String(text)
-  .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"<>]+/gi, url => maskUrl(url))
+  .replace(/(?<![a-z0-9+.-])[a-z0-9+.-]*:\/\/[^\s"<>]+/gi, url => maskUrl(url))
   .replace(/[^\s"<>]+/g, word => /^[^?#;&=./]+&/.test(word) ? word // "S&P500=", "i&1==0": no address
     : word.replace(/([?&#;][^=&?#;]{1,64}=)[^&#]+/g, "$1…"));
 

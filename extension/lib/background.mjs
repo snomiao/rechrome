@@ -151,6 +151,8 @@ class RelayConnection {
     __publicField(this, "ontabattached");
     __publicField(this, "ontabdetached");
     __publicField(this, "ontabcreated");
+    // rechrome: whether this is the client's own tab group.
+    __publicField(this, "isOurGroup");
     // rechrome: commands of our own, `rechrome.*`.
     __publicField(this, "oncommand");
     this._ws = ws;
@@ -282,6 +284,8 @@ class RelayConnection {
         return (_a = args[0]) == null ? void 0 : _a.tabId;
       case "chrome.tabs.onCreated": {
         const tab = args[0];
+        if (tab.groupId > -1 && this.isOurGroup && !this.isOurGroup(tab.groupId))
+          return void 0;
         return tab.openerTabId;
       }
       case "chrome.tabs.onRemoved":
@@ -320,10 +324,10 @@ class RelayConnection {
       debugLog(`Error handling command ${JSON.stringify(message)}:`, error);
       response.error = error.message;
     } finally {
-      if (finishes)
+      if (finishes) {
         --this._actionsRunning;
-      if (isAction)
         this._lastActionAt = Date.now();
+      }
     }
     this._sendMessage(response);
   }
@@ -478,12 +482,15 @@ class ConnectedTabGroup {
     // The tabs this connection put on the list. Another connection of the same session has its own.
     __publicField(this, "_recorded", /* @__PURE__ */ new Set());
     __publicField(this, "_closed", false);
+    // One tab at a time: tabs that are attached together would each get a group of their own.
+    __publicField(this, "_grouping", Promise.resolve());
     __publicField(this, "onclose");
     this.owner = owner;
     this._connection = connection;
     this._groupTitle = groupTitle(clientName, selectedTabs[0].url);
     this._selectedTabIds = new Set(selectedTabs.map((tab) => tab.id));
     this._connection.onclose = () => this._onConnectionClose();
+    this._connection.isOurGroup = (groupId) => groupId === this._groupId;
     this._connection.ontabcreated = (tabId) => this._recordTab(tabId);
     this._connection.ontabattached = (tabId) => this._onTabAttached(tabId);
     this._connection.ontabdetached = (tabId) => this._onTabDetached(tabId);
@@ -563,6 +570,8 @@ class ConnectedTabGroup {
     this.owner.tabs.add(tabId, this.owner.session);
     if (this._groupTabIds.has(tabId))
       this.owner.tabs.setGroup(tabId, this._groupId);
+    if (this._closed)
+      void this.owner.tabs.lost(this.owner.session.session, [tabId], this._groupId ?? void 0);
   }
   // A page opened a tab: a popup, or a link with target=_blank. Chrome puts it in the page's own group,
   // so it looks like one the user dragged in, and names the tab in front as its opener, so only this
@@ -625,7 +634,7 @@ class ConnectedTabGroup {
   }
   _onTabAttached(tabId) {
     void this._updateBadge(tabId, CONNECTED_BADGE);
-    void this._addTabToGroup(tabId);
+    this._grouping = this._grouping.then(() => this._addTabToGroup(tabId));
   }
   // The debugger detached (drag-out, tab close, or external action). Clear the
   // badge but leave the tab in the group — the user's intent is still there,
@@ -670,9 +679,10 @@ class ConnectedTabGroup {
   // becomes a harmless no-op rather than taking the drag-out branch.
   async _addTabToGroup(tabId) {
     var _a;
-    if (this._groupTabIds.has(tabId))
+    if (this._closed || this._groupTabIds.has(tabId))
       return;
     try {
+      const isNew = this._groupId === null;
       await this._retryOnDrag(async () => {
         if (this._groupId === null) {
           this._groupId = await chrome.tabs.group({ tabIds: [tabId] });
@@ -687,6 +697,10 @@ class ConnectedTabGroup {
       }
       this._groupTabIds.add(tabId);
       (_a = this.owner) == null ? void 0 : _a.tabs.setGroup(tabId, this._groupId);
+      for (const tab of isNew ? await chrome.tabs.query({ groupId: this._groupId }) : []) {
+        if (!this._closed)
+          this._onTabGroupChanged(tab.id, tab);
+      }
     } catch (error) {
       debugLog("Error adding tab to group:", error);
     }
