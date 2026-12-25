@@ -90,6 +90,7 @@
     "session-tabs.ts",
     "session-tabs.js",
     "extension-link.ts",
+    "extension-update.ts",
     "extension-link.js"
   ],
   "type": "module",

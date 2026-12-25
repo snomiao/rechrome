@@ -40,6 +40,9 @@ import {
   rechromeVersion,
   openExtensionPage,
   findChromeUserDataDir,
+  BUNDLED_EXTENSION_DIST_DIR,
+  EXTENSION_DIST_DIR,
+  syncExtensionDist,
   noteRestart,
   restartNote,
   endRestart,
@@ -52,7 +55,8 @@ import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, r
 import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as watchUpdates } from "./updates.mjs";
 import { PROTOCOL, compareVersions, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
 import { ExtensionLinks, linkPort } from "./extension-link.ts";
-import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
+import { ExtensionUpdate, MIN_GRACE_MS, setsUp, type ExtensionProfile } from "./extension-update.ts";
+import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionId, extensionSessionParam, focusSession, idleSessions, isRechSession, isSameOrder, keepLastTab, keepSessionTabs, leftoverTabs, openTabs, selectTab, parseFocusArgs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -971,16 +975,25 @@ export async function serve() {
   let admin: AdminConfig = emptyAdmin();
   type SessionOwner = { owner: string; label: string; profile?: string; name: string; lastUsed: number; version?: string };
   const sessionOwners = new Map<string, SessionOwner>();
-  type KnownSession = [session: string, known: { owner?: SessionOwner; lastUse?: number; browser?: string; hasSecrets?: boolean }];
+  /** What it takes to open a session again (extension-update.ts). `more`: what its process has that a new one won't have. */
+  type Opening = { profile: string; env: Record<string, string>; cwd: string; client?: string; more: string[] };
+  const idOfToken = (token: string) => createHash("sha256").update(token).digest("hex").slice(0, 32);
+  const openings = new Map<string, Opening>();
+  /** Sessions that wait for the extension: it is being reloaded, and they are opened again. */
+  const held = new Map<string, Promise<void>>();
+  /** What such a session doesn't have any more, until its next command has said so. */
+  const goneFrom = new Map<string, { at: number; what: string[] }>();
+  type KnownSession = [session: string, known: { owner?: SessionOwner; lastUse?: number; browser?: string; hasSecrets?: boolean; opening?: Opening; gone?: { at: number; what: string[] } }];
   /** What this daemon tells the next one when it restarts itself. `secrets`: what `key` opens is in each of these sessions. */
   type RestartNote = { sessions: KnownSession[]; secrets?: { key: string; sessions: string[] } };
-  const knownSessions = (): KnownSession[] => [...liveSessions()].map(s => [s, { owner: sessionOwners.get(s), lastUse: sessionActivity.get(s), browser: sessionBrowser.get(s), hasSecrets: secretSessions.has(s) }]);
+  const knownSessions = (): KnownSession[] => [...liveSessions()].map(s => [s, { owner: sessionOwners.get(s), lastUse: sessionActivity.get(s), browser: sessionBrowser.get(s), hasSecrets: secretSessions.has(s), opening: openings.get(s), gone: goneFrom.get(s) }]);
   const inputRoot = join(RECH_DIR, "browser-inputs");
   let links: ExtensionLinks | undefined;
+  let extensionUpdate: ExtensionUpdate | undefined;
   /** For `rech status`: each profile, with the version of its extension, "" when it only had its link before, or null. */
   const extensionLinks = async () => links && Object.fromEntries(Object.entries(await readTokenRegistry().catch(() => ({}))).map(([name, { token }]) => {
-    const up = links!.status(token);
-    return [name, up ? up.version + (up.manifest === up.version ? "" : `, press Reload for ${up.manifest}`) : links!.known(token) ? "" : null];
+    const up = links!.status(token), next = extensionUpdate?.waitsFor(token);
+    return [name, up ? up.version + (next ? `, ${next.version} follows: ${next.why || "soon"}` : up.manifest === up.version ? "" : `, press Reload for ${up.manifest}`) : next ? `${next.version}: ${next.why}` : links!.known(token) ? "" : null];
   }));
   const inputSessionLive = async (session: string) => {
     const paths = new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)]);
@@ -1121,6 +1134,8 @@ export async function serve() {
         watches.delete(session);
         endedSessions.delete(session);
         secretSessions.delete(session);
+        openings.delete(session);
+        goneFrom.delete(session);
         const why = endingWhy.get(session);
         const by = end.cause === "process-gone" ? stopping.get(session) : undefined;
         if (by) end = { cause: by.tabsLeft ? end.cause : "command", detail: by.detail };
@@ -1138,17 +1153,68 @@ export async function serve() {
     if (!watch && !await sessionAnswers(session)) secretSessions.delete(session); // only its socket file is left
     return watch;
   };
+  /** What the process of a session is started with. `env`: which browser, and as whom. `again`: nobody asked for it. */
+  const sessionEnv = (session: string, env: Record<string, string | undefined>, o: { client?: string; foreground?: boolean; resume?: boolean; again?: boolean }): Record<string, string | undefined> => {
+    const extensionMode = !!(env.PLAYWRIGHT_MCP_EXTENSION_ID && env.PLAYWRIGHT_MCP_EXTENSION_TOKEN);
+    return {
+      ...(o.client ? { PLAYWRIGHT_MCP_CLIENT_NAME: shortClientLabel(o.client) } : {}),
+      ...env,
+      // Without an address, a session that takes its tabs back stays on the page it was on.
+      PLAYWRIGHT_MCP_EXTENSION_RESUME: o.again ? "quiet" : o.resume ? "1" : undefined,
+      ...(extensionMode ? {
+        PLAYWRIGHT_MCP_EXTENSION: "1",
+        // Which session the extension is connecting (session-tabs.ts).
+        PLAYWRIGHT_MCP_EXTENSION_SESSION: extensionSessionParam({ socketRoot: tmpSocketRoot(), session, policy: TAB_POLICY, graceMs: TAB_GRACE_MS, fresh: endedSessions.get(session)?.closed, again: o.again, background: !o.foreground }),
+        // The session's process never brings a tab to the front by itself, whoever opened the session:
+        // what is to be seen, focusSession() shows.
+        PLAYWRIGHT_MCP_BACKGROUND: "1",
+        // How it opens its tab without starting Chrome (extension-link.ts).
+        PLAYWRIGHT_MCP_EXTENSION_LINK: links?.forSession(env.PLAYWRIGHT_MCP_EXTENSION_TOKEN),
+      } : {}),
+    };
+  };
+  /** Looks at a session's tabs, and returns how to open it again after the extension was reloaded (extension-update.ts). */
+  const prepareToOpenAgain = async (session: string, opening: Opening, token: string): Promise<(() => Promise<string | undefined>) | undefined> => {
+    const { env, cwd, client, more } = opening, target = { socketRoot: tmpSocketRoot(), session, cwd };
+    if (!await watchOver(session)) return undefined; // nothing would say when it has ended
+    const before = await openTabs(target), hasSecrets = secretSessions.has(session);
+    return before && (async () => {
+      for (const end = Date.now() + 10_000; watches.has(session); await Bun.sleep(100)) if (Date.now() > end) return "its process didn't end";
+      if (!wasLost(endedSessions.get(session))) return; // somebody closed it meanwhile
+      const open = () => runCli(["open", "about:blank", `-s=${session}`], cwd, 60_000, sessionEnv(session, { ...env, PLAYWRIGHT_MCP_EXTENSION_TOKEN: token }, { client, again: true }));
+      let ran = await open();
+      if (ran.status !== 0) ran = await open();
+      if (ran.status !== 0) return secretMasker.mask(ran.stderr.trim() || ran.stdout.trim()).split("\n")[0] || `exit ${ran.status}`;
+      const watch = await watchOver(session);
+      if (!watch) return "it doesn't answer";
+      if (!watch.tookBack) {
+        await endSession(session, "its tabs were closed before the extension was back", { isHeld: true });
+        return "its tabs were closed before it was back";
+      }
+      endedSessions.delete(session);
+      openings.set(session, { ...opening, more: [] });
+      if (hasSecrets) secretSessions.add(session);
+      const missing = before.length - watch.tookBack;
+      const isAsBefore = async () => {
+        if (before.length === 1) return true;
+        const now = await openTabs(target), current = before.findIndex(t => t.isCurrent);
+        return !!now && isSameOrder(before, now) && (now[current]!.isCurrent || await selectTab(target, current));
+      };
+      goneFrom.set(session, { at: Date.now(), what: [...more, ...(missing > 0 ? [`${missing} of its ${before.length} tabs`] : await isAsBefore() ? [] : ["the order of its tabs"])] });
+    });
+  };
   /**
    * End a session the daemon (or `rech session prune`) decided to end, and say how many of its tabs
    * stayed open. Resolves false when an idle reap is put off: a tab is on screen, or its last tab was
    * kept to keep Chrome open.
-   * A /run for the session waits for this to finish first. `asked`: a person ended it.
+   * A /run for the session waits for this to finish first. `asked`: a person ended it. `isHeld`: by whoever ends it.
    */
-  const endSession = (session: string, why: string, opts: { reap?: boolean; timeoutMs?: number; asked?: boolean } = {}): Promise<Ended | false> => {
+  const endSession = (session: string, why: string, opts: { reap?: boolean; timeoutMs?: number; asked?: boolean; isHeld?: boolean } = {}): Promise<Ended | false> => {
     // One end at a time per session. An explicit end that comes in during an idle reap waits for
     // it, and still closes the session when the reap put it off (a tab on screen).
     const previous = ending.get(session);
     const run = (async (): Promise<Ended | false> => {
+      if (!opts.isHeld) await held.get(session);
       if (previous) { const ended = await previous.catch(() => false as const); if (ended || opts.reap) return ended; }
       endingWhy.set(session, why);
       if (opts.asked) forgetTabs(session);
@@ -1184,11 +1250,13 @@ export async function serve() {
     }
     const found = [...liveSessions()].filter(s => !sessionActivity.has(s));
     for (const s of found) {
-      const { owner, lastUse, browser, hasSecrets } = known.get(s) ?? {};
+      const { owner, lastUse, browser, hasSecrets, opening, gone } = known.get(s) ?? {};
       sessionActivity.set(s, lastUse ?? now);
       if (owner) sessionOwners.set(s, owner);
       if (browser !== undefined) sessionBrowser.set(s, browser);
       if (hasSecrets) secretSessions.add(s);
+      if (opening) openings.set(s, opening);
+      if (gone) goneFrom.set(s, gone);
       void watchOver(s);
       // Opened before the daemon was set to "off": if it gets lost, its extension still means to close its tabs.
       if (TAB_POLICY === "off") void keepSessionTabs({ socketRoot: tmpSocketRoot(), session: s, cwd: workDir }).catch(() => {});
@@ -1202,7 +1270,7 @@ export async function serve() {
     reaperRunning = true;
     try {
       const now = Date.now();
-      const busy = (s: string) => (sessionBusy.get(s) ?? 0) > 0 || recordings.has(s) || ending.has(s);
+      const busy = (s: string) => (sessionBusy.get(s) ?? 0) > 0 || recordings.has(s) || ending.has(s) || held.has(s);
       // Forget sessions that ended on their own (no cliDaemon for 10 minutes).
       const live = liveSessions();
       for (const [s, last] of sessionActivity) if (!live.has(s) && now - last > 10 * 60_000 && !busy(s)) { sessionActivity.delete(s); sessionBrowser.delete(s); }
@@ -1294,6 +1362,7 @@ export async function serve() {
     if (use.requests > 0 || ending.size > 0 || webrtc.answering > 0 || [...servers.values()].some(server => server.pendingRequests > 0)) return "a command is running";
     if (links?.busy) return "a session is just opening over the extension";
     if (recordings.size > 0) return "a recording is running";
+    if (held.size > 0) return "the extension is reloading";
     if (audioHandler.isInUse(live)) return "its audio is in use";
     if (uploadsUnderWay()) return "an upload is under way";
     // The next daemon would not know: files to delete or never to serve, secrets that a page can still show and that no
@@ -1706,6 +1775,20 @@ export async function serve() {
       // starts afresh (an `open` makes a new one) instead of racing the close.
       const closing = ending.get(namespacedSession);
       if (closing) { log(`session ${namespacedSession} is being closed; the command waits for that`); await closing; }
+      const reload = held.get(namespacedSession);
+      if (reload) { log(`the extension is reloading; the command for session ${namespacedSession} waits for that`); await reload; }
+      const gone = isPlainClose(filteredArgs) || onlyPrints(filteredArgs) ? undefined : goneFrom.get(namespacedSession);
+      const usesRefs = filteredArgs.some((a, i) => i > 0 && /^(f\d+)?e\d+$|\baria-ref=/.test(a));
+      if (gone && (gone.what.length || usesRefs)) {
+        const what = [...gone.what, ...(usesRefs ? ["the refs of its snapshots"] : [])].join(", ");
+        const todo = gone.what.length ? `Set up again what you need${usesRefs ? " and take a new snapshot" : ""}` : "Take a new snapshot";
+        goneFrom.delete(namespacedSession);
+        rec.result = "refused";
+        log(`refused the first command since session ${namespacedSession} was opened again: ${what}`);
+        return Response.json({ status: 1, stdout: "", stderr: `[rech] this session was opened again at ${clock(gone.at)}, when the extension was updated. It has its tabs, but not what else it had before: ${what}. The command was not run. ${todo}, then repeat it.\n`, files: [] });
+      }
+      const more = setsUp(filteredArgs), opening = openings.get(namespacedSession);
+      if (more && opening && !opening.more.includes(more)) opening.more.push(more);
 
       if (filteredArgs.length === 0) {
         filteredArgs.push("--help");
@@ -2005,23 +2088,7 @@ export async function serve() {
         }
       }
 
-      const childEnv: Record<string, string | undefined> = {
-        ...(clientName ? { PLAYWRIGHT_MCP_CLIENT_NAME: shortClientLabel(clientName) } : {}),
-        ...passthroughEnv,
-        // Which session the extension is connecting (session-tabs.ts). Without an address, a session
-        // that takes its tabs back stays on the page it was on.
-        PLAYWRIGHT_MCP_EXTENSION_SESSION: extensionMode ? extensionSessionParam({ socketRoot: tmpSocketRoot(), session: namespacedSession, policy: TAB_POLICY, graceMs: TAB_GRACE_MS, fresh: endedSessions.get(namespacedSession)?.closed, background: !foreground }) : undefined,
-        // The session's process never brings a tab to the front by itself, whoever opened the session:
-        // what is to be seen, focusSession() shows.
-        PLAYWRIGHT_MCP_BACKGROUND: extensionMode ? "1" : undefined,
-        // How it opens its tab without starting Chrome (extension-link.ts).
-        PLAYWRIGHT_MCP_EXTENSION_LINK: extensionMode ? links?.forSession(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN) : undefined,
-        PLAYWRIGHT_MCP_EXTENSION_RESUME: isOpenNoUrl ? "1" : undefined,
-        // Enable extension bridge when credentials are present
-        ...(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_ID && passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN
-          ? { PLAYWRIGHT_MCP_EXTENSION: "1" }
-          : {}),
-      };
+      const childEnv = sessionEnv(namespacedSession, passthroughEnv, { client: clientName, foreground, resume: isOpenNoUrl });
       const runCommand = async (args: string[], timeoutMs: number) =>
         await runOnSession(args, namespacedSession, runWorkDir, timeoutMs) ?? await runCli(args, runWorkDir, timeoutMs, childEnv);
       const runFileCommand = async (uploadArgs: string[]) => {
@@ -2209,6 +2276,10 @@ export async function serve() {
           }
           // An `open` that failed has no session: what is known about the last one still holds.
           if (watch) endedSessions.delete(namespacedSession);
+          if (extensionMode && filteredArgs[0] === "open" && watch?.graceMs && watch.graceMs >= MIN_GRACE_MS) {
+            const { PLAYWRIGHT_MCP_EXTENSION_TOKEN: token, ...env } = passthroughEnv;
+            openings.set(namespacedSession, { profile: idOfToken(token!), env: env as Record<string, string>, cwd: runWorkDir, client: clientName || undefined, more: [] });
+          }
         } else if (ended && !timedOut && !isOpenCmd) {
           tabsNote = `[rech] this session ended at ${clock(ended.at)}: ${ended.detail}\n`;
         }
@@ -2217,6 +2288,10 @@ export async function serve() {
       if (foreground && status === 0 && filteredArgs[0] !== "open" && !prints) {
         try { await focusSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
         catch (error) { tabsNote += `[rech] could not bring the tab to the front: ${secretMasker.mask(error instanceof Error ? error.message : String(error)).split("\n")[0]}\n`; }
+      }
+      if (gone && goneFrom.get(namespacedSession) === gone) {
+        goneFrom.delete(namespacedSession);
+        tabsNote = `[rech] this session was opened again at ${clock(gone.at)}, when the extension was updated. Its tabs are the same, but refs, console messages and requests from before are gone.\n${tabsNote}`;
       }
       if (openNote) stderr = openNote + stderr;
       if (tabsNote) stderr = tabsNote + stderr;
@@ -2727,9 +2802,32 @@ export async function serve() {
   // level auto it installs the new version), and a newer rechrome, available or installed, goes to
   // the log once.
   watchUpdates({ pkg: "rechrome", tool: "rechrome", from: import.meta.url, level: "auto", onNotice: notice => log(notice.replaceAll("\n", " ")) });
-  // At level auto, a supervised daemon also starts the installed version by itself. Sessions and Chrome live on.
+  // At level auto, the extension also follows the running version, and a supervised daemon the installed one. Sessions and
+  // Chrome live on.
   const root = packageRoot(import.meta.url, "rechrome");
-  if (!managed || updateLevel("rechrome", "auto") !== "auto" || !root || !installedCopy(root)) return;
+  if (updateLevel("rechrome", "auto") !== "auto" || !root || !installedCopy(root)) return;
+  if (links && !/^(off|no|false|0)$/i.test(process.env.RECH_EXTENSION_UPDATE?.trim() ?? "")) {
+    const profiles = async () => {
+      const chrome = await findChromeUserDataDir() ?? "", found = new Map<string, ExtensionProfile>();
+      for (const [name, { token, profileDir, userDataDir, loadExtension }] of Object.entries(await readTokenRegistry())) {
+        // An extension from the command line doesn't come back from a reload. A profile may be registered under two names.
+        if (!loadExtension && !found.has(token)) found.set(token, { name, token, folder: join(userDataDir || chrome, profileDir) });
+      }
+      return [...found.values()];
+    };
+    const isBusy = (s: string) => (sessionBusy.get(s) ?? 0) > 0 || recordings.has(s) || ending.has(s) || audioHandler.isInUse(new Set([s]));
+    const update = extensionUpdate = new ExtensionUpdate({
+      shipped: BUNDLED_EXTENSION_DIST_DIR, installed: EXTENSION_DIST_DIR, previous: `${EXTENSION_DIST_DIR}-previous`, sync: syncExtensionDist, isComplete: () => versionAt(root) === ownVersion, links, profiles, log,
+      idleMs: Number(process.env.RECH_EXTENSION_IDLE_MS) || undefined,
+      sessions: ({ token }) => [...openings].filter(([, opening]) => opening.profile === idOfToken(token)).map(([session, opening]) => ({
+        session, id: extensionSessionId(tmpSocketRoot(), session), lastUse: sessionActivity.get(session) ?? 0, isBusy: isBusy(session), hasMore: opening.more.length > 0,
+        prepare: () => prepareToOpenAgain(session, opening, token),
+      })),
+      hold: (session, until) => { held.set(session, until); void until.then(() => { if (held.get(session) === until) held.delete(session); }); },
+    });
+    setInterval(() => void update.check(), Number(process.env.RECH_EXTENSION_POLL_MS) || 30_000);
+  }
+  if (!managed) return;
   let supervisor!: Exclude<Awaited<ReturnType<typeof supervisorRestart>>, string>;
   nextVersion = restartWhenQuiet({
     running: ownVersion, installed: () => versionAt(root), inTheWay, log, everyMs: Number(process.env.RECH_RESTART_POLL_MS) || 10_000,

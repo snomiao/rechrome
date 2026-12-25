@@ -98,12 +98,15 @@ test("the profiles that still run the old extension are named, until each is rel
   expect(out).toContain(`Extension files updated (0.0.1 → ${shipped.version})`);
   expect(out).toContain(`Reload "${shipped.name}" at chrome://extensions in Behind@example.com [Behind], Restarted@example.com [Restarted], Changed@example.com [Changed].`);
   expect(out).toContain(`Checkout@example.com [Checkout]: ${join(home, "checkout")}`);
-  expect(out).not.toMatch(/Reloaded@|Disabled@/);
+  expect(out).not.toMatch(/Reloaded@|Disabled@|reloads itself/);
 
   // The files are up to date now, but Chrome isn't.
   out = await refresh();
   expect(out).not.toContain("Extension files updated");
   expect(out).toContain("Behind@example.com");
+
+  chromeProfiles({ Behind: { worker: "0.2.6", loadedAt: minuteAgo } });
+  expect(await refresh()).toMatch(/Behind@example\.com.* One from 0\.2\.6 on reloads itself once its sessions are idle/);
 
   chromeProfiles({ Behind: { worker: shipped.version, loadedAt: Date.now() } });
   await Bun.sleep(20);

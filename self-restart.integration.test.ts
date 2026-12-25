@@ -34,6 +34,12 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   await writeFile(join(cli, "package.json"), '{"type":"commonjs"}'); // as scripts/vendor-cli.sh does, for real Node
   await writeFile(join(cli, "playwright-cli.js"), `
     const session = process.argv.find(a => a.startsWith("-s="))?.slice(3), sockets = process.env.PLAYWRIGHT_SOCKETS_DIR;
+    // This one has to be opened, by the test.
+    if (session?.endsWith("-shop") && !require("fs").existsSync(sockets + "/cli/" + session + ".sock")) {
+      if (!process.argv.includes("open")) { console.log("It is not open"); process.exit(1); }
+      require("fs").writeFileSync(${JSON.stringify(join(home, "opening"))}, session + ".sock");
+      while (!require("fs").existsSync(sockets + "/cli/" + session + ".sock")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
     if (sockets === ${JSON.stringify(join(home, "socks"))}) { if (!require("fs").existsSync(sockets + "/cli/" + session + ".sock")) require("fs").writeFileSync(sockets + "/cli/" + session + ".sock", ""); }
     else require("fs").writeFileSync(${JSON.stringify(join(home, "trial.json"))}, JSON.stringify({ home: process.env.HOME, sockets }));
     console.log("ran " + process.argv.slice(2).filter(a => !a.startsWith("-s=")).join(" "));
@@ -151,10 +157,14 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   expect(await ping()).toMatchObject({ version: "1.60.0", restarts: "1.62.0" });
   expect(restarts).toBe(0);
   // Stands in for the process of `rech -s=<name>`, which `run`s our scripts. One that is too busy says nothing.
-  const open = async (name: string, run: () => string, answers: Record<string, (params: { sealed?: string }) => object | undefined | "nothing" | Promise<object>>) => {
-    await other([`-s=${name}`, "tab-list"]);
-    const socket = join(home, "socks", "cli", (await readdir(join(home, "socks", "cli"))).find(file => file.endsWith(`-${name}.sock`))!);
-    await rm(socket);
+  // With `opts`, it comes from `rech open` in a profile.
+  const open = async (name: string, run: () => string, answers: Record<string, (params: { sealed?: string }) => object | undefined | "nothing" | Promise<object>>, opts?: { env: Record<string, string> }) => {
+    const dir = join(home, "socks", "cli"), opening = other([`-s=${name}`, ...(opts ? ["open", "https://shop.example/"] : ["tab-list"])], opts);
+    let file: string | undefined;
+    if (!opts) await opening;
+    await until(`session ${name} opens`, async () => file = opts ? await readFile(join(home, "opening"), "utf8").catch(() => "") : (await readdir(dir)).find(entry => entry.endsWith(`-${name}.sock`)));
+    const socket = join(dir, file!);
+    await rm(socket, { force: true });
     const clients = new Set<Socket>();
     const server = createServer(client => {
       clients.add(client);
@@ -169,10 +179,13 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
       });
     });
     await new Promise<void>(done => server.listen(socket, done));
+    expect(await opening).toMatchObject({ status: 0 });
     const close = async () => { server.close(); for (const client of clients) client.destroy(); await rm(socket, { force: true }); };
+    /** As by `rech close`. */
+    const end = async () => { for (const client of clients) client.write(`${JSON.stringify({ method: "ended", params: { cause: "command", detail: "it was closed" } })}\n`); await Bun.sleep(200); await close(); };
     cleanups.push(close);
-    await other([`-s=${name}`, "tab-list"]); // from now on, the daemon watches it
-    return Object.assign(close, { leaveSocket: async () => { await close(); await writeFile(socket, ""); } });
+    await other([`-s=${name}`, "tab-list"], opts); // from now on, the daemon watches it
+    return Object.assign(close, { end, leaveSocket: async () => { await close(); await writeFile(socket, ""); } });
   };
   const passwords = (...values: string[]) => JSON.stringify({ result: JSON.stringify({ values, failedFrames: 0 }) });
   // Without a command, it is still held back by a secret in a session that is too old to keep it, and by a file on its way.
@@ -238,10 +251,26 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   const gone = await open("gone", () => "filled", { watch: () => ({ pid: 1, keepsSealed: true }), ...keeps() });
   for (const name of ["late", "gone"]) await other([`-s=${name}`, "fill-secret", "e1"], { secret: "battery staple" });
   const secretsIn = (...names: string[]) => names.map(name => (JSON.parse(note).sessions as [string, { hasSecrets: boolean }][]).find(([session]) => session.endsWith(`-${name}`))?.[1].hasSecrets);
-  whileAway = async () => { isBusyNow = true; await gone.leaveSocket(); };
+  // It also hands on how to open a session again after an update of the extension, and what one has lost that was.
+  const inQa = { env: { PLAYWRIGHT_MCP_PROFILE_DIRECTORY: "qa", PLAYWRIGHT_MCP_EXTENSION_ID: "a".repeat(32), PLAYWRIGHT_MCP_EXTENSION_TOKEN: "test-token" } };
+  const closeShop = await open("shop", () => "", { watch: () => ({ pid: 1, extension: { graceMs: 120_000 } }) }, inQa);
+  expect(await other(["-s=shop", "route", "**/pay"], inQa)).toMatchObject({ status: 0 });
+  const shopIn = (text: string) => (JSON.parse(text).sessions as [string, { opening?: object; gone?: object }][]).find(([session]) => session.endsWith("-shop"))![1];
+  whileAway = async () => {
+    isBusyNow = true;
+    await gone.leaveSocket();
+    const next = JSON.parse(note);
+    next.sessions.find(([session]: [string]) => session.endsWith("-shop"))[1].gone = { at: Date.now(), what: ["routes"] };
+    await writeFile(join(home, ".rechrome", "restarting"), JSON.stringify(next));
+  };
   await install("1.63.0");
   await until("it has restarted again", async () => (await ping())?.version === "1.63.0", 60_000);
   expect(secretsIn("notes", "late", "gone")).toEqual([false, true, true]);
+  const { opening } = shopIn(note);
+  expect(opening).toMatchObject({ profile: expect.any(String), env: expect.any(Object), cwd: expect.any(String), more: ["routes"] });
+  expect(note).not.toContain("test-token");
+  expect(await other(["-s=shop", "click", "e1"], inQa)).toMatchObject({ status: 1, stderr: expect.stringContaining("not what else it had before: routes, the refs of its snapshots. The command was not run.") });
+  expect(await other(["-s=shop", "click", "e1"], inQa)).toMatchObject({ status: 0, stdout: "ran click e1\n" });
   await Bun.sleep(6000); // the busy one has not answered in time
   isBusyNow = false;
   whileAway = async () => {};
@@ -249,12 +278,15 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   await install("1.64.0");
   await until("nothing has held it back", async () => (await ping())?.version === "1.64.0", 60_000);
   expect(secretsIn("notes", "late", "gone")).toEqual([undefined, true, false]);
+  expect(shopIn(note)).toMatchObject({ opening });
+  expect(shopIn(note)).not.toHaveProperty("gone");
   await isMasked();
 
   // Now none is open. The next version waits for one: without it, nobody could keep the secrets.
   const WAIT = "const KEEPER_WAIT_MS = 12 * 60 * 60_000;", impatient = working.replace(WAIT, "const KEEPER_WAIT_MS = 5_000;");
   expect(impatient).not.toBe(working);
   await closeLate();
+  await closeShop.end();
   for (const name of await readdir(join(home, "socks", "cli"))) await rm(join(home, "socks", "cli", name));
   await writeFile(join(root, "serve.ts"), impatient);
   await install("1.65.0");

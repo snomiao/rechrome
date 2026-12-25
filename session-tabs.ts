@@ -116,11 +116,16 @@ export function buildCloseTabsCode(opts: CloseTabsOptions = {}): string {
 }
 
 /** The run-code reply, as the cliDaemon sends it with `json: true` (the result may be JSON in JSON). */
-export function parseCloseTabsResult(text: string): CloseTabsResult | undefined {
+function resultOf(text: string): any {
   let out: any = text;
   try { const parsed = JSON.parse(text); out = parsed && typeof parsed === "object" && "result" in parsed ? parsed.result : parsed; }
   catch { out = text.match(/### Result\n([^\n]*)/)?.[1]; }
   for (let i = 0; i < 3 && typeof out === "string"; i++) { try { out = JSON.parse(out); } catch { return undefined; } }
+  return out;
+}
+
+export function parseCloseTabsResult(text: string): CloseTabsResult | undefined {
+  const out = resultOf(text);
   if (!out || typeof out !== "object") return undefined;
   const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
   const current = out.current === "visible" || out.current === "blank" ? out.current : "close";
@@ -201,6 +206,35 @@ export async function closeSessionTabs(target: SessionTarget & CloseTabsOptions 
   return report;
 }
 
+/** A tab of a session, as far as another process can know it again. */
+export type OpenTab = { url: string; title: string; isCurrent: boolean };
+/** The title is null when the page doesn't answer. A dialog on the current one makes the whole command fail. */
+const OPEN_TABS_CODE = `async page => Promise.all(page.context().pages().map(async p => ({
+  url: p.url(), isCurrent: p === page,
+  title: await Promise.race([p.evaluate(() => document.title), page.waitForTimeout(5000).then(() => null)]).catch(() => null),
+})))`;
+
+/** The tabs of an open session. Undefined when one of its pages hangs or shows a dialog. */
+export async function openTabs(target: SessionTarget): Promise<OpenTab[] | undefined> {
+  const answer = await runOnSession(target, ["run-code", OPEN_TABS_CODE], { json: true, timeoutMs: 20_000 });
+  if (answer.ended || answer.isError) return undefined;
+  const tabs = resultOf(answer.text);
+  return Array.isArray(tabs) && tabs.length && tabs.every(t => typeof t?.title === "string") ? tabs : undefined;
+}
+
+/** Makes a tab the one that the session's commands go to. Says whether it worked. */
+export async function selectTab(target: SessionTarget, index: number): Promise<boolean> {
+  const answer = await runOnSession(target, ["tab-select", String(index)], { json: true, timeoutMs: 20_000 });
+  return !answer.ended && !answer.isError;
+}
+
+/** Whether each tab that a session has `now` is where it was `before`, so that a number still means the same one. */
+export function isSameOrder(before: readonly OpenTab[], now: readonly OpenTab[]): boolean {
+  // A page may change its title by itself. It only counts where the address alone doesn't tell.
+  const name = (t: OpenTab) => before.filter(other => other.url === t.url).length > 1 ? `${t.url}\n${t.title}` : t.url;
+  return now.length === before.length && before.every((t, i) => name(t) === name(now[i]!));
+}
+
 /** `rech close --keep-tabs`: the extension is not to close them later either. */
 export async function keepSessionTabs(target: SessionTarget): Promise<void> {
   const answer = await callSession(target, "endTabs", { keep: true }, 10_000);
@@ -236,12 +270,13 @@ export function extensionSessionId(socketRoot: string, session: string): string 
  * What the extension needs to know about a session, in the address of its connect page. Without an
  * id, its tabs are to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no
  * list. `fresh`: the session was closed after it got lost, so it does not get the tabs back that still
- * wait to be closed. `background`: the user keeps the tab they have in front.
+ * wait to be closed. `again`: this daemon opens it by itself, and its tabs keep their numbers. `background`: the user keeps
+ * the tab they have in front.
  */
-export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean; background?: boolean }): string | undefined {
+export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean; again?: boolean; background?: boolean }): string | undefined {
   const listed = o.policy !== "off" && o.graceMs > 0;
   if (!listed && !o.background) return undefined;
-  return JSON.stringify({ ...(listed ? { session: extensionSessionId(o.socketRoot, o.session), graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) } : {}), ...(o.background ? { background: true } : {}) });
+  return JSON.stringify({ ...(listed ? { session: extensionSessionId(o.socketRoot, o.session), graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}), ...(o.again ? { again: true } : {}) } : {}), ...(o.background ? { background: true } : {}) });
 }
 
 export type SessionEnd = {

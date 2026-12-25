@@ -120,12 +120,19 @@ predictability contract: a human can tell which browser they're driving from whe
   - The extension knows one address. The daemon keeps its port (`~/.rechrome/extension-link.json`).
   - Messages every 20 s keep the worker awake. If it was stopped anyway, an alarm brings it back within 8 s, and a session
     waits 10 s for that. Nothing else wakes it: a start without a window doesn't in a profile that is open.
-  - Over the link, the extension can also reload itself for a newer version in its folder (`ExtensionLinks.reload`; the
-    daemon doesn't use it yet). Copy the manifest last: the worker takes it as the sign that all files are there. Which
-    version runs, only `workerVersion()` knows, which is built into the worker: after a restart of Chrome, the old worker
-    runs with the new manifest. Never for a profile with `loadExtension`, whose extension doesn't come back from a reload.
-    A reload ends every connection in the profile, so the worker refuses while one is up that isn't among the sessions the
-    daemon names (`extensionSessionId`): a second daemon, or plain Playwright.
+  - Over the link, the extension also reloads itself for a newer version (`extension-update.ts`, `ExtensionLinks.reload`).
+    Copy the manifest last: the worker takes it as the sign that all files are there. Which version runs, only
+    `workerVersion()` knows, which is built into the worker: after a restart of Chrome, the old worker runs with the new
+    manifest. Never for a profile with `loadExtension`, whose extension doesn't come back from a reload. A reload ends every
+    connection in the profile, so the worker refuses while one is up that isn't among the sessions the daemon names
+    (`extensionSessionId`): a second daemon, or plain Playwright.
+  - The daemon opens those sessions again, and their clients hear nothing of it. So nothing that a client still knows may
+    mean something else afterwards. The tabs keep their numbers (`again` in the connect page's address). The CLI's `open`
+    takes no snapshot (`PLAYWRIGHT_MCP_EXTENSION_RESUME=quiet`): its refs would be e1, e2 and so on again, for whatever is
+    there now. What a new process can't have is said before any command runs (`goneFrom` in `serve.ts`), so a command that
+    leaves something in the session's process has to be in `setsUp`.
+  - A new version is tried in one profile first. If it doesn't come back there, or opens none of its sessions, the others
+    keep theirs (`~/.rechrome/extension-failed`).
   Test with `extension-link.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts -t link`.
   A test that starts Chrome again: newer versions (seen in 159) forget at the next start an extension that came over the
   debugging port (`INSTALLED_VIA_CDP` in its `creation_flags`). One that was loaded by hand stays.

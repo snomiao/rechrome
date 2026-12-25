@@ -478,7 +478,7 @@ async function openRelayConnection(mcpRelayUrl, protocolVersion) {
     clearTimeout(timer);
   }
 }
-const workerVersion = () => "0.2.6";
+const workerVersion = () => "0.2.7";
 const PLAYWRIGHT_GROUP_TITLE = "pw";
 const PLAYWRIGHT_GROUP_COLOR = "green";
 const MAX_GROUP_TITLE_LEN = 7;
@@ -802,7 +802,7 @@ function rechParams(url) {
     if (typeof value.session !== "string" || !/^[\w-]{8,64}$/.test(value.session) || !Number.isFinite(value.graceMs) || value.graceMs < 0)
       return { background };
     const policy = value.policy === "all" || value.policy === "keep-last" ? value.policy : "auto";
-    return { session: { session: value.session, graceMs: value.graceMs, policy, fresh: value.fresh === true }, background };
+    return { session: { session: value.session, graceMs: value.graceMs, policy, fresh: value.fresh === true, again: value.again === true }, background };
   } catch {
     return {};
   }
@@ -1069,9 +1069,10 @@ class OwnedTabs {
     }
     this._save();
   }
-  // A lost session is back: its tabs that still answer, the last used first. One that the user typed in is
-  // theirs. One that hangs, sleeps or shows a dialog would block the new connection: its time is up.
-  async takeBack(session) {
+  // A lost session is back: its tabs that still answer, the last used first, or `again` in the order that it had them in.
+  // One that the user typed in is theirs. One that hangs, sleeps or shows a dialog would block the new connection: its
+  // time is up.
+  async takeBack(session, again = false) {
     await this.ready;
     const lost = [...this._tabs.values()].filter((t) => t.session === session && t.lostAt !== void 0 && !this._going.has(t.tabId)).map((t) => ({ ...t }));
     for (const { tabId } of lost) {
@@ -1081,21 +1082,27 @@ class OwnedTabs {
     }
     this._save();
     const back = [];
-    await Promise.all(lost.map(async (lostTab) => {
+    await Promise.all(lost.map(async (lostTab, order) => {
       const tab = await getTab$1(lostTab.tabId);
       const [answers, typedIn] = tab && !tab.discarded ? await Promise.all([askPage(lostTab.tabId, () => true), this._wasTypedIn(lostTab.tabId, lostTab.lostAt, ANSWER_MS$1)]) : [];
       const record = this._tabs.get(lostTab.tabId);
       if (answers && typedIn)
         await this._handOver(lostTab.tabId);
       else if (answers)
-        back.push({ ...tab, id: tab.id });
+        back.push({ ...tab, id: tab.id, order });
       else if (record)
         Object.assign(record, { lostAt: lostTab.lostAt, graceMs: 0 });
     }));
+    back.sort((a, b) => again ? a.order - b.order : lastUsed(b) - lastUsed(a));
+    for (const { id } of back) {
+      const record = this._tabs.get(id);
+      if (record && this._tabs.delete(id))
+        this._tabs.set(id, record);
+    }
     this._save();
     void this._sweep();
     await this._releaseOthers(lost.map((t) => t.groupId));
-    return back.sort((a, b) => lastUsed(b) - lastUsed(a));
+    return back;
   }
   async close(tabIds, options, beforeTheLast) {
     return reportOf(await this._closeTabs(tabIds, options, beforeTheLast && ((outcomes) => beforeTheLast(reportOf(outcomes)))));
@@ -2062,7 +2069,7 @@ class PlaywrightExtension {
       if (!this._endEarlier(session, relayUrl))
         return [];
       if (!session.fresh)
-        return await this._ownedTabs.takeBack(session.session);
+        return await this._ownedTabs.takeBack(session.session, session.again);
       await this._ownedTabs.letGo(session.session);
       return [];
     } finally {

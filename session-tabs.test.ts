@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
-  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionId, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
+  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionId, extensionSessionParam, idleSessions, isRechSession, isSameOrder, keepLastTab,
   keepSessionTabs, leftoverTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
   type CloseTabsOptions, type SessionEnd,
 } from "./session-tabs.ts";
@@ -342,6 +342,7 @@ describe("what the extension is told about a session", () => {
     const param = extensionSessionParam(o)!;
     expect(JSON.parse(param)).toEqual({ session: extensionSessionId(o.socketRoot, o.session), graceMs: 120_000, policy: "auto" });
     expect(JSON.parse(param).session).toMatch(/^[0-9a-f]{20}$/);
+    expect(JSON.parse(extensionSessionParam({ ...o, again: true })!)).toEqual({ ...JSON.parse(param), again: true });
     expect(extensionSessionParam(o)).toBe(param);
     expect(param).not.toContain("a1b2c3d4");
     expect(param).not.toContain("work");
@@ -349,6 +350,7 @@ describe("what the extension is told about a session", () => {
     expect(extensionSessionParam({ ...o, socketRoot: "/tmp/pw-2/cli" })).not.toBe(param);
   });
   test("nothing when its tabs are to stay open", () => {
+    expect(extensionSessionParam({ ...o, policy: "off", again: true })).toBeUndefined();
     expect(extensionSessionParam({ ...o, policy: "off" })).toBeUndefined();
     expect(extensionSessionParam({ ...o, graceMs: 0 })).toBeUndefined();
   });
@@ -566,4 +568,14 @@ describe("the last tab", () => {
     expect(describeCloseTabs({ total: 2, closed: 1, failed: 0, visible: 0, blanked: true, ended: false })).toBe("closed 1 tab, kept the last one on about:blank");
     expect(describeCloseTabs({ total: 2, closed: 0, failed: 2, visible: 0, blanked: false, ended: false })).toBe("closed 0 tabs, 2 tabs did not close");
   });
+});
+
+test("whether a session that was opened again has each tab under its old number", () => {
+  const tab = (url: string, title = url, isCurrent = false) => ({ url, title, isCurrent });
+  const before = [tab("a", "A", true), tab("b", "B"), tab("app", "one"), tab("app", "two")];
+  expect(isSameOrder(before, structuredClone(before))).toBe(true);
+  expect(isSameOrder(before, [tab("a", "(1) A"), ...before.slice(1)])).toBe(true); // its title counts new messages
+  expect(isSameOrder(before, [before[1]!, before[0]!, before[2]!, before[3]!])).toBe(false);
+  expect(isSameOrder(before, [before[0]!, before[1]!, before[3]!, before[2]!])).toBe(false);
+  expect(isSameOrder(before, before.slice(0, 3))).toBe(false);
 });

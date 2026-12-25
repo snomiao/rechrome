@@ -8,7 +8,7 @@
 // Needs:   vendor/ (bun install) and Playwright's Chromium (bunx playwright install chromium).
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync } from "fs";
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "fs/promises";
 import { spawn } from "child_process";
 import { randomBytes } from "crypto";
 import { join } from "path";
@@ -20,7 +20,7 @@ const REPO = import.meta.dir;
 const CLI = join(REPO, "vendor/playwright-cli/playwright-cli.js");
 const PW = join(REPO, "vendor/playwright-cli/node_modules/playwright-core");
 const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"; // fixed by extension/manifest.json "key"
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "extension-update.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const enabled = process.env.RECH_TEST_TAB_LEAK === "1" && existsSync(CLI) && existsSync(PW);
 const cleanups: Array<() => unknown> = [];
 afterAll(async () => { for (const c of cleanups.reverse()) { try { await c(); } catch {} } });
@@ -52,11 +52,10 @@ function willForget(profile: string): boolean {
  * `before`: the same browser, started again: with the tabs that it had, or with another `profile`, which has none.
  * `headed`: with windows. Only then a second start of Chrome reaches the browser that is running.
  */
-async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false } = {}) {
+async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false, dist = join(root, "extension") } = {}) {
   const { chromium } = await import(PW);
   const bin: string = chromium.executablePath();
   if (!existsSync(bin)) throw new Error(`no Chromium at ${bin}: bunx playwright install chromium`);
-  const dist = join(root, "extension");
   if (!before) cpSync(join(REPO, "extension"), dist, { recursive: true }); // a disposable copy
   const userDataDir = join(root, "ud");
   const token = before?.token ?? randomBytes(32).toString("base64url");
@@ -130,7 +129,8 @@ async function namesTheTabInFront(worker: Target) {
   expect(result?.value).toBe(true);
 }
 
-async function startHost(root: string, browser: Awaited<ReturnType<typeof startBrowser>>, env: Record<string, string>, profiles: "*" | string[] = ["qa"]) {
+/** `home`: where rechrome is. */
+async function startHost(root: string, browser: Awaited<ReturnType<typeof startBrowser>>, env: Record<string, string>, profiles: "*" | string[] = ["qa"], home = root) {
   // The relay launches "Chrome" with the connect page as its last argument: open it in the headless browser. One with
   // windows is really started once more.
   await writeFile(join(root, "fake-chrome.ts"), `
@@ -151,8 +151,10 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
   chmodSync(join(root, "fake-chrome"), 0o755);
   await writeFile(join(root, "cli.sh"), `#!/bin/sh\nPLAYWRIGHT_MCP_EXECUTABLE_PATH=${JSON.stringify(join(root, "fake-chrome"))} exec node ${JSON.stringify(CLI)} "$@"\n`);
   for (const dir of [".rechrome", "secret-rules", "s"]) await mkdir(join(root, dir), { recursive: true, mode: 0o700 });
-  for (const name of MODULES) await copyFile(join(REPO, name), join(root, name));
-  await symlink(join(REPO, "node_modules"), join(root, "node_modules"), "junction");
+  await mkdir(join(home, "secret-rules"), { recursive: true });
+  for (const name of MODULES) await copyFile(join(REPO, name), join(home, name));
+  if (home !== root) await copyFile(join(REPO, "package.json"), join(home, "package.json"));
+  await symlink(join(REPO, "node_modules"), join(home, "node_modules"), "junction");
   await writeFile(join(root, ".rechrome", "profiles.json"), JSON.stringify({ qa: { profileDir: "qa", extensionId: EXTENSION_ID, token: browser.token, userDataDir: browser.userDataDir } }));
   const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = reserve.port!;
@@ -173,7 +175,7 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
   const stop = async () => { daemon?.kill(); await daemon?.exited; };
   const restart = async () => {
     await stop();
-    daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    daemon = Bun.spawn([process.execPath, join(home, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     for (let i = 0; i < 100; i++) {
       if (await fetch(`http://127.0.0.1:${port}/ping`, { headers: { Authorization: `Bearer ${listener.key}` } }).then(r => r.ok).catch(() => false)) break;
       await Bun.sleep(100);
@@ -183,7 +185,7 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
   await restart();
   const run = async (...args: string[]) => {
     const profile = ["session", "status"].includes(args[0]!) ? [] : ["--profile", "qa"];
-    const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...profile, ...args], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([process.execPath, join(home, "rechrome.ts"), ...profile, ...args], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     const pid = Number(/opened with pid (\d+)/.exec(stdout)?.[1]);
     if (pid) cleanups.push(() => { try { process.kill(pid, "SIGKILL"); } catch {} });
@@ -397,12 +399,12 @@ test.skipIf(!enabled)("tabs left behind are found and closed, and only rech's (#
 }, 240_000);
 
 /** A browser whose extension has its link to the daemon: from the first session, which starts Chrome. */
-async function startLinked(env: Record<string, string> = {}, { headed = false } = {}) {
+async function startLinked(env: Record<string, string> = {}, { headed = false, isInstalled = false } = {}) {
   const root = await mkdtemp("/tmp/rstb-");
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const url = site();
-  const browser = await startBrowser(root, undefined, { headed });
-  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all", ...env }, "*");
+  const browser = await startBrowser(root, undefined, { headed, ...(isInstalled ? { dist: join(root, ".rechrome", "extension") } : {}) });
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all", ...env }, "*", isInstalled ? join(root, "node_modules", "rechrome") : root);
   const explainWith = (by: { pages: () => Promise<string[]> }) => { explain = async () => `tabs: ${JSON.stringify(await by.pages())}\n${h.daemonLog().split("\n").filter(l => /link|session/.test(l)).slice(-25).join("\n")}`; };
   explainWith(browser);
   const before = await browser.pages();
@@ -474,6 +476,56 @@ test.skipIf(!enabled)("over the link, the extension reloads itself for a newer v
   expect((await h.run("-s=first", "open")).stderr).toContain("it has its 2 tabs back");
   await h.only("both tabs", "/first", "/second");
   expect(h.launches()).toBe(h.started);
+}, 240_000);
+
+test.skipIf(!enabled)("after an update the daemon has the extension reload itself, and its sessions go on where they were", async () => {
+  // Installed, as by `bun add -g rechrome`, and run by a process manager. In CI and tests, updates are off by default.
+  const h = await startLinked({ RECH_SERVE_MANAGED: "1", RECH_EXTENSION_POLL_MS: "500", RECH_EXTENSION_IDLE_MS: "100", npm_config_registry: "http://127.0.0.1:9/", NODE_ENV: "", CI: "", GITHUB_ACTIONS: "" }, { isInstalled: true });
+  const eval_ = (session: string, code: string) => h.run(`-s=${session}`, "eval", code);
+  await h.rech("-s=first", "tab-new", h.url("/second"));
+  await h.rech("-s=first", "tab-new", h.url("/third"));
+  await h.rech("-s=first", "tab-select", "1"); // neither the first one nor the one that was used last
+  await h.rech("-s=first", "eval", "() => { document.body.dataset.note = 'half filled' }");
+  const tabNumbers = async () => (await h.rech("-s=first", "tab-list")).split("\n").filter(line => /^- \d+:/.test(line));
+  const numbers = await tabNumbers();
+  expect(numbers.map(line => [/\/\w+/.exec(line)?.[0], line.includes("(current)")])).toEqual([["/first", false], ["/second", true], ["/third", false]]);
+  await h.rech("-s=refs", "open", h.url("/refs"));
+  const ref = /button "open" \[ref=(e\d+)\]/.exec(await h.rech("-s=refs", "snapshot"))![1]!;
+  await h.rech("-s=routes", "open", h.url("/routes"));
+  await h.rech("-s=routes", "route", "**/pay", "--status=418");
+  const tabs = await h.browser.pages(), launches = h.launches();
+
+  // The update brings a newer extension.
+  const shipped = join(h.root, "node_modules", "rechrome", "extension"), { version } = JSON.parse(readFileSync(join(REPO, "extension", "manifest.json"), "utf8"));
+  cpSync(join(REPO, "extension"), join(h.root, "newer"), { recursive: true });
+  for (const file of ["lib/background.mjs", "manifest.json"]) {
+    const path = join(h.root, "newer", file), text = readFileSync(path, "utf8");
+    expect(text).toContain(`"${version}"`);
+    await writeFile(path, text.replaceAll(`"${version}"`, `"9.9.9"`));
+  }
+  await rename(join(h.root, "newer"), shipped);
+  await until("the extension reloads", () => h.daemonLog().includes("extension: reloading it in profile qa"));
+
+  // A command that comes right then waits, finds its page as it was, and says once what is new.
+  const next = await eval_("first", "() => location.pathname + ' ' + document.body.dataset.note");
+  expect([next.code, next.stdout, next.stderr]).toEqual([0, expect.stringContaining("/second half filled"), expect.stringContaining("this session was opened again at ")]);
+  await until("all sessions are open again", () => h.daemonLog().includes("version 9.9.9 is running in profile qa. 3 sessions are open again"));
+  expect((await eval_("first", "() => 1")).stderr).not.toContain("opened again");
+  expect(await tabNumbers()).toEqual(numbers);
+  expect(h.launches()).toBe(launches); // Chrome didn't come to the front
+  // A ref from before means nothing any more, instead of another element. The button would open a popup.
+  for (const says of ["the refs of its snapshots. The command was not run. Take a new snapshot, then repeat it.", `Ref ${ref} not found in the current page snapshot.`]) {
+    const clicked = await h.run("-s=refs", "click", ref);
+    expect([clicked.code, clicked.stdout + clicked.stderr]).toEqual([1, expect.stringContaining(says)]);
+  }
+  // What another one relied on is gone. Nothing happens before it knows.
+  const told = await eval_("routes", "() => { document.body.dataset.note = 'done' }");
+  expect([told.code, told.stderr]).toEqual([1, expect.stringContaining("not what else it had before: routes.")]);
+  expect((await eval_("routes", "() => String(document.body.dataset.note)")).stdout).toContain("undefined");
+  expect(await h.browser.pages()).toEqual(tabs);
+
+  expect(await h.rech("status")).toContain("qa (extension 9.9.9)");
+  expect(JSON.parse(readFileSync(join(h.root, ".rechrome", "extension-previous", "manifest.json"), "utf8")).version).toBe(version);
 }, 240_000);
 
 test.skipIf(!enabled)("the link to the daemon comes back after a restart of either (#186)", async () => {
