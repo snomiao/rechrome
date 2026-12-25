@@ -58,6 +58,7 @@ const ALLOWED_CHROME_COMMANDS = /* @__PURE__ */ new Set([
   "chrome.tabs.create",
   "chrome.tabs.remove"
 ]);
+const NO_SERVICE_WORKERS = [{ type: "service_worker", exclude: true }, { type: "browser", exclude: true }, { type: "tab", exclude: true }, {}];
 class ProtocolV2Handler {
   constructor(context) {
     __publicField(this, "_context");
@@ -66,6 +67,8 @@ class ProtocolV2Handler {
   async handleCommand(message) {
     if (ALLOWED_CHROME_COMMANDS.has(message.method)) {
       const args = message.params ?? [];
+      if (message.method === "chrome.debugger.sendCommand" && args[1] === "Target.setAutoAttach" && args[2] && !args[2].filter)
+        args[2] = { ...args[2], filter: NO_SERVICE_WORKERS };
       if (message.method === "chrome.tabs.remove")
         this._context.notifyTabsRemoving(args[0]);
       const result = await invokeChromeMethod(message.method, args);
@@ -285,6 +288,8 @@ class RelayConnection {
       case "chrome.tabs.onCreated": {
         const tab = args[0];
         if (tab.groupId > -1 && this.isOurGroup && !this.isOurGroup(tab.groupId))
+          return void 0;
+        if ((tab.pendingUrl || tab.url || "").startsWith(chrome.runtime.getURL("")))
           return void 0;
         return tab.openerTabId;
       }
@@ -848,6 +853,8 @@ async function blankTab(tabId, attached) {
     await within(chrome.tabs.update(tabId, { url: "about:blank" }).catch(() => void 0), 2e3);
   });
 }
+const detachFormerWorker = (tabId) => within(chrome.debugger.detach({ tabId }).catch(() => {
+}), 1e3);
 class OwnedTabs {
   // `_isConnected` says whether a client has a tab, or is about to get it, and `_isComingBack` whether a lost session
   // is just connecting.
@@ -915,6 +922,7 @@ class OwnedTabs {
       const tab = await getTab$1(record.tabId);
       if (!tab)
         continue;
+      await detachFormerWorker(record.tabId);
       if (tab.groupId !== record.groupId) {
         this._kept.add(record.tabId);
         continue;
