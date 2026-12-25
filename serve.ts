@@ -886,6 +886,13 @@ export async function serve() {
   // The last end of a session is also told to whoever uses its name next.
   const watches = new Map<string, SessionWatch | "starting">();
   /** `closed`: `rech close` came after it was lost, so its next `open` starts without the old tabs. */
+  // Sessions whose process is being stopped right now. It normally says why it ends; one that hangs is killed and can't.
+  const stopping = new Map<string, { detail: string; tabsLeft: boolean }>();
+  const whileStopping = async <T>(session: string, by: { detail: string; tabsLeft: boolean }, stop: () => Promise<T>): Promise<T> => {
+    stopping.set(session, by);
+    // The news of its end may come a moment after the command that ended it.
+    try { return await stop(); } finally { setTimeout(() => { if (stopping.get(session) === by) stopping.delete(session); }, 5_000); }
+  };
   type EndedSession = SessionEnd & { at: number; graceMs?: number; closed?: boolean };
   const endedSessions = new Map<string, EndedSession>();
   const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB");
@@ -896,14 +903,16 @@ export async function serve() {
     const known = watches.get(session);
     if (known) return known === "starting" ? undefined : known;
     watches.set(session, "starting");
-    if (!ending.has(session)) endingWhy.delete(session); // from an earlier session of this name
+    if (!ending.has(session)) { endingWhy.delete(session); stopping.delete(session); } // from an earlier session of this name
     let watch: SessionWatch | undefined;
     try {
       watch = await watchSession({ socketRoot: tmpSocketRoot(), session }, end => {
         watches.delete(session);
         endedSessions.delete(session);
         const why = endingWhy.get(session);
-        if (why && end.cause === "command") end = { ...end, detail: `closed by rechrome: ${why}` };
+        const by = end.cause === "process-gone" ? stopping.get(session) : undefined;
+        if (by) end = { cause: by.tabsLeft ? end.cause : "command", detail: by.detail };
+        else if (why && end.cause === "command") end = { ...end, detail: `closed by rechrome: ${why}` };
         endedSessions.set(session, { ...end, at: Date.now(), graceMs: watch?.graceMs });
         if (endedSessions.size > 512) endedSessions.delete(endedSessions.keys().next().value!);
         const tabs = !wasLost(end) || !inExtension ? ""
@@ -939,7 +948,7 @@ export async function serve() {
         return false;
       }
       endingWhy.set(session, why);
-      await cliClose(session, workDir);
+      await whileStopping(session, { detail: `closed by rechrome: ${why}`, tabsLeft: tabs ? !!tabsLeft(tabs) : !!failed }, () => cliClose(session, workDir));
       sessionActivity.delete(session);
       sessionBrowser.delete(session);
       deferredNoted.delete(session);
@@ -1833,6 +1842,7 @@ export async function serve() {
         windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
         env: playwrightCliEnv(childEnv),
       });
+      if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => proc.exited);
 
       const TIMEOUT = 60_000;
       let timedOut = false;

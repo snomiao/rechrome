@@ -72,6 +72,7 @@ save(); out("### Result\n" + list());
 // The session's browser: answers on its cliDaemon socket until its state file goes.
 const FAKE_BROWSER = String.raw`
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
 const [sock, stateFile, logFile, session, modern, tookBack] = process.argv.slice(2);
 const log = e => appendFileSync(logFile, JSON.stringify({ t: Date.now(), session, ...e }) + "\n");
 const load = () => JSON.parse(readFileSync(stateFile, "utf8"));
@@ -91,7 +92,7 @@ class Page {
 const watchers = new Set();
 const extension = process.env.PLAYWRIGHT_MCP_EXTENSION_SESSION ? JSON.parse(process.env.PLAYWRIGHT_MCP_EXTENSION_SESSION) : undefined;
 const endSession = (cause, detail) => {
-  for (const w of watchers) w.end(JSON.stringify({ method: "ended", params: { cause, detail } }) + "\n");
+  if (!existsSync(join(dirname(stateFile), "..", "says-nothing"))) for (const w of watchers) w.end(JSON.stringify({ method: "ended", params: { cause, detail } }) + "\n");
   rmSync(stateFile, { force: true }); rmSync(sock, { force: true }); setTimeout(() => process.exit(0), 100);
 };
 const methods = {
@@ -495,6 +496,33 @@ test("a session the daemon ends itself: the next command hears the real reason (
   await h.rech("-s=idle", "close");
   await h.until("the second end", () => h.daemonLog().split(`session ${idle} ended`).length === 3);
   expect(h.daemonLog().split(`session ${idle} ended`)[2]).toStartWith(": command: its last tab was closed by command");
+}, 60_000);
+
+test("a session's process that is stopped before it can say why was not killed or crashed (#184)", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  await writeFile(join(h.root, "says-nothing"), "");
+  await h.rech("-s=quiet", "open", "https://a.test");
+  const quiet = h.lastSession();
+  const ends = () => h.daemonLog().split(`session ${quiet} ended: `).slice(1).map(l => l.split("\n")[0]);
+  await h.rech("session", "prune", "--idle", "0");
+  await h.until("the end", () => ends().length === 1);
+  await h.rech("-s=quiet", "open", "https://a.test");
+  await h.rech("-s=quiet", "close");
+  await h.until("the second end", () => ends().length === 2);
+  // Its tabs did not close: they are the extension's to close, and the reason is still the real one.
+  await h.rech("-s=quiet", "open", "https://stuck.test");
+  await h.rech("session", "prune", "--idle", "0");
+  await h.until("the third end", () => ends().length === 3);
+  expect(ends()).toEqual([
+    "command: closed by rechrome: rech session prune",
+    "command: closed by command",
+    "process-gone: closed by rechrome: rech session prune; the extension closes its tabs in 120s unless it comes back",
+  ]);
+  // One that is killed while nobody closes it is still reported as such.
+  await h.rech("-s=quiet", "open", "https://a.test");
+  h.kill(quiet);
+  await h.until("the loss", () => ends().length === 4);
+  expect(ends()[3]).toStartWith("process-gone: its process was killed or crashed");
 }, 60_000);
 
 test("tabs that are to stay open: the extension is told, or keeps no list at all (#184)", async () => {
