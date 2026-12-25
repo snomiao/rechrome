@@ -1,0 +1,38 @@
+# The whole test suite and the tab tests in a real browser, for every pull request: the release runs
+# the suite too, but only once the change is on main.
+name: Tests
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bash scripts/check-vendor-src.sh
+      - run: bun install
+      - run: bun run test
+  tabs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bun install --frozen-lockfile
+      - name: Prepare the pinned Playwright client
+        run: bash scripts/vendor-cli.sh
+      - name: Install the pinned Chromium
+        run: node vendor/playwright-cli/node_modules/playwright-core/cli.js install --with-deps chromium
+      - name: Sessions, their tabs, and what becomes of them
+        env:
+          RECH_TEST_TAB_LEAK: '1'
+        run: bun test ./session-tabs.browser.test.ts
