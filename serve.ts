@@ -38,6 +38,7 @@ import {
   addRtcListenerTo,
   rechromeVersion,
   openExtensionPage,
+  findChromeUserDataDir,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
@@ -1201,7 +1202,8 @@ export async function serve() {
         if (!entry?.token || !entry.extensionId || (!wanted && Object.keys(registry).length > 1))
           return refuse(`${wanted ? `"${wanted}" is not a registered profile` : "Which profile? Add --profile <name>"}. Registered here: ${Object.keys(registry).join(", ") || "none"}`);
         try {
-          const openPage = async (url: string) => { if (!await links?.open(entry.token, url)) await openExtensionPage(entry, url); };
+          const folder = join(entry.userDataDir || await findChromeUserDataDir() || "", entry.profileDir);
+          const openPage = async (url: string) => { if (!await links?.open(entry.token, url, folder)) await openExtensionPage(entry, url); };
           const found = await leftoverTabs({ extensionId: entry.extensionId, token: entry.token, openPage, close });
           log(`leftovers: ${found.tabs.length} tab(s) rech left behind${found.report ? `, closed ${found.report.closed}` : ""} (profile ${name})`);
           return Response.json({ profile: name, ...found, ...versionFields(ownVersion) });
@@ -2440,7 +2442,9 @@ export async function serve() {
     webrtc.sync(rooms);
     if (rooms.length || webrtc.size) log(`webrtc: listening for ${creds.length} share credential(s) in ${rooms.length} room(s)`);
   };
-  // The extensions' standing links. Without them, sessions open through the connect page.
+  await reload(true);
+  // The extensions' standing links. Without them, sessions open through the connect page. Not before the listeners: a
+  // second daemon, which finds their port taken, must not move the links to a port of its own.
   try {
     const port = linkPort(process.env.RECH_LINK_PORT);
     if (port !== false) {
@@ -2449,7 +2453,6 @@ export async function serve() {
       links = started;
     }
   } catch (error) { log(`extension link: off (${error instanceof Error ? error.message : error})`); }
-  await reload(true);
   await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
   await reloadAdmin().catch(error => log(`admin.json rejected: ${error}`));
   let adminError = "";

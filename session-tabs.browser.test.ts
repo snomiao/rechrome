@@ -4,6 +4,7 @@
 // connect page in that headless browser, and the test counts the browser's tabs over CDP.
 //
 // Opt in:  RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts
+//          RECH_TEST_HEADED=1 as well runs those that need a Chrome with windows. They do appear on the screen.
 // Needs:   vendor/ (bun install) and Playwright's Chromium (bunx playwright install chromium).
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync } from "fs";
@@ -46,8 +47,11 @@ function willForget(profile: string): boolean {
   });
 }
 
-/** `before`: the same browser, started again with the tabs that it had. */
-async function startBrowser(root: string, before?: { token: string }) {
+/**
+ * `before`: the same browser, started again: with the tabs that it had, or with another `profile`, which has none.
+ * `headed`: with windows. Only then a second start of Chrome reaches the browser that is running.
+ */
+async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false } = {}) {
   const { chromium } = await import(PW);
   const bin: string = chromium.executablePath();
   if (!existsSync(bin)) throw new Error(`no Chromium at ${bin}: bunx playwright install chromium`);
@@ -57,57 +61,72 @@ async function startBrowser(root: string, before?: { token: string }) {
   const token = before?.token ?? randomBytes(32).toString("base64url");
   if (!before) await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token });
   rmSync(join(userDataDir, "DevToolsActivePort"), { force: true }); // the provisioning browser's
+  const command = [bin, `--user-data-dir=${userDataDir}`, "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain",
+    ...(headed ? [] : ["--headless=new"]), ...(process.platform === "linux" ? ["--no-sandbox"] : [])];
   const proc = spawn(bin, [
-    `--user-data-dir=${userDataDir}`, "--profile-directory=qa",
-    "--enable-unsafe-extension-debugging", "--remote-debugging-pipe", "--disable-field-trial-config", "--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
-    "--password-store=basic", "--use-mock-keychain", ...(process.platform === "linux" ? ["--no-sandbox"] : []),
+    ...command.slice(1), `--profile-directory=${profile}`,
+    "--enable-unsafe-extension-debugging", "--remote-debugging-pipe", "--disable-field-trial-config", "--remote-debugging-port=0",
     ...(before && willForget(join(userDataDir, "qa")) ? [`--load-extension=${dist}`] : []),
-    before ? "--restore-last-session" : "about:blank#unrelated",
+    before && profile === "qa" ? "--restore-last-session" : "about:blank#unrelated",
   ], { detached: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   // Its own process group: the cleanup can only ever reach this browser.
   cleanups.push(() => { try { process.kill(-proc.pid!, "SIGKILL"); } catch {} });
-  const command = (method: string, params: object = {}) => (proc.stdio[3] as any).write(`${JSON.stringify({ id: 1, method, params })}\0`);
+  const tell = (method: string, params: object = {}) => (proc.stdio[3] as any).write(`${JSON.stringify({ id: 1, method, params })}\0`);
   // Like "Load unpacked": one loaded with --load-extension does not come back from a reload.
-  if (!before) command("Extensions.loadUnpacked", { path: dist });
+  if (!before) tell("Extensions.loadUnpacked", { path: dist });
   let port = 0;
   for (let i = 0; i < 100 && !port; i++) {
     try { port = Number(readFileSync(join(userDataDir, "DevToolsActivePort"), "utf8").split("\n")[0]); } catch {}
     if (!port) await Bun.sleep(100);
   }
-  if (!port) throw new Error("headless Chromium did not start");
+  if (!port) throw new Error("Chromium did not start");
   const targets = async (): Promise<Target[]> => (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Promise<Target[]>;
-  const worker = async () => (await targets()).find(t => t.type === "service_worker" && t.url.startsWith(`chrome-extension://${EXTENSION_ID}/`));
-  for (let i = 0; i < 100 && !await worker(); i++) await Bun.sleep(100);
+  /** One for each profile that has the extension and is open. */
+  const workers = async () => (await targets()).filter(t => t.type === "service_worker" && t.url.startsWith(`chrome-extension://${EXTENSION_ID}/`));
+  const worker = async () => (await workers())[0];
+  /** What an expression gives there, all in one list. */
+  const ask = async (expression: string): Promise<unknown[]> => (await Promise.all((await workers()).map(async worker =>
+    (await cdp(worker, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result?.value))).flat();
+  for (let i = 0; i < 100 && profile === "qa" && !await worker(); i++) await Bun.sleep(100);
+  const open = async (url: string) => (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json() as Promise<Target>;
+  /** Changes a setting on one of Chrome's own pages. `expression` is true once it is done. */
+  const set = async (page: string, expression: string) => {
+    const settings = await open(page);
+    let done = false;
+    for (let i = 0; i < 50 && !done; i++) {
+      done = (await cdp(settings, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result?.value === true;
+      if (!done) await Bun.sleep(100);
+    }
+    await fetch(`http://127.0.0.1:${port}/json/close/${settings.id}`);
+    if (!done) throw new Error(`${page} didn't take a setting`);
+  };
   // As for anyone who loaded it by hand. Without it, newer versions (159) turn the extension off when it reloads.
-  const settings = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent("chrome://extensions/")}`, { method: "PUT" })).json() as Target;
-  for (let i = 0; i < 50; i++) {
-    const { result } = await cdp(settings, "Runtime.evaluate", { expression: "globalThis.chrome?.developerPrivate?.updateProfileConfiguration({ inDeveloperMode: true }).then(() => true)", awaitPromise: true, returnByValue: true });
-    if (result?.value) break;
-    await Bun.sleep(100);
-  }
-  await fetch(`http://127.0.0.1:${port}/json/close/${settings.id}`);
+  if (profile === "qa") await set("chrome://extensions/", "globalThis.chrome?.developerPrivate?.updateProfileConfiguration({ inDeveloperMode: true }).then(() => true)");
   // Installing it opens its status page.
   for (const t of await targets()) if (t.url.endsWith("/status.html")) await fetch(`http://127.0.0.1:${port}/json/close/${t.id}`);
   const page = async (url: string) => (await targets()).find(t => t.type === "page" && t.url === url);
   const show = async (t: Target) => { await fetch(`http://127.0.0.1:${port}/json/activate/${t.id}`); };
   const pages = async () => (await targets()).filter(t => t.type === "page").map(t => t.url).sort();
-  const open = async (url: string) => (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json() as Promise<Target>;
   /** As its user quits it. */
-  const quit = async () => { const gone = new Promise(resolve => proc.once("exit", resolve)); command("Browser.close"); await gone; };
-  return { userDataDir, token, port, pages, open, page, show, worker, quit };
+  const quit = async () => { const gone = new Promise(resolve => proc.once("exit", resolve)); tell("Browser.close"); await gone; };
+  return { command: headed ? command : undefined, userDataDir, token, port, pages, open, page, show, set, worker, ask, quit };
 }
 
 async function startHost(root: string, browser: Awaited<ReturnType<typeof startBrowser>>, env: Record<string, string>, profiles: "*" | string[] = ["qa"]) {
-  // The relay launches "Chrome" with the connect page as its last argument: open it in the headless browser.
+  // The relay launches "Chrome" with the connect page as its last argument: open it in the headless browser. One with
+  // windows is really started once more.
   await writeFile(join(root, "fake-chrome.ts"), `
     import { appendFileSync, readFileSync } from "fs";
     import { join } from "path";
     const args = process.argv.slice(2);
     const userDataDir = args.find(a => a.startsWith("--user-data-dir="))!.slice(16);
+    const real = ${JSON.stringify(browser.command ?? null)};
     // --no-startup-window: the profile is to be loaded, and here it always is. Chrome shows nothing then.
-    if (args.at(-1)!.startsWith("--")) process.exit();
+    const shows = !args.at(-1)!.startsWith("--");
+    if (shows) appendFileSync(${JSON.stringify(join(root, "launches.log"))}, String(Date.now()) + "\\n");
+    if (real) await Bun.spawn([...real, ...args.filter(arg => !real.includes(arg))], { stdio: ["ignore", "ignore", "ignore"] }).exited;
+    if (real || !shows) process.exit();
     const port = readFileSync(join(userDataDir, "DevToolsActivePort"), "utf8").split("\\n")[0];
-    appendFileSync(${JSON.stringify(join(root, "launches.log"))}, String(Date.now()) + "\\n");
     await fetch("http://127.0.0.1:" + port + "/json/new?" + encodeURIComponent(args.at(-1)!), { method: "PUT" });
   `);
   await writeFile(join(root, "fake-chrome"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(root, "fake-chrome.ts"))} "$@"\n`);
@@ -315,11 +334,11 @@ test.skipIf(!enabled)("tabs left behind are found and closed, and only rech's (#
 }, 240_000);
 
 /** A browser whose extension has its link to the daemon: from the first session, which starts Chrome. */
-async function startLinked(env: Record<string, string> = {}) {
+async function startLinked(env: Record<string, string> = {}, { headed = false } = {}) {
   const root = await mkdtemp("/tmp/rstb-");
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const url = site();
-  const browser = await startBrowser(root);
+  const browser = await startBrowser(root, undefined, { headed });
   const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all", ...env }, "*");
   const explainWith = (by: { pages: () => Promise<string[]> }) => { explain = async () => `tabs: ${JSON.stringify(await by.pages())}\n${h.daemonLog().split("\n").filter(l => /link|session/.test(l)).slice(-25).join("\n")}`; };
   explainWith(browser);
@@ -409,3 +428,29 @@ test.skipIf(!enabled)("after a restart of Chrome, the link is back, and its sess
   expect(list.tabs.map((t: { url: string }) => t.url).sort()).toEqual([h.url("/first"), h.url("/linked")]);
   expect(h.launches()).toBe(h.started);
 }, 240_000);
+
+// Chrome brings pinned tabs back only in its own start, and forgets them when a window closes that came without them.
+// A headless Chrome can't be started a second time. On Linux, `xvfb-run -a` keeps the windows off the screen.
+for (const [atStart, setting] of [["a new tab", 5], ["what was open last time", 1]] as const) {
+  test.skipIf(!enabled || process.env.RECH_TEST_HEADED !== "1")(`the user's pinned tabs outlive a session in their profile that isn't open and starts with ${atStart} (#186)`, async () => {
+    const h = await startLinked({}, { headed: true }), pinned = JSON.stringify([h.url("/pinned")]);
+    const isPinned = async (browser: typeof h.browser) => JSON.stringify(await browser.ask("chrome.tabs.query({ pinned: true }).then(tabs => tabs.map(tab => tab.url))")) === pinned;
+    await h.browser.set("chrome://settings/onStartup", `globalThis.chrome?.settingsPrivate && new Promise(done => chrome.settingsPrivate.setPref("session.restore_on_startup", ${setting}, "", done))`);
+    await h.browser.open(h.url("/pinned"));
+    await until("the user's tab", async () => (await h.browser.pages()).includes(h.url("/pinned")));
+    await h.browser.ask(`chrome.tabs.query({ url: ${JSON.stringify(h.url("/pinned"))} }).then(([tab]) => chrome.tabs.update(tab.id, { pinned: true }))`);
+    expect(await isPinned(h.browser)).toBe(true);
+    await h.rech("-s=first", "close");
+    await h.browser.quit();
+
+    // The user has another profile open.
+    const browser = await startBrowser(h.root, h.browser, { profile: "other", headed: true });
+    h.explainWith(browser);
+    expect(await browser.pages()).not.toContain(h.url("/pinned"));
+    await h.rech("-s=second", "open", h.url("/second"));
+    expect(await h.rech("-s=second", "eval", "() => location.pathname")).toContain("/second");
+    await until("the pinned tab", () => isPinned(browser));
+    // If the profile goes on with what was open, it does so in any first window, and Chrome needn't come to the front.
+    expect(h.launches() > h.started).toBe(setting !== 1);
+  }, 240_000);
+}

@@ -465,12 +465,12 @@ function urlDomain(url) {
 function groupTitle(clientName, seedUrl) {
   return (clientName || urlDomain(seedUrl) || PLAYWRIGHT_GROUP_TITLE).slice(0, MAX_GROUP_TITLE_LEN);
 }
-async function cleanupStalePlaywrightGroups(ownedTabs) {
+async function cleanupStalePlaywrightGroups(ownedTabs, isConnected) {
   try {
     await ownedTabs.ready;
     const groups = await chrome.tabGroups.query({ color: PLAYWRIGHT_GROUP_COLOR });
     const tabsPerGroup = await Promise.all(groups.map((g) => chrome.tabs.query({ groupId: g.id })));
-    const tabIds = tabsPerGroup.flat().map((t) => t.id).filter((id) => id !== void 0 && !ownedTabs.has(id));
+    const tabIds = tabsPerGroup.flat().map((t) => t.id).filter((id) => id !== void 0 && !ownedTabs.has(id) && !isConnected(id));
     if (tabIds.length)
       await chrome.tabs.ungroup(tabIds);
   } catch (error) {
@@ -527,8 +527,8 @@ class ConnectedTabGroup {
     }]);
   }
   async _onCommand(method, params) {
-    if (method === "rechrome.link" && this._options.daemonLinks)
-      return await this._options.daemonLinks.add(params);
+    if (method === "rechrome.link" && this._options.takeLink)
+      return await this._options.takeLink(params);
     if (method === "rechrome.endTabs" && this.owner)
       return await this._endTabs(this.owner, params);
     throw new Error(`Unknown method: ${method}`);
@@ -1488,6 +1488,7 @@ class FrontTabs {
 }
 const STORE_KEY = "rechLinks";
 const RELOAD_KEY = "rechReloadedFor";
+const PROOF_KEY = "rechProof";
 const ALARM = "rechLinks";
 const KEEPALIVE_MS = 2e4;
 const ANSWER_MS = 5e3;
@@ -1499,14 +1500,15 @@ const FORGET_MS = 30 * 24 * 60 * 6e4;
 const MAX_LINKS = 4;
 const UNKNOWN_KEY = 4401;
 const isLink = (link) => /^[\w-]{8,64}$/.test(link == null ? void 0 : link.id) && /^[\w-]{32,128}$/.test(link == null ? void 0 : link.key) && /^ws:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}\/link$/.test(link == null ? void 0 : link.url);
-async function sign(link, who, nonces) {
+async function sign(link, what, parts) {
   const bytes = (text) => new TextEncoder().encode(text);
   const key = await crypto.subtle.importKey("raw", bytes(link.key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const signature = await crypto.subtle.sign("HMAC", key, bytes(["rech-link", who, link.id, link.url, ...nonces].join("\n")));
+  const signature = await crypto.subtle.sign("HMAC", key, bytes(["rech-link", what, link.id, link.url, ...parts].join("\n")));
   return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 class DaemonLinks {
-  // `_open` starts the session that a connect page with this address would start. `_isConnecting`: one is just starting.
+  // `_open` starts the session that a connect page with this address would start. If it needs a window for that and
+  // there is none, it says so, unless it may open the first one. `_isConnecting`: a session is just starting.
   // Listeners must be added while the worker's script runs, or the event that woke it is lost.
   constructor(_open, _isConnecting) {
     __publicField(this, "_links", []);
@@ -1559,7 +1561,8 @@ class DaemonLinks {
       return;
     }
     this._drop(id);
-    this._links = [{ id, url, key }, ...this._links].slice(0, MAX_LINKS);
+    this._links.slice(MAX_LINKS - 1).forEach((link2) => this._drop(link2.id));
+    this._links = [{ id, url, key }, ...this._links];
     this._save();
     this._connect(this._links[0]);
   }
@@ -1590,6 +1593,8 @@ class DaemonLinks {
     this._sockets.set(link.id, socket);
     const mine = crypto.randomUUID();
     let isUp = false;
+    let theirs = "";
+    const answered = /* @__PURE__ */ new Set();
     const tooLate = setTimeout(() => socket.close(), ANSWER_MS);
     const keepAlive = setInterval(() => isUp && socket.send(JSON.stringify({ method: "ping" })), KEEPALIVE_MS);
     const send = (message) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
@@ -1604,6 +1609,7 @@ class DaemonLinks {
           return;
         }
         isUp = true;
+        theirs = nonce;
         clearTimeout(tooLate);
         send({ method: "ready", params: { signature: await sign(link, "extension", [nonce, mine]) } });
         this._retries.delete(link.id);
@@ -1613,16 +1619,19 @@ class DaemonLinks {
         }
         return;
       }
+      if (typeof message.request !== "string" || message.signature !== await sign(link, "request", [mine, theirs, message.request])) {
+        debugLog("Somebody sits between the daemon and this extension");
+        socket.close();
+        return;
+      }
+      const { id, method, params } = JSON.parse(message.request);
+      if (answered.has(id) || this._sockets.get(link.id) !== socket)
+        return;
+      answered.add(id);
       try {
-        if (message.method === "open")
-          await this._open(message.params.url);
-        else if (message.method === "reload")
-          await this._reload(message.params.version);
-        else
-          return;
-        send({ id: message.id, result: {} });
+        send({ id, result: await this._do(method, params) });
       } catch (error) {
-        send({ id: message.id, error: error.message });
+        send({ id, error: error.message });
       }
     };
     socket.onclose = (event) => {
@@ -1633,6 +1642,17 @@ class DaemonLinks {
       this._sockets.delete(link.id);
       this._onLost(link, event.code);
     };
+  }
+  async _do(method, params) {
+    if (method === "open")
+      return await this._open(params.url, params.firstWindow === true);
+    if (method === "prove")
+      await chrome.storage.local.set({ [PROOF_KEY]: params.proof });
+    else if (method === "reload")
+      await this._reload(params.version);
+    else
+      throw new Error(`Unknown method: ${method}`);
+    return {};
   }
   async _reloadedFor() {
     return (await chrome.storage.local.get(RELOAD_KEY))[RELOAD_KEY];
@@ -1674,6 +1694,8 @@ function asksNothing(connectUrl) {
   const { task, background } = rechParams(connectUrl);
   return !!task || !!background;
 }
+const SAVED_MS = 15e3;
+const RESTORED_MS = 5e3;
 class PlaywrightExtension {
   constructor() {
     // Multiple concurrent clients can share one Chrome profile — each connection gets
@@ -1687,6 +1709,8 @@ class PlaywrightExtension {
     // rechrome: this starts with the first connection. The worker now also starts for tab events and
     // alarms, and the cleanup ungroups every green group, the user's own included.
     __publicField(this, "_cleanupPromise");
+    // rechrome: when it has to run once more, for the groups that came back with the first window.
+    __publicField(this, "_cleanUpAt", Infinity);
     // rechrome: the tabs of clients that are just connecting: the connect page, and the tab picked in it.
     __publicField(this, "_connecting", /* @__PURE__ */ new Set());
     // rechrome: the sessions that are just connecting and don't have their waiting tabs back yet.
@@ -1695,15 +1719,26 @@ class PlaywrightExtension {
     __publicField(this, "_ownedTabs", new OwnedTabs((tabId) => this._isConnected(tabId), (session) => [...this._comingBack].some((s) => s.session === session)));
     // rechrome: what the user looks at, for the sessions that work in the background.
     __publicField(this, "_frontTabs", new FrontTabs());
-    // rechrome: the daemon opens sessions over these, without the connect page.
-    // While the first window of the profile opens: other sessions that start meanwhile go there.
+    // rechrome: while the first window of the profile opens: other sessions that start meanwhile go there.
     __publicField(this, "_firstWindow");
-    __publicField(this, "_daemonLinks", new DaemonLinks((connectUrl) => this._openForDaemon(connectUrl), () => !!this._connecting.size || !!this._comingBack.size || this._pendingConnections.isWaiting));
+    // rechrome: when the last window closed, and whether it may have had pinned tabs. If only its last tab closed, Chrome
+    // notes that there are none.
+    __publicField(this, "_lastClosed", { at: 0, pinned: false });
+    // rechrome: the daemon opens sessions over these, without the connect page.
+    __publicField(this, "_daemonLinks", new DaemonLinks((connectUrl, firstWindow) => this._openForDaemon(connectUrl, firstWindow), () => !!this._connecting.size || !!this._comingBack.size || this._pendingConnections.isWaiting));
+    __publicField(this, "_tokenChanges", 0);
     chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
     chrome.tabs.onCreated.addListener((tab) => {
       if (asksNothing(tab.pendingUrl || tab.url))
         void this._frontTabs.giveBack(tab.id);
     });
+    let emptied;
+    chrome.tabs.onRemoved.addListener((_tabId, { windowId, isWindowClosing }) => {
+      emptied = isWindowClosing ? void 0 : windowId;
+    });
+    chrome.windows.onRemoved.addListener((windowId) => {
+      this._lastClosed = { at: Date.now(), pinned: windowId !== emptied };
+    }, { windowTypes: ["normal"] });
     chrome.action.onClicked.addListener(this._onActionClicked.bind(this));
   }
   _isConnected(tabId) {
@@ -1755,6 +1790,7 @@ class PlaywrightExtension {
       case "keepalive":
         return false;
       case "tokenChanged":
+        ++this._tokenChanges;
         void this._daemonLinks.clear();
         return false;
     }
@@ -1782,6 +1818,7 @@ class PlaywrightExtension {
   async _connectTab(selectorTabId, tab, clientName, connectUrl, pickedByUser) {
     const { session, task, background } = rechParams(connectUrl);
     const inBackground = background && !pickedByUser;
+    const takeLink = this._linkTaker();
     const connecting = [selectorTabId, tab.id];
     this._connecting.add(connecting);
     if (session)
@@ -1798,7 +1835,8 @@ class PlaywrightExtension {
         return;
       }
       const relayUrl = new URL(connectUrl || "about:blank").searchParams.get("mcpRelayUrl") ?? "";
-      const first = await this._startSession(connection, { tab: async () => tab, relayUrl, clientName, session, background: inBackground, pickedByUser }).catch(async (error) => {
+      const back = session && !pickedByUser ? await this._takeBack(session, relayUrl) : [];
+      const first = await this._startSession(connection, { tabs: back.length ? back : [tab], tookBack: !!back.length, relayUrl, clientName, session, background: inBackground, pickedByUser, takeLink }).catch(async (error) => {
         if (connection.closed && session && !pickedByUser)
           await chrome.tabs.remove(selectorTabId).catch(() => {
           });
@@ -1817,17 +1855,19 @@ class PlaywrightExtension {
     }
   }
   // rechrome: starts the session that the connect page with this address would start, without that page. Only a
-  // daemon that got its key through the connect page can ask for this.
-  async _openForDaemon(connectUrl) {
+  // daemon that got its key through the connect page can ask for this. If the session needs a window and the profile
+  // has none, nothing happens, unless this may open the first one.
+  async _openForDaemon(connectUrl, firstWindow) {
     const params = new URL(connectUrl).searchParams;
     const { session, task, background } = rechParams(connectUrl);
+    const takeLink = this._linkTaker();
     const relayUrl = params.get("mcpRelayUrl") ?? "";
     if (!["127.0.0.1", "[::1]"].includes(new URL(relayUrl).hostname))
       throw new Error("Only programs on this computer can connect");
     if (task === "leftovers") {
       await this._cleanedUp();
       await this._listLeftovers(await openRelayConnection(relayUrl, 2));
-      return;
+      return {};
     }
     const clientName = JSON.parse(params.get("client") ?? "{}").name;
     let opened;
@@ -1835,17 +1875,21 @@ class PlaywrightExtension {
     this._connecting.add(connecting);
     if (session)
       this._comingBack.add(session);
-    const tab = async () => {
-      opened ?? (opened = await this._openTab(!background));
-      connecting.push(opened.id);
-      return opened;
-    };
     try {
       await this._cleanedUp();
-      if (!session || session.fresh || !this._ownedTabs.ofSession(session.session).length)
-        await tab();
-      const connection = await openRelayConnection(relayUrl, 2);
-      await this._startSession(connection, { tab, relayUrl, clientName, session, background });
+      const back = session ? await this._takeBack(session, relayUrl) : [];
+      if (!back.length) {
+        opened = await this._openTab(!background, firstWindow);
+        if (!opened)
+          return { windowless: true };
+        connecting.push(opened.id);
+      }
+      const connection = await openRelayConnection(relayUrl, 2).catch((error) => {
+        this._waitAgain(session, back);
+        throw error;
+      });
+      await this._startSession(connection, { tabs: opened ? [opened] : back, tookBack: !opened, relayUrl, clientName, session, background, takeLink });
+      return {};
     } catch (error) {
       debugLog("Failed to open a session for the daemon:", error.message);
       if (opened)
@@ -1858,17 +1902,22 @@ class PlaywrightExtension {
         this._comingBack.delete(session);
     }
   }
-  async _openTab(active) {
+  // rechrome: opens no tab if the profile has no window and there may be pinned tabs to bring back, which only Chrome's
+  // own start does. `firstWindow`: rech found none in Chrome's files. For a while, those don't know the last ones yet.
+  async _openTab(active, firstWindow) {
     const url = startPage();
     let tab;
     if ((await chrome.windows.getAll({ windowTypes: ["normal"] })).length) {
       tab = await chrome.tabs.create({ url, active });
     } else if (this._firstWindow) {
       tab = await chrome.tabs.create({ url, active, windowId: (await this._firstWindow).id });
+    } else if (!firstWindow || this._lastClosed.pinned && Date.now() < this._lastClosed.at + SAVED_MS) {
+      return void 0;
     } else {
       const openedAt = Date.now();
       this._firstWindow = chrome.windows.create({ url, focused: active }).finally(() => this._firstWindow = void 0);
       tab = (await this._firstWindow).tabs[0];
+      this._cleanUpAt = Date.now() + RESTORED_MS;
       if (!active)
         this._frontTabs.giveWay(tab, openedAt);
     }
@@ -1876,34 +1925,42 @@ class PlaywrightExtension {
       await new Promise((resolve) => setTimeout(resolve, 20));
     return tab;
   }
+  // rechrome: takes the link that a client leaves, as long as the token is the one that let it in.
+  _linkTaker() {
+    const changes = this._tokenChanges;
+    return async (link) => {
+      if (changes !== this._tokenChanges)
+        throw new Error("The token has changed");
+      await this._daemonLinks.add(link);
+    };
+  }
   // Stale-group cleanup is best-effort. A Chrome tabGroups API call can remain pending
   // after a daemon/restart storm; never let it block all future connection messages.
   async _cleanedUp() {
+    if (Date.now() > this._cleanUpAt) {
+      this._cleanUpAt = Infinity;
+      this._cleanupPromise = void 0;
+    }
     await Promise.race([
-      this._cleanupPromise ?? (this._cleanupPromise = cleanupStalePlaywrightGroups(this._ownedTabs)),
+      this._cleanupPromise ?? (this._cleanupPromise = cleanupStalePlaywrightGroups(this._ownedTabs, (tabId) => this._isConnected(tabId))),
       new Promise((resolve) => setTimeout(resolve, 2e3))
     ]);
   }
   // Returns the first tab of the session.
-  async _startSession(connection, { tab, relayUrl, clientName, session, background, pickedByUser }) {
-    let taken = [];
-    if (session && !pickedByUser) {
-      taken = await this._takeBack(session, relayUrl);
-      this._comingBack.delete(session);
-    }
-    const tookBack = !!taken.length;
-    const tabs = tookBack ? taken : [await tab()];
+  async _startSession(connection, { tabs, tookBack, relayUrl, clientName, session, background, pickedByUser, takeLink }) {
     if (connection.closed) {
       if (tookBack)
-        void this._ownedTabs.lost(session.session, taken.map((t) => t.id));
+        this._waitAgain(session, tabs);
       throw new Error("The client went away");
     }
+    if (session && !pickedByUser)
+      this._endEarlier(session, relayUrl);
     const group = new ConnectedTabGroup(connection, tabs, clientName, session && { tabs: this._ownedTabs, session, relayUrl }, {
       pickedByUser,
       tookBack,
       frontTabs: background ? this._frontTabs : void 0,
       // Whoever has the token may open sessions anyway. A user who allows one tab doesn't allow more than that.
-      daemonLinks: pickedByUser ? void 0 : this._daemonLinks
+      takeLink: pickedByUser ? void 0 : takeLink
     });
     group.onclose = () => {
       this._activeGroups.delete(group);
@@ -1920,23 +1977,36 @@ class PlaywrightExtension {
     }
     return tabs[0];
   }
-  // rechrome: a session that opens again gets the tabs its lost connection left waiting. When the
-  // earlier connection of the same session is still up, it goes first. A second page for the same
+  // rechrome: a session that opens again gets the tabs its lost connection left waiting.
+  async _takeBack(session, relayUrl) {
+    try {
+      if (!this._endEarlier(session, relayUrl))
+        return [];
+      if (!session.fresh)
+        return await this._ownedTabs.takeBack(session.session);
+      await this._ownedTabs.letGo(session.session);
+      return [];
+    } finally {
+      this._comingBack.delete(session);
+    }
+  }
+  // rechrome: when an earlier connection of the same session is still up, it goes first. A second page for the same
   // relay is only a retry of the first one and must not end it.
-  async _takeBack({ session, fresh }, relayUrl) {
+  _endEarlier({ session }, relayUrl) {
     var _a;
     for (const group of [...this._activeGroups]) {
       if (((_a = group.owner) == null ? void 0 : _a.session.session) !== session)
         continue;
       if (group.owner.relayUrl === relayUrl)
-        return [];
+        return false;
       group.close("replaced by a new connection of the same session");
     }
-    if (fresh) {
-      await this._ownedTabs.letGo(session);
-      return [];
-    }
-    return await this._ownedTabs.takeBack(session);
+    return true;
+  }
+  // rechrome: the session didn't come back for its tabs after all.
+  _waitAgain(session, tabs) {
+    if (session && tabs.length)
+      void this._ownedTabs.lost(session.session, tabs.map((tab) => tab.id));
   }
   // rechrome: what `rech session leftovers` connects for. It gets no tab to drive, only answers. Without a link to
   // the daemon, it opened the connect page for this.

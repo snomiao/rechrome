@@ -10,30 +10,35 @@
 //   extension, a session opens the connect page as before.
 // - A profile that isn't open has no link. The relay then has Chrome load it without a window (--no-startup-window),
 //   which starts the extension, and asks again.
+// - A profile without a window may have pinned tabs to bring back, which only Chrome's own start does. So the extension
+//   opens a first window only when it is told that it may (chromeProfile.ts in the fork looks into Chrome's files).
 // - The key is made from the profile's token, so a new token ends the link, and nothing secret is stored here. Both
-//   sides prove that they have it before the other listens. The signature covers the address: whoever sits at an old
-//   address of this daemon can't pass on its answers from the new one.
-// - A copied profile has the same key. With both of them running, nobody can tell over the link which one is meant, so
-//   it isn't used: the connect page goes to the right one.
+//   sides prove that they have it before the other listens, and the daemon signs each request: on macOS, another program
+//   can sit at the same port while the daemon is away, and stay in between when it is back.
+// - The key doesn't say where the extension runs: a copied profile has the same one, and a session may come with the
+//   token of another profile. So the extension also proves that it runs in the folder of the session's profile, by
+//   writing a number there that it was just told. If not, the connect page opens, as it does without a link.
 // - Loopback only, on a port of its own that serves these two paths. A web page can reach it as well, so /link wants
 //   an extension's Origin (a page can't choose its own) and /open a ticket that only the session's process has.
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
-import { dirname } from "path";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
 
 /** Where a link leads, as the extension keeps it. */
 export type Link = { id: string; url: string; key: string };
 /** `version` is the code that runs. The `manifest` may be newer: then the extension needs a reload. */
 export type LinkStatus = { version: string; manifest: string; since: number };
 type State = { port?: number; daemon: string; seen: Record<string, number> };
-type Peer = { nonce: string; id?: string; key?: string; theirs?: string; version?: string; manifest?: string; since?: number };
+/** `folders` are those of the profiles it proved to run in. */
+type Peer = { nonce: string; extension: string; folders: Set<string>; id?: string; key?: string; theirs?: string; version?: string; manifest?: string; since?: number };
 type Socket = import("bun").ServerWebSocket<Peer>;
 
 const UNKNOWN_KEY = 4401;
 const BROKE = "the link broke";
 const TICKET_MS = 2 * 60_000;
-/** Less than the relay waits for the answer (cdpRelay.ts), together with the longest time below. */
+/** Whatever is still going on, the relay opens the connect page after 20 s in all (cdpRelay.ts). */
 const ANSWER_MS = 15_000;
+const PROOF_MS = 5_000;
 const RELOAD_MS = 30_000;
 /**
  * How long to wait for a known link that is not up. The relay asks a `first` time, starts Chrome if there was no link,
@@ -41,14 +46,25 @@ const RELOAD_MS = 30_000;
  * once: after a restart of this daemon, the extension is back within 4 s.
  */
 const WAIT_MS = { first: 0, started: 10_000, once: 4_000 };
-/** `closed`: there was a link before, but not now. The profile may not be open. */
-type Opened = "opened" | "closed" | "failed";
+/** `closed`: there was a link before, but not now. The profile may not be open. `windowless`: it is, but has no window. */
+type Opened = "opened" | "closed" | "windowless" | "failed";
+/** `folder` is the session's profile. Without one, Chrome would pick it: then only the token tells. */
+type Asked = { folder?: string; firstWindow?: boolean; how: keyof typeof WAIT_MS };
+type Answer = { error?: string; result?: { windowless?: boolean } };
 
 const sameText = (a: string, b: unknown) => typeof b === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-/** `daemonLink.ts` signs the same text. */
-export function signLink(link: Link, who: "daemon" | "extension", nonces: string[]): string {
-  return createHmac("sha256", link.key).update(["rech-link", who, link.id, link.url, ...nonces].join("\n")).digest("hex");
+/** `daemonLink.ts` signs the same text. `what` is a side's proof that it has the key, or a request of the daemon's. */
+export function signLink(link: Link, what: "daemon" | "extension" | "request", parts: string[]): string {
+  return createHmac("sha256", link.key).update(["rech-link", what, link.id, link.url, ...parts].join("\n")).digest("hex");
+}
+
+/** Whether the extension's storage in this profile holds `text`. Chrome adds what is new to a log, as it is. */
+function isStoredIn(folder: string, extension: string, text: string): boolean {
+  try {
+    const dir = join(folder, "Local Extension Settings", extension);
+    return readdirSync(dir).some(name => name.endsWith(".log") && readFileSync(join(dir, name)).includes(text));
+  } catch { return false; }
 }
 
 /** The port to listen on: a number, undefined for the daemon's own choice, or false for no link at all (RECH_LINK_PORT). */
@@ -67,10 +83,11 @@ export class ExtensionLinks {
   private _sockets = new Map<string, Set<Socket>>();
   private _keys = new Map<string, string>();
   private _tickets = new Map<string, { id: string; until: number }>();
-  private _answers = new Map<number, { ws: Socket; done: (problem?: string) => void }>();
+  private _answers = new Map<number, { ws: Socket; done: (answer: Answer) => void }>();
   private _waiting = new Set<() => void>();
   private _reloads = new Map<string, Promise<unknown>>();
   private _nextId = 1;
+  private _running = 0;
 
   constructor(private _o: { file: string; tokens: () => Promise<string[]>; log: (line: string) => void; waitMs?: typeof WAIT_MS; reloadMs?: number }) {
     this._state = { daemon: randomBytes(8).toString("hex"), seen: {} };
@@ -116,12 +133,15 @@ export class ExtensionLinks {
     return peer && { version: peer.version!, manifest: peer.manifest!, since: peer.since! };
   }
 
+  /** A session is just opening, or an extension reloading: a restart of the daemon would break it off. */
+  get busy(): boolean { return this._running > 0; }
+
   /**
-   * Has the extension of this profile do what its connect page would do at `connectUrl`. False when there is no link,
-   * or when it didn't work: the caller then opens that page.
+   * Has the extension of the profile in `folder` do what its connect page would do at `connectUrl`. False when there is
+   * no link, or when it didn't work: the caller then opens that page.
    */
-  async open(token: string, connectUrl: string): Promise<boolean> {
-    return !!this._server && await this._open(this._linkOf(token).id, connectUrl, "once") === "opened";
+  async open(token: string, connectUrl: string, folder?: string): Promise<boolean> {
+    return !!this._server && await this._open(this._linkOf(token).id, connectUrl, { folder, how: "once" }) === "opened";
   }
 
   /**
@@ -134,14 +154,15 @@ export class ExtensionLinks {
     if (this._reloads.has(id)) return "it is reloading already";
     const reloading = this._reload(id, version);
     this._reloads.set(id, reloading);
-    try { return await reloading; } finally { this._reloads.delete(id); }
+    this._running++;
+    try { return await reloading; } finally { this._reloads.delete(id); this._running--; }
   }
 
   private async _reload(id: string, version: string): Promise<string | undefined> {
     const ws = this._only(id);
     if (!ws) return "it has no link";
-    const problem = await this._call(ws, "reload", { version });
-    if (problem && problem !== BROKE) return problem;
+    const { error } = await this._call(ws, "reload", { version });
+    if (error && error !== BROKE) return error;
     this._onClose(ws);
     ws.close();
     // On a busy computer, the old one may be here once more before Chrome ends it.
@@ -154,6 +175,25 @@ export class ExtensionLinks {
   private _only(id: string): Socket | undefined {
     const sockets = [...this._sockets.get(id) ?? []];
     return sockets.length === 1 ? sockets[0] : undefined;
+  }
+
+  private async _in(id: string, folder: string | undefined): Promise<Socket | undefined> {
+    if (!folder) return this._only(id);
+    const sockets = [...this._sockets.get(id) ?? []];
+    const proven = await Promise.all(sockets.map(ws => this._runsIn(ws, folder)));
+    if (sockets.length && !proven.includes(true)) this._o.log(`extension link: ${id.slice(0, 8)} didn't show that it runs in the session's profile; opening the connect page instead`);
+    return sockets[proven.indexOf(true)];
+  }
+
+  private async _runsIn(ws: Socket, folder: string): Promise<boolean> {
+    const { extension, folders } = ws.data;
+    // Chrome's log has a mark every 32 kB, which may fall into the first number.
+    for (let tries = 0; tries < 2 && !folders.has(folder); tries++) {
+      const proof = randomBytes(16).toString("hex");
+      if ((await this._call(ws, "prove", { proof }, PROOF_MS)).error) break;
+      if (isStoredIn(folder, extension, proof)) folders.add(folder);
+    }
+    return folders.has(folder);
   }
 
   private _linkOf(token: string): Link {
@@ -180,15 +220,18 @@ export class ExtensionLinks {
       fetch: async (req, server) => {
         const { pathname } = new URL(req.url);
         if (req.headers.get("host") !== `127.0.0.1:${server.port}`) return new Response(null, { status: 403 });
-        if (pathname === "/link" && /^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.get("origin") ?? "")
-          && server.upgrade(req, { data: { nonce: randomBytes(16).toString("hex") } })) return undefined;
+        const extension = /^chrome-extension:\/\/([a-p]{32})$/.exec(req.headers.get("origin") ?? "")?.[1];
+        if (pathname === "/link" && extension
+          && server.upgrade(req, { data: { nonce: randomBytes(16).toString("hex"), extension, folders: new Set() } })) return undefined;
         if (pathname === "/open" && req.method === "POST") {
           const ticket = this._tickets.get(req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "");
           if (!ticket || ticket.until < Date.now()) return new Response(null, { status: 403 });
           server.timeout(req, 60);
-          const { url, started } = await req.json().catch(() => ({})) as { url?: unknown; started?: unknown };
-          const result = typeof url === "string" ? await this._open(ticket.id, url, started === true ? "started" : "first") : "failed";
-          return Response.json({ opened: result === "opened", closed: result === "closed" });
+          const { url, folder, started, firstWindow } = await req.json().catch(() => ({})) as { [name: string]: unknown };
+          const result = typeof url !== "string" ? "failed" : await this._open(ticket.id, url, {
+            folder: typeof folder === "string" ? folder : undefined, firstWindow: firstWindow === true, how: started === true ? "started" : "first",
+          });
+          return Response.json({ opened: result === "opened", closed: result === "closed", windowless: result === "windowless" });
         }
         return new Response(null, { status: 404 });
       },
@@ -206,7 +249,8 @@ export class ExtensionLinks {
   private async _onMessage(ws: Socket, data: string): Promise<void> {
     const peer = ws.data, message = JSON.parse(data);
     if (peer.since) {
-      if (typeof message.id === "number") this._answers.get(message.id)?.done(message.error);
+      const asked = this._answers.get(message.id);
+      if (asked?.ws === ws) asked.done({ error: message.error, result: message.result });
       return;
     }
     const { id, nonce, version, manifest, signature } = message.params ?? {};
@@ -225,7 +269,7 @@ export class ExtensionLinks {
     this._sockets.set(peer.id!, all.add(ws));
     this._state.seen = Object.fromEntries([[peer.id!, peer.since] as const, ...Object.entries(this._state.seen).filter(([other]) => other !== peer.id)].slice(0, 50));
     this._save();
-    this._o.log(`extension link: ${peer.id!.slice(0, 8)} is up (extension ${peer.version})${all.size > 1 ? `, in ${all.size} Chromes: a copied profile? It isn't used while they all run` : ""}`);
+    this._o.log(`extension link: ${peer.id!.slice(0, 8)} is up (extension ${peer.version})${all.size > 1 ? `, in ${all.size} Chromes: a copied profile?` : ""}`);
     for (const check of this._waiting) check();
   }
 
@@ -235,7 +279,7 @@ export class ExtensionLinks {
     const { id } = ws.data, all = this._sockets.get(id ?? "");
     if (!id || !all?.delete(ws)) return;
     if (!all.size) this._sockets.delete(id);
-    for (const answer of this._answers.values()) if (answer.ws === ws) answer.done(BROKE);
+    for (const answer of this._answers.values()) if (answer.ws === ws) answer.done({ error: BROKE });
     this._o.log(`extension link: ${id.slice(0, 8)} is gone`);
   }
 
@@ -248,32 +292,36 @@ export class ExtensionLinks {
     });
   }
 
-  /** Returns what went wrong. */
-  private async _call(ws: Socket, method: "open" | "reload", params: object): Promise<string | undefined> {
-    const call = this._nextId++;
-    return await new Promise<string | undefined>(resolve => {
-      const timer = setTimeout(() => resolve("no answer"), ANSWER_MS);
-      this._answers.set(call, { ws, done: problem => { clearTimeout(timer); resolve(problem); } });
-      ws.send(JSON.stringify({ id: call, method, params }));
-    }).finally(() => this._answers.delete(call));
+  private async _call(ws: Socket, method: "open" | "prove" | "reload", params: object, ms = ANSWER_MS): Promise<Answer> {
+    const id = this._nextId++, request = JSON.stringify({ id, method, params });
+    return await new Promise<Answer>(resolve => {
+      const timer = setTimeout(() => resolve({ error: "no answer" }), ms);
+      this._answers.set(id, { ws, done: answer => { clearTimeout(timer); resolve(answer); } });
+      ws.send(JSON.stringify({ request, signature: signLink(this._peerLink(ws.data), "request", [ws.data.theirs!, ws.data.nonce, request]) }));
+    }).finally(() => this._answers.delete(id));
   }
 
-  private async _open(id: string, url: string, asked: keyof typeof WAIT_MS): Promise<Opened> {
+  private async _open(id: string, url: string, asked: Asked): Promise<Opened> {
+    this._running++;
+    try { return await this._openNow(id, url, asked); } finally { this._running--; }
+  }
+
+  private async _openNow(id: string, url: string, { folder, firstWindow = false, how }: Asked): Promise<Opened> {
     if (!URL.canParse(url)) return "failed";
     // The extension's token is for the connect page only.
     const address = new URL(url);
     address.searchParams.delete("token");
     await this._reloads.get(id);
     if (!this._sockets.has(id) && id in this._state.seen) {
-      if (asked === "first") return "closed";
-      await this._comesUp(id, (this._o.waitMs ?? WAIT_MS)[asked]);
+      if (how === "first") return "closed";
+      await this._comesUp(id, (this._o.waitMs ?? WAIT_MS)[how]);
       // Not even with Chrome started for it, so the next session needn't wait. It is known again once it is back.
-      if (asked === "started" && !this._sockets.has(id) && delete this._state.seen[id]) this._save();
+      if (how === "started" && !this._sockets.has(id) && delete this._state.seen[id]) this._save();
     }
-    const ws = this._only(id);
+    const ws = await this._in(id, folder);
     if (!ws) return "failed";
-    const problem = await this._call(ws, "open", { url: address.href });
-    if (problem) this._o.log(`extension link: ${id.slice(0, 8)} could not open a session (${String(problem).split("\n")[0]!.slice(0, 200)}); opening the connect page instead`);
-    return problem ? "failed" : "opened";
+    const { error, result } = await this._call(ws, "open", { url: address.href, firstWindow });
+    if (error) this._o.log(`extension link: ${id.slice(0, 8)} could not open a session (${String(error).split("\n")[0]!.slice(0, 200)}); opening the connect page instead`);
+    return error ? "failed" : result?.windowless ? "windowless" : "opened";
   }
 }

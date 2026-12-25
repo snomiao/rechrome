@@ -79,9 +79,18 @@ predictability contract: a human can tell which browser they're driving from whe
   the link (`rechrome.link`). From then on a relay asks the daemon first (`PLAYWRIGHT_MCP_EXTENSION_LINK`, `POST /open`).
   - Anything but a clear "opened" must end in the connect page: that is how a session opens with an older extension, with
     two Chromes that run copies of one profile, and when Chrome has to be started on Linux or Windows.
+  - The link's key doesn't say where the extension runs: a copied profile has the same one, and a session may come with
+    the token of another profile. So the daemon has the extension write a number to its storage (`prove`) and looks for
+    it in the folder of the session's profile. It also signs each request, and the extension takes each only once: on
+    macOS, another program can listen at the same port on another address, and pass on what both say.
   - A profile that isn't open has no link. When it had one before, the daemon answers "closed", and the relay has Chrome
     load the profile with `--no-startup-window`, then asks again. Without a window Chrome only stays when it is running
-    already, or on macOS (`runsWithoutWindow`).
+    already, or on macOS.
+  - Not every first window may be the extension's. Pinned tabs, the windows of other profiles and the offer to restore
+    after a crash come only with Chrome's own start, and when a window closes that came without the pinned tabs, Chrome
+    forgets them. So the extension answers "windowless", and opens a window only when the relay says that it may
+    (`firstWindow`). The relay looks into Chrome's files (`chromeProfile.ts` in the fork), which are up to 10 s behind.
+    When in doubt: the connect page.
   - The first window that opens in a profile brings back the user's tabs from last time, if they chose that in Chrome's
     settings. It has to: otherwise they'd be gone. Chrome adds them to rech's window and leaves rech's tab in front, so
     the extension puts theirs in front (`giveWay` in `frontTabs.ts`). Except on macOS, Chrome also raises that window.
@@ -98,6 +107,8 @@ predictability contract: a human can tell which browser they're driving from whe
     version runs, only `workerVersion()` knows, which is built into the worker: after a restart of Chrome, the old worker
     runs with the new manifest. Never for a profile with `loadExtension`, whose extension doesn't come back from a reload.
   Test with `extension-link.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts -t link`.
+  A test that starts Chrome again: newer versions (seen in 159) forget at the next start an extension that came over the
+  debugging port (`INSTALLED_VIA_CDP` in its `creation_flags`). One that was loaded by hand stays.
 - **The relay handles one message per task** (`ExtensionConnection` in the fork's `cdpRelay.ts`). `ws` emits
   messages that arrive together in one go, and there events overtook answers: Playwright then dropped the
   script contexts of a page that was already loaded (a popup, a tab taken back), and every script in it hung

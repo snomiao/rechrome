@@ -396,6 +396,7 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
   const path = `/extension/${crypto.randomUUID()}`;
   let settle!: { resolve: (value: Leftovers) => void; reject: (error: Error) => void };
   const done = new Promise<Leftovers>((resolve, reject) => { settle = { resolve, reject }; });
+  done.catch(() => {}); // Chrome may quit while the page still opens
   const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Run `rech setup` for this profile, which copies the new extension, reload it at chrome://extensions (even if it shows the new version there), then try again"));
   let ownTab: number | undefined;
   const server = Bun.serve({
@@ -418,7 +419,7 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
       close() { settle.reject(new Error("the extension closed the connection")); },
     },
   });
-  let timer = setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const url = new URL(`chrome-extension://${o.extensionId}/connect.html`);
     url.searchParams.set("mcpRelayUrl", `ws://127.0.0.1:${server.port}${path}`);
@@ -429,6 +430,7 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
     url.searchParams.set("rech", JSON.stringify({ task: "leftovers" }));
     url.searchParams.set("token", o.token);
     await o.openPage(url.href);
+    timer ??= setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
     const { tabs, report } = await done;
     return { tabs: tabs.map(tab => shownTab(tab, mask)), report };
   } catch (error) {

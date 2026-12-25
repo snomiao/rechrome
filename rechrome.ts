@@ -1104,7 +1104,7 @@ export async function resolveGlobalProfile(
   return { email, entry };
 }
 
-async function findChromeUserDataDir(): Promise<string | null> {
+export async function findChromeUserDataDir(): Promise<string | null> {
   for (const statePath of CHROME_LOCAL_STATE_PATHS()) {
     if (!(await file(statePath).exists())) continue;
     return dirname(statePath);

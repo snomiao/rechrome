@@ -454,6 +454,31 @@ describe("leftoverTabs", () => {
     expect(await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: slow(600), timeoutMs: 300 })).toEqual({ tabs: [tab] });
     await expect(leftoverTabs({ extensionId: "a".repeat(32), token, openPage: slow(600), close: "all", answerMs: 100 })).rejects.toThrow("not done yet. It may still be closing tabs");
   });
+
+  test("the extension's time starts when its page is open: Chrome may take longer than that to open it", async () => {
+    const answers = extension({ leftovers: true }, (m, ws) => ws.send(JSON.stringify({ id: m.id, result: { tabs: [tab] } })));
+    const openPage = async (page: string) => { await Bun.sleep(400); answers(page); };
+    expect(await leftoverTabs({ extensionId: "a".repeat(32), token, openPage, timeoutMs: 200 })).toEqual({ tabs: [tab] });
+    // Over the link, the extension may have answered before that. Then it has its longer time already.
+    const early = extension({ leftovers: true }, (m, ws) => setTimeout(() => ws.send(JSON.stringify({ id: m.id, result: { tabs: [tab] } })), 600));
+    expect(await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: async page => { early(page); await Bun.sleep(200); }, timeoutMs: 200 })).toEqual({ tabs: [tab] });
+  });
+
+  test("a Chrome that quits while the page still opens is an error like any other", async () => {
+    const unhandled: unknown[] = [];
+    const note = (error: unknown) => { unhandled.push(error); };
+    process.on("unhandledRejection", note);
+    try {
+      const openPage = async (page: string) => {
+        const ws = new WebSocket(new URL(page).searchParams.get("mcpRelayUrl")!);
+        await new Promise(resolve => { ws.onopen = resolve; });
+        ws.close();
+        await Bun.sleep(200);
+      };
+      await expect(leftoverTabs({ extensionId: "a".repeat(32), token, openPage })).rejects.toThrow("the extension closed the connection");
+      expect(unhandled).toEqual([]);
+    } finally { process.off("unhandledRejection", note); }
+  });
 });
 
 // ---------- which sessions, and when ----------

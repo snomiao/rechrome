@@ -1,12 +1,12 @@
 // The daemon's end of the standing link, against a stand-in for the extension (daemonLink.ts in the fork).
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { ExtensionLinks, linkPort, signLink, type Link } from "./extension-link.ts";
 
 const TOKEN = "synthetic-token-of-profile-a";
-const ORIGIN = `chrome-extension://${"a".repeat(32)}`;
+const EXTENSION = "a".repeat(32), ORIGIN = `chrome-extension://${EXTENSION}`;
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
@@ -24,56 +24,75 @@ function startLinks(o: { file?: string; tokens?: string[]; port?: number } = {})
   return { links, file, lines, session: (token = TOKEN) => JSON.parse(links.forSession(token)!) as { opener: string; ticket: string; link: Link } };
 }
 
-/** What the extension does. `sign` and `origin` are there to do it wrong. */
-function connect(link: Link, o: { origin?: string; sign?: (nonces: string[]) => string; onOpen?: (url: string) => string | undefined; version?: string; onReload?: (version: string) => string | undefined } = {}) {
+/** A profile's folder, with what Chrome keeps there of the extension's storage. */
+function makeProfile() {
+  const folder = mkdtempSync(join(tmpdir(), "rprofile-")), log = join(folder, "Local Extension Settings", EXTENSION, "000003.log");
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }));
+  mkdirSync(join(log, ".."), { recursive: true });
+  writeFileSync(log, "what it had stored before");
+  return { folder, store: (text: string) => appendFileSync(log, `\x01\x09rechProof"${text}"`) };
+}
+
+type Reply = { error?: string; windowless?: boolean } | void;
+/** What the extension does, in this `profile`. `sign` and `origin` are there to do it wrong. */
+function connect(link: Link, o: { origin?: string; sign?: (nonces: string[]) => string; onOpen?: (url: string, firstWindow: boolean) => Reply | Promise<Reply>; version?: string; onReload?: (version: string) => Reply; profile?: ReturnType<typeof makeProfile> } = {}) {
   const ws = new WebSocket(link.url, { headers: { Origin: o.origin ?? ORIGIN } } as any);
   cleanups.push(() => ws.close());
   const mine = "nonce-of-the-extension";
-  const state = { ws, opened: [] as string[], daemonIsReal: undefined as boolean | undefined };
+  let theirs = "";
+  const state = { ws, ids: [] as number[], opened: [] as string[], proofs: 0, daemonIsReal: undefined as boolean | undefined };
   const up = new Promise<void>((resolve, reject) => {
     ws.onopen = () => ws.send(JSON.stringify({ method: "hello", params: { id: link.id, nonce: mine, version: o.version ?? "0.2.6", manifest: "0.2.7" } }));
     ws.onclose = e => reject(new Error(`closed ${e.code} ${e.reason}`));
     ws.onerror = () => {};
-    ws.onmessage = e => {
+    ws.onmessage = async e => {
       const m = JSON.parse(String(e.data));
       if (m.method === "hello") {
-        state.daemonIsReal = m.params.signature === signLink(link, "daemon", [mine, m.params.nonce]);
-        ws.send(JSON.stringify({ method: "ready", params: { signature: (o.sign ?? (nonces => signLink(link, "extension", nonces)))([m.params.nonce, mine]) } }));
+        theirs = m.params.nonce;
+        state.daemonIsReal = m.params.signature === signLink(link, "daemon", [mine, theirs]);
+        ws.send(JSON.stringify({ method: "ready", params: { signature: (o.sign ?? (nonces => signLink(link, "extension", nonces)))([theirs, mine]) } }));
         setTimeout(resolve, 50);
-      } else if (m.method === "open") {
-        state.opened.push(m.params.url);
-        const error = o.onOpen?.(m.params.url);
-        ws.send(JSON.stringify({ id: m.id, ...(error ? { error } : { result: {} }) }));
-      } else if (m.method === "reload") {
-        const error = o.onReload?.(m.params.version);
-        ws.send(JSON.stringify({ id: m.id, ...(error ? { error } : { result: {} }) }));
+        return;
       }
+      state.daemonIsReal &&= m.signature === signLink(link, "request", [mine, theirs, m.request]);
+      const { id, method, params } = JSON.parse(m.request);
+      state.ids.push(id);
+      let reply: Reply;
+      if (method === "open") {
+        reply = await o.onOpen?.(params.url, params.firstWindow);
+        if (!reply?.windowless) state.opened.push(params.url);
+      } else if (method === "prove") { state.proofs++; o.profile?.store(params.proof); }
+      else if (method === "reload") reply = o.onReload?.(params.version);
+      const { error, ...result } = reply ?? {};
+      ws.send(JSON.stringify({ id, ...(error ? { error } : { result }) }));
     };
   });
   up.catch(() => {});
   return Object.assign(state, { up });
 }
 
-const ask = async (opener: string, ticket: string, url = "chrome-extension://x/connect.html?mcpRelayUrl=1", { started, ...headers }: { started?: boolean; host?: string } = {}) => {
-  const res = await fetch(opener, { method: "POST", headers: { authorization: `Bearer ${ticket}`, ...headers }, body: JSON.stringify({ url, started }) });
+const NO = { opened: false, closed: false, windowless: false }, OPENED = { ...NO, opened: true }, CLOSED = { ...NO, closed: true }, WINDOWLESS = { ...NO, windowless: true };
+const ask = async (opener: string, ticket: string, url = "chrome-extension://x/connect.html?mcpRelayUrl=1", { host, ...more }: { started?: boolean; firstWindow?: boolean; folder?: string; host?: string } = {}) => {
+  const res = await fetch(opener, { method: "POST", headers: { authorization: `Bearer ${ticket}`, ...(host ? { host } : {}) }, body: JSON.stringify({ url, ...more }) });
   return res.ok ? await res.json() : res.status;
 };
 
 test("a session's process has the extension open its tab, or hears that it can't", async () => {
   const { links, session, lines } = startLinks();
   const { opener, ticket, link } = session();
-  expect(await ask(opener, ticket)).toEqual({ opened: false, closed: false });
+  expect(await ask(opener, ticket)).toEqual(NO);
   expect(links.status(TOKEN)).toBeUndefined();
 
-  const extension = connect(link, { onOpen: url => url.includes("fails") ? "No window" : undefined });
+  const extension = connect(link, { onOpen: url => url.includes("fails") ? { error: "No tab" } : undefined });
   await extension.up;
   expect(extension.daemonIsReal).toBe(true);
   expect(links.status(TOKEN)).toMatchObject({ version: "0.2.6", manifest: "0.2.7" });
-  expect(await ask(opener, ticket)).toEqual({ opened: true, closed: false });
-  expect(await ask(opener, ticket, "chrome-extension://x/connect.html?fails")).toEqual({ opened: false, closed: false });
+  expect(await ask(opener, ticket)).toEqual(OPENED);
+  expect(await ask(opener, ticket, "chrome-extension://x/connect.html?fails")).toEqual(NO);
   expect(await links.open(TOKEN, `chrome-extension://x/connect.html?own=1&token=${TOKEN}`)).toBe(true);
   expect(extension.opened.map(url => url.split("?")[1])).toEqual(["mcpRelayUrl=1", "fails=", "own=1"]);
-  expect(await ask(opener, ticket, "not an address")).toEqual({ opened: false, closed: false });
+  expect(extension.daemonIsReal).toBe(true);
+  expect(await ask(opener, ticket, "not an address")).toEqual(NO);
   // Another profile's session doesn't reach this one.
   expect(await links.open("another token", "chrome-extension://x/connect.html")).toBe(false);
   expect(extension.opened).toHaveLength(3);
@@ -86,7 +105,7 @@ test("when the link breaks while a session opens, nobody waits for the answer", 
   const extension = connect(link, { onOpen: () => void extension.ws.close() });
   await extension.up;
   const start = Date.now();
-  expect(await ask(opener, ticket)).toEqual({ opened: false, closed: false });
+  expect(await ask(opener, ticket)).toEqual(NO);
   expect(Date.now() - start).toBeLessThan(5_000);
 });
 
@@ -94,7 +113,7 @@ test("the extension reloads for a newer version, and sessions wait for the new o
   const { links, session } = startLinks();
   const { opener, ticket, link } = session();
   expect(await links.reload(TOKEN, "0.2.7")).toBe("it has no link");
-  const first = connect(link, { onReload: version => version === "0.2.7" ? undefined : "Version 0.2.7 is in the folder" });
+  const first = connect(link, { onReload: version => version === "0.2.7" ? undefined : { error: "Version 0.2.7 is in the folder" } });
   await first.up;
   expect(await links.reload(TOKEN, "0.2.8")).toBe("Version 0.2.7 is in the folder");
   expect(links.status(TOKEN)?.version).toBe("0.2.6");
@@ -102,11 +121,13 @@ test("the extension reloads for a newer version, and sessions wait for the new o
   // Not even one that opens before the extension has answered goes to the old one.
   const reloading = links.reload(TOKEN, "0.2.7"), opening = ask(opener, ticket);
   expect(await links.reload(TOKEN, "0.2.7")).toBe("it is reloading already");
+  expect(links.busy).toBe(true);
   await Bun.sleep(100);
   expect(links.status(TOKEN)).toBeUndefined();
   const later = connect(link, { version: "0.2.7" });
   expect(await reloading).toBeUndefined();
-  expect(await opening).toEqual({ opened: true, closed: false });
+  expect(await opening).toEqual(OPENED);
+  expect(links.busy).toBe(false);
   expect(first.opened).toEqual([]);
   expect(later.opened).toHaveLength(1);
 
@@ -169,13 +190,13 @@ test("a profile that isn't open: the session's process hears of it, has Chrome l
   await extension.up;
   extension.ws.close();
   await Bun.sleep(50);
-  expect(await ask(opener, ticket)).toEqual({ opened: false, closed: true });
+  expect(await ask(opener, ticket)).toEqual(CLOSED);
   expect([links.known(TOKEN), links.known("another token"), links.status(TOKEN)]).toEqual([true, false, undefined]);
 
   const asked = ask(opener, ticket, undefined, { started: true });
   await Bun.sleep(300);
   const again = connect(link);
-  expect(await asked).toEqual({ opened: true, closed: false });
+  expect(await asked).toEqual(OPENED);
   expect(again.opened).toHaveLength(1);
   again.ws.close();
   await Bun.sleep(50);
@@ -183,9 +204,65 @@ test("a profile that isn't open: the session's process hears of it, has Chrome l
   // Whoever can't start Chrome only waits a little, and doesn't give it up. After a start in vain it is not known anymore.
   expect(await links.open(TOKEN, "chrome-extension://x/connect.html")).toBe(false);
   expect(known()).toEqual([link.id]);
-  expect(await ask(opener, ticket, undefined, { started: true })).toEqual({ opened: false, closed: false });
+  expect(await ask(opener, ticket, undefined, { started: true })).toEqual(NO);
   expect(known()).toEqual([]);
-  expect(await ask(opener, ticket)).toEqual({ opened: false, closed: false });
+  expect(await ask(opener, ticket)).toEqual(NO);
+});
+
+test("a session gets the extension that runs in the folder of its profile, and no other", async () => {
+  const { links, session, lines } = startLinks(), { opener, ticket, link } = session();
+  const original = makeProfile(), copied = makeProfile(), other = makeProfile();
+  const extension = connect(link, { profile: original });
+  await extension.up;
+  // With the token of one profile and the folder of another, as with a wrong entry in the settings.
+  expect(await ask(opener, ticket, undefined, { folder: other.folder })).toEqual(NO);
+  expect(await links.open(TOKEN, "chrome-extension://x/connect.html", join(other.folder, "missing"))).toBe(false);
+  expect(lines.at(-1)).toContain("didn't show that it runs in the session's profile");
+  // The copy that is meant isn't running.
+  expect(await ask(opener, ticket, undefined, { folder: copied.folder })).toEqual(NO);
+  expect(extension.opened).toEqual([]);
+
+  const copy = connect(link, { profile: copied });
+  await copy.up;
+  for (const { folder } of [original, copied, copied]) expect(await ask(opener, ticket, undefined, { folder })).toEqual(OPENED);
+  expect(await links.open(TOKEN, "chrome-extension://x/connect.html", original.folder)).toBe(true);
+  expect([extension.opened.length, copy.opened.length]).toEqual([2, 2]);
+  // One proof is enough, as long as the link is up.
+  const proofs = extension.proofs;
+  expect(await ask(opener, ticket, undefined, { folder: original.folder })).toEqual(OPENED);
+  expect(extension.proofs).toBe(proofs);
+});
+
+test("an answer counts only from the extension that was asked", async () => {
+  const { session } = startLinks(), a = session(), b = session("synthetic-token-of-profile-b");
+  const other = connect(b.link);
+  const asked = connect(a.link, { onOpen: async () => {
+    other.ws.send(JSON.stringify({ id: asked.ids.at(-1), result: {} }));
+    await Bun.sleep(200);
+    return { error: "No tab" };
+  } });
+  await Promise.all([asked.up, other.up]);
+  expect(await ask(a.opener, a.ticket)).toEqual(NO);
+});
+
+test("a number that Chrome's log has in two pieces is asked for once more", async () => {
+  const { session } = startLinks(), { opener, ticket, link } = session(), profile = makeProfile(), { store } = profile;
+  profile.store = text => { profile.store = store; store(text.slice(0, 9) + "\0" + text.slice(9)); };
+  const extension = connect(link, { profile });
+  await extension.up;
+  expect(await ask(opener, ticket, undefined, { folder: profile.folder })).toEqual(OPENED);
+  expect(extension.proofs).toBe(2);
+});
+
+test("a profile without a window: the session's process hears of it, and says whether to open one", async () => {
+  const { links, session } = startLinks(), { opener, ticket, link } = session();
+  const extension = connect(link, { onOpen: (_url, firstWindow) => ({ windowless: !firstWindow }) });
+  await extension.up;
+  expect(await ask(opener, ticket)).toEqual(WINDOWLESS);
+  expect(await links.open(TOKEN, "chrome-extension://x/connect.html")).toBe(false);
+  expect(extension.opened).toEqual([]);
+  expect(await ask(opener, ticket, undefined, { firstWindow: true })).toEqual(OPENED);
+  expect(extension.opened).toHaveLength(1);
 });
 
 test("after a restart the same link works, and a session waits for it to come back", async () => {
@@ -204,10 +281,10 @@ test("after a restart the same link works, and a session waits for it to come ba
   const extension = connect(link);
   expect(await asked).toBe(true);
 
-  // A copy of the profile runs as well: which of the two is meant?
+  // A copy of the profile runs as well. A session that doesn't name its folder: which of the two is meant?
   const copy = connect(link);
   await copy.up;
-  expect(await ask(again.opener, again.ticket)).toEqual({ opened: false, closed: false });
+  expect(await ask(again.opener, again.ticket)).toEqual(NO);
   expect(second.links.status(TOKEN)).toBeUndefined();
   extension.ws.close();
   await Bun.sleep(50);

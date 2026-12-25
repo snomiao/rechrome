@@ -203,8 +203,8 @@ async function startHost(env: Record<string, string>, opts: { modern?: boolean; 
     await Bun.sleep(100);
   }
   const rech = async (...args: string[]) => {
-    // rech's own commands (session ...) take no --profile: the link names the profile.
-    const profile = args[0] === "session" ? [] : ["--profile", "qa"];
+    // rech's own commands (session ..., serve) take no --profile: the link names the profile.
+    const profile = ["session", "serve"].includes(args[0]!) ? [] : ["--profile", "qa"];
     const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...profile, ...args], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     return { code, stdout, stderr };
@@ -772,3 +772,13 @@ test("the extension hears about the background also when tabs stay open, and an 
   await run(["-s=seen", "open", "--fg", "https://c.test"]);
   expect(h.cli().filter(l => l.cmd === "open").at(-1)!.extension).toBeUndefined();
 }, 60_000);
+
+test("a second daemon that finds the port taken leaves the extensions' links to the first one", async () => {
+  const h = await startHost({});
+  const file = join(h.root, ".rechrome", "extension-link.json"), before = readFileSync(file, "utf8");
+  const { port } = JSON.parse(before);
+  expect((await fetch(`http://127.0.0.1:${port}/open`, { method: "POST" })).status).toBe(403); // it listens there
+  expect((await h.rech("serve")).code).not.toBe(0);
+  // The extensions know this one address.
+  expect(readFileSync(file, "utf8")).toBe(before);
+}, 30_000);
