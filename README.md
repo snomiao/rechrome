@@ -517,7 +517,7 @@ A session leaves alone what you are looking at. Its tabs open behind yours, and 
 - **At a terminal** on the computer Chrome runs on, `open`, `tab-new` and `tab-select` show their tab as before: you typed the command. `--bg` keeps it in the background. Scripts, AI agents and other computers get `--bg` by themselves. `RECH_BACKGROUND=1` makes it the default everywhere, `RECH_BACKGROUND=0` nowhere.
 - **Starting a session still brings Chrome to the front**, with rech's connect page. The extension puts your tab back at once, but if you were in another app, Chrome stays in front of it. This happens once per session, so keep one open instead of using a new `--isolate` for each command.
 - **When a page opens a new tab or window by itself**, from a link or for a sign-in, Chrome comes to the front as well. You get your tab back; a separate window stays in front.
-- It needs extension 0.2.5 or later, see the last point below on how to update it. With an older one, a new session still takes the front, and everything after that stays in the background.
+- It needs extension 0.2.5 or later: after an update, run `rech setup`, then press Reload at `chrome://extensions` in each profile. With an older one, a new session still takes the front, and everything after that stays in the background.
 
 ## Configuration
 
