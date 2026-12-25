@@ -88,7 +88,7 @@ A global install keeps itself up to date in the background; [Updates](#updates) 
 rech setup                 # or: rech setup you@example.com (same as --profile)
 ```
 
-Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. It then reads the extension token from the profile, checks the connection, and saves `RECHROME_URL`.
+Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. It then reads the extension token from the profile, checks the connection, and saves `RECHROME_URL`. After an update, run it again: it brings the extension's files in `~/.rechrome/extension` up to date and names the profiles in which to reload the extension.
 
 Check that everything is ready:
 
@@ -449,7 +449,7 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 
 - `--profile <selector>` / `[name]` — exact email, Chrome profile name, or folder (e.g. `"Profile 1"`), not menu numbers.
 - `--token <tok>` (or `RECH_TOKEN`) — supply the extension token explicitly for headless setups instead of auto-reading Chrome storage.
-- `--listen <local|lan|tailscale|IP>` — choose profile exposure up front (`local` is default and removes the profile from remote allowlists; multiple LAN IPs require an explicit IP; LAN binds the selected IP, not `0.0.0.0`).
+- `--listen <local|lan|tailscale|IP>` — choose profile exposure up front (multiple LAN IPs require an explicit IP; LAN binds the selected IP, not `0.0.0.0`). The profile is then reachable only there: it leaves the other scoped listeners. Without this option they stay as they are, and a new profile is local only.
 - `--prefix <path>` / `--port <1-65535>` — path-mounted scoped listener for a reverse proxy (`--prefix` defaults `--port` to management port + 1, i.e. `13776`).
 - `--yes` / `-y` — approve installing `oxmgr` globally (`bun i -g oxmgr` or `npm i -g oxmgr`; default prompt is No) without asking.
 
@@ -458,7 +458,7 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 **Platform & daemon commands:**
 
 - `rech serve` runs the daemon in the foreground; `rech serve daemon` registers/starts it under `oxmgr` (or `pm2` fallback) while keeping any client `RECHROME_URL`.
-- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
+- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. It is blue while all is well, amber when the daemon answers but rejects the key, red when it is not running, and grey before setup; its tooltip and menu say so in words. On macOS the menu bar shows the icon only. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
 - **macOS Full Disk Access**: launchd/oxmgr daemons need Full Disk Access for their `bun` binary to read `~/Library/Application Support/Google/Chrome` (or keep `rech serve` under a Terminal session). See [Keeping `rech serve` running on macOS](docs/macos-daemon.md) and [oxmgr env leak troubleshooting](docs/oxmgr-env-leak.md).
 - **Windows interactive desktop**: Chrome's extension bridge must share Chrome's interactive Windows session, not session 0. See [Windows desktop sessions](docs/windows-sessions.md).
 - **AI coding agent skills**: agents automating setup can use [rechrome setup skill](skills/rechrome-setup/SKILL.md) (macOS) or [Windows desktop UI skill](skills/windows-desktop-ui/SKILL.md). `rech setup` auto-detects Codex and Claude Code hints; override with `RECH_SETUP_AGENT=codex|claude|none`.
@@ -473,6 +473,9 @@ rechrome updates itself. Other machines and agents drive your signed-in Chrome t
 - **What you see:** once per check, after a command's own output, on stderr and only at a terminal: `rechrome 1.62.0 is available (this is 1.61.0). Update: bun add -g rechrome@latest`, or `rechrome 1.62.0 is installed; it runs from the next start (this is 1.61.0).`
 - **The daemon** (`rech serve`) checks the same way and writes each notice once to its log (`~/.rechrome/logs/`). It goes on running its version, and your sessions, until it is restarted (`oxmgr restart rechrome`, which leaves Chrome alone).
 - **A project's own copy** (a dependency in its `package.json`, `npx`, `bunx`, a checkout) is never touched and says nothing: the project's lockfile decides.
+
+- **The directory you run it in** never decides where an update comes from or what installs it. Registry, proxy, certificate and package manager settings count when they are your own (your shell, `~/.npmrc`), not when a `.env`, `.env.local` or `.npmrc` sets them, `~/.env.local` included. On macOS and Windows a `.env` file that names such a variable of yours stops updates there, and `rech upgrade` says which; run it from another directory. The daemon keeps this from `rech setup`: if its updates have stopped for that reason, set it up again from another directory, with `oxmgr` itself restarted from there too if it was first started in such a directory. The daemon runs in your home directory, so a `.env` or `.env.local` there that names such a variable (`PATH`, a proxy) stops its updates as well; keep those in your shell's settings instead.
+- **What else rech installs** (`oxmgr` in `rech setup`, WebRTC support on first use) follows the same rule. The daemon and the background helpers also take `BUN_OPTIONS` and `NODE_OPTIONS` only from your own environment.
 
 ```bash
 rech upgrade               # install the latest version now, with the package manager that installed rech
