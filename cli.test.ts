@@ -163,6 +163,12 @@ test("listener port, allow, deny, rotate-key and set", async () => {
   await expect(run(["listener", "set", "share"])).rejects.toThrow(/public-url/);
   expect(await run(["listener", "set", "share", "--uploads"])).toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: undefined, uploads: true }]]);
   expect(await run(["listener", "set", "share", "--no-uploads"])).toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: undefined, uploads: false }]]);
+  expect(await run(["listener", "set", "share", "--upload-types", "image/*,application/pdf", "--upload-types", "text/csv", "--upload-max-bytes", "25m"]))
+    .toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: undefined, uploadTypes: ["image/*", "application/pdf", "text/csv"], uploadMaxBytes: 25 * 1024 * 1024 }]]);
+  expect(await run(["listener", "set", "share", "--upload-types", "default", "--upload-max-bytes", "none"]))
+    .toEqual([["setListener", "share", { publicUrl: undefined, clearPublicUrl: undefined, uploadTypes: null, uploadMaxBytes: null }]]);
+  await expect(run(["listener", "set", "share", "--upload-types", "csv"])).rejects.toThrow(/--upload-types/);
+  await expect(run(["listener", "set", "share", "--upload-max-bytes", "lots"])).rejects.toThrow(/--upload-max-bytes/);
 });
 
 test("next steps are plain text with the port filled in, so any shell (cmd too) can paste them", () => {

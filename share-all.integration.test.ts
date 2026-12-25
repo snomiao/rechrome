@@ -11,7 +11,7 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
   const mgmtPort = reserve(), onePort = reserve();
   await mkdir(join(root, ".rechrome"));
   await mkdir(join(root, "secret-rules"));
-  for (const name of ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"])
+  for (const name of ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"])
     await copyFile(join(import.meta.dir, name), join(root, name));
   await symlink(join(import.meta.dir, "node_modules"), join(root, "node_modules"), "junction");
   // Stand-in playwright-cli: report the profile the host chose and the session it was given.
@@ -20,6 +20,12 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
     console.log('Profile: ' + process.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY + ' Session: ' + session);
     if (process.argv.includes('tab-list')) console.log('- 0: (current) [Page](https://example.com/form)');
     if (process.argv.includes('upload')) console.log('Uploaded ' + require('path').basename(process.argv[process.argv.indexOf('upload') + 1]));
+    if (process.argv.includes('run-code')) {
+      // A drop script: answer with the staged files it would hand the page.
+      const code = require('fs').readFileSync(process.argv[process.argv.indexOf('--filename') + 1], 'utf8');
+      const paths = JSON.parse(code.match(/const paths = (\\[.*\\]);/)?.[1] ?? '[]');
+      console.log('### Result\\n' + JSON.stringify('Hover over div#zone: droppable\\nDropped ' + paths.map(p => require('path').basename(p) + ':' + require('fs').readFileSync(p).length).join(',')));
+    }
     if (process.argv.includes('download-me')) {
       require('fs').mkdirSync('.playwright-cli', { recursive: true });
       require('fs').writeFileSync('.playwright-cli/download-report.csv', 'a,b\\n1,2\\n');
@@ -174,6 +180,18 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
     const on = await rech(["--profile", "qa", "upload", shot], clientEnv, client);
     expect(on.stdout).toContain("Uploaded shot.png");
     expect(on.stdout + on.stderr).not.toContain("rech-upload-");
+    // Any file type the client has, typed by its extension.
+    const report = join(client, "report.csv");
+    await writeFile(report, "id,name\n1,alpha\n");
+    expect((await rech(["--profile", "qa", "upload", report], clientEnv, client)).stdout).toContain("Uploaded report.csv");
+    // The host can narrow the types and cap the size; the refusal says what the listener takes.
+    expect((await rech(["listener", "set", "share-all", "--upload-types", "image/*", "--upload-max-bytes", "1m"], hostEnv)).stdout).toContain("share-all: uploads take image/*, up to 1048576 bytes each");
+    await Bun.sleep(1500); // the daemon reloads listeners.json about every second
+    const narrowed = await rech(["--profile", "qa", "upload", report], clientEnv, client);
+    expect(narrowed.code).not.toBe(0);
+    expect(narrowed.stdout + narrowed.stderr).toContain("Upload type text/csv is not allowed here; this listener takes image/*");
+    expect((await rech(["--profile", "qa", "upload", shot], clientEnv, client)).stdout).toContain("Uploaded shot.png");
+    expect((await rech(["listener", "set", "share-all", "--upload-types", "default", "--upload-max-bytes", "none"], hostEnv)).stdout).toContain("share-all: uploads take any file type");
     // --no-uploads turns them off, and the refusal says how to turn them back on.
     expect((await rech(["listener", "set", "share-all", "--no-uploads"], hostEnv)).stdout).toContain("uploads off");
     await Bun.sleep(1500); // the daemon reloads listeners.json about every second
@@ -185,6 +203,18 @@ test("share --all: one snapshot link, profiles picked on the host, never the man
     expect(bad.code).toBe(2);
     expect(bad.stderr).toContain("no such file");
     expect(bad.stderr).toContain("Usage: rech upload <file>");
+    // rech drop: several files over the same upload path, held on the host and dropped together.
+    await Bun.sleep(1500); // uploads were just turned back on
+    const second = join(client, "second.png");
+    await writeFile(second, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jI1sAAAAASUVORK5CYII=", "base64"));
+    const size = (await readFile(shot)).length;
+    const dropped = await rech(["--profile", "qa", "drop", "e17", shot, second], clientEnv, client);
+    expect(dropped.code).toBe(0);
+    expect(dropped.stdout).toContain(`Hover over div#zone: droppable\nDropped shot.png:${size},second.png:${size}`);
+    expect(dropped.stdout + dropped.stderr).not.toContain("rech-upload-");
+    const noTarget = await rech(["--profile", "qa", "drop", shot], clientEnv, client);
+    expect(noTarget.code).toBe(2);
+    expect(noTarget.stderr).toContain("Usage: rech drop <ref|selector> <file...>");
 
     // A browser download (any type) goes to the client, then is deleted on the host.
     const dl = await rech(["--profile", "qa", "click", "download-me"], clientEnv, client);

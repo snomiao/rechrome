@@ -50,7 +50,8 @@ function cliSpawns(source: string): string[] {
 }
 function allUseHelper(source: string): boolean {
   const calls = cliSpawns(source);
-  return calls.length >= 5 && calls.every(call => /env:\s*playwrightCliEnv\(/.test(call));
+  // Four sites: the probe, the open check, file commands, and cliClose (every daemon-made close).
+  return calls.length >= 4 && calls.every(call => /env:\s*playwrightCliEnv\(/.test(call));
 }
 
 test("every CLI spawn uses the shared environment; bypassing any site fails", () => {

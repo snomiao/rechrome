@@ -40,7 +40,7 @@ rechrome bundles a patched Playwright CLI built from [snomiao/playwright](https:
 - **Flags widen it.** `--eval` lets the link read page data and copy it out (copies survive a
   revoke). `--read-secrets` (covering `rech read-secret` and `rech read-storage`), `--read-cookies`,
   and `--read-headers` let credentials leave, so a signed-in session can keep working after you
-  revoke. Image uploads (`rech upload`) are on unless the host runs `rech listener set <listener> --no-uploads`.
+  revoke. File uploads (`rech upload`) are on unless the host runs `rech listener set <listener> --no-uploads`.
 - **Admin access and the local management listener reach the whole computer**: any code, any file,
   every profile. They use their own keys and never go into a share link
   ([details](#the-settings-window-or-the-settings-page)).
@@ -66,6 +66,7 @@ rechrome bundles a patched Playwright CLI built from [snomiao/playwright](https:
 | Site permission requests (location, notifications, camera, microphone) | Chrome's own prompt; rechrome can't answer it. What the profile already allows a site applies to whoever drives it |
 | HTTP basic-auth sign-in | Not supported yet: the page fails to load |
 | File pickers | `rech upload` |
+| Drag-and-drop zones | `rech drop` (hovers first, like a person dragging files in) |
 
 ## Tutorial
 
@@ -110,6 +111,8 @@ rech --isolate open https://accounts.example.com           # throwaway session p
 rech --isolate=login open https://accounts.example.com     # named isolated session (reused)
 rech --isolate=login fill-secret e12 --from-env PASSWORD
 rech session close login                                   # close it (rech session ls lists open ones)
+rech close                                                 # end this session; its tabs close with it
+rech session prune --idle 2h                               # close sessions unused for 2 hours, with their tabs
 ```
 
 - Any [playwright-cli](https://github.com/snomiao/playwright-cli) command works after `rech` (`rech pw --help` lists them all).
@@ -180,7 +183,7 @@ How WebRTC invites work:
 - **Peer-to-peer and end-to-end encrypted**: a signal server introduces the two machines, then traffic flows directly over a DTLS-bound AES-256-GCM DataChannel whose keys the signal server never sees. The first command after connecting spawns a detached loopback bridge (`~/.rechrome/bridges/`, idle exit after 15 minutes).
 - **Safe link preview**: opening an invite URL in a browser shows whether the host is online, the share expiry, invite state, allowed profiles, and open sessions without redeeming it. Only its **Connect** button redeems it, turning that browser into a device ([below](#let-an-online-agent-use-your-chrome)). The `#fragment` is never sent to the server or link-preview bots.
 - **Tokens and lifetimes**: `rech1_invite_…` is used up as devices redeem it (`--devices N`, default `1`; unused TTL defaults to `24h`). `rech1_reusable_…` (`--reusable`) lets multiple devices redeem until `--ttl` (default `7d`) or up to `--devices` (default `100`), or until rotated. Each redeemed machine stores its own `rech1_device_…` credential in `.rechrome/.env.local` (or `~/.rechrome/.env.local` with `rech connect --global`). WebRTC shares expire after `30d` by default unless renewed; LAN/Tailscale/HTTP shares default to `never`.
-- **Command scope**: WebRTC shares allow navigation, tabs, snapshots, screenshots, basic interactions, `fill-secret`, `record`, and image `upload` (no `eval`, `run-code`, `audio`, or host filesystem commands; see [Remote access](#remote-access)). If a share combines `--via <http-listener>,webrtc`, its exposure reflects the highest-exposure listener in `via`.
+- **Command scope**: WebRTC shares allow navigation, tabs, snapshots, screenshots, basic interactions, `fill-secret`, `record`, and file `upload` (no `eval`, `run-code`, `audio`, or host filesystem commands; see [Remote access](#remote-access)). If a share combines `--via <http-listener>,webrtc`, its exposure reflects the highest-exposure listener in `via`.
 - **NAT traversal and `node-datachannel`**: `node-datachannel` installs lazily on first use into `~/.rechrome/webrtc`. If a direct P2P path fails behind strict NAT, add TURN to a WebRTC listener (`--turn-env` keeps credentials out of shell history) or set `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` in the daemon's environment (Cloudflare TURN has a 1,000 GB/month free tier), or use `--tailscale`.
 
 ```bash
@@ -318,6 +321,7 @@ Opt-in widening flags on `rech listener set <name>`:
 - `--read-cookies` / `--no-read-cookies` — allow `rech read-cookie` (can extract `HttpOnly` session cookies).
 - `--read-headers` / `--no-read-headers` — allow `rech read-headers`.
 - `--uploads` / `--no-uploads` — enable or disable `rech upload` (on by default).
+- `--upload-types <types>` — narrow uploads to these media types (`image/*,application/pdf`; `default` restores any type). `--upload-max-bytes <size>` — a per-file limit (`25m`; `none` removes it).
 - `--host-upload-dir <dir>` / `--no-host-uploads` — allow `rech upload --host <path>` from named host directories (off by default).
 - `--keep-downloads` / `--no-keep-downloads` — also retain browser downloads/recordings on the host (off by default).
 - `--public-url <url>` / `--clear-public-url` — record or clear the external proxy URL.
@@ -366,9 +370,9 @@ rech read-headers --allow-domain app.example.com --seconds 10 --goto https://app
 
 ## Upload, download, record, and audio
 
-### Uploading images: `rech upload`
+### Uploading files: `rech upload`
 
-Upload a local image from the client machine (only bytes cross the network) to a file chooser, `<input type=file>` (even hidden), drag-and-drop zone, or paste editor:
+Upload a local file of any type (images, PDF, CSV, ZIP, JSON, video, ...) from the client machine (only bytes cross the network) to a file chooser, `<input type=file>` (even hidden), drag-and-drop zone, or paste editor:
 
 ```bash
 rech upload ./shot.png                     # open chooser, else the page's only file input
@@ -377,14 +381,33 @@ rech upload ./shot.png --into e42          # file input or button that opens the
 rech upload ./shot.png --into 'input#avatar'
 rech upload ./shot.png --drop e17          # drag-and-drop zone
 rech upload ./shot.png --paste e9          # paste target (default: focused element)
+rech upload ./report.csv --into e42        # any file type: text/csv from the extension
 rech upload --name shot.png < ./shot.png   # read bytes from stdin (--content-type overrides MIME)
+rech upload ./db.dump --content-type application/vnd.example.dump
 rech upload --host /Users/you/shots/a.png  # opt-in host file inside --host-upload-dir
 ```
 
-- **Allowed image types** include PNG, JPEG, GIF, WebP, and SVG stream over HTTP or WebRTC. The host validates magic bytes or UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`; the host never renders SVGs.
+- **Types**: the media type comes from the file extension (`application/octet-stream` when unknown) or `--content-type` (a bare `type/subtype`). Files stream in 512 KiB parts over HTTP or WebRTC. Types with a fixed signature must match it: PNG, JPEG, GIF, WebP (magic bytes), SVG (UTF-8 `<svg>` without `<!DOCTYPE`/`<!ENTITY`), PDF, ZIP-based formats (docx, xlsx, epub, ...) and gzip. The host never opens, renders or runs an uploaded file.
 - **Defaults & audit**: uploads are on for every listener (`--no-uploads` disables); each attempt writes an `upload:` JSON audit record (listener, profile, filename, size, SHA-256, mode, origin, result — never file bytes or URL paths/queries). Temporary files (`0700` dir, `0600` file) are deleted immediately after upload.
 - For a native chooser or file input, the host keeps a private copy while the browser session is live so the form can read it later. Disconnected sessions’ copies are eligible for cleanup after an hour. Paste and drop stream the file into browser-owned storage.
-- Listeners can narrow `uploads` in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/png", "image/jpeg"], "hostDirs": ["/path"] }` to set a per-file byte limit and allowed types.
+- Listeners can narrow `uploads` with `rech listener set <listener> --upload-types image/*,application/pdf --upload-max-bytes 2m`, or in `~/.rechrome/listeners.json` with `{ "maxBytes": 2097152, "contentTypes": ["image/*", "application/pdf"], "hostDirs": ["/path"] }`. With a narrowed list, the file name's extension must also name an allowed type, since a browser file input types the file by its name.
+- Files already on the host (`--host`, inside a `--host-upload-dir`) stay **images only** unless `contentTypes` lists more types (`*/*` for any), so a directory shared for screenshots doesn't start letting every other file in it leave the host.
+
+### Dropping files: `rech drop`
+
+Drag one or more local files onto a drag-and-drop zone the way a person would: rechrome hovers first, reports how the page reacts, and drops only where a browser would.
+
+```bash
+rech drop e17 ./report.png                 # hover, then drop (one file)
+rech drop '#zone' ./a.png ./b.png          # several files in one drop
+rech drop e17 ./a.png --probe              # hover and leave: is it droppable? (exit 1 if not)
+rech drop e17 ./a.png --force              # drop on the target itself even if the hover wasn't accepted
+```
+
+- **Hover first**: `dragenter`, then `dragover` at the target's centre on whatever element is topmost there. An overlay the page shows on `dragenter` takes the drag, just as it would under a real pointer. The drag carries typed `File`s and allows every effect, with `dropEffect` starting at `copy` as in a desktop file drag.
+- **Feedback** (printed): whether `dragover` was canceled, the `dropEffect` the page chose (`none` means it refuses, as dropzones do for a file type they won't take), an element covering the target, an overlay that appeared, and what changed on the page while hovering (added elements, changed classes or attributes).
+- **Drop** follows only when the hover was accepted (a browser drops nowhere else), then `drop` is dispatched on the same element. Otherwise rechrome sends `dragleave` and exits 1; `--force` drops on the target itself anyway. `--probe` (alias `--dry-run`) always leaves with `dragleave`, and sends only each file's name, type and size, never its bytes.
+- Files travel exactly as with `rech upload` (same types, signature checks, listener on/off and limits, audit per file); up to 32 per drop. `rech upload <file> --drop <ref>` is the same hover-first drop of one file.
 
 ### Downloading files
 
@@ -442,8 +465,8 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 **Platform & daemon commands:**
 
 - `rech serve` runs the daemon in the foreground; `rech serve daemon` registers/starts it under `oxmgr` (or `pm2` fallback) while keeping any client `RECHROME_URL`.
-- On a share created with `--approve`, each new device waits for the host. While a request is pending, the tray icon alternates between blue and its usual health color. Open **Connection requests**, match the share, device name and ID, then choose **Approve** or **Deny**. Approval lasts for that device. Denying it invalidates its device link and keeps a spent single-use invite spent.
-- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
+- On a share created with `--approve`, each new device waits for the host. While a request is pending, the tray icon alternates between green and its usual color. Open **Connection requests**, match the share, device name and ID, then choose **Approve** or **Deny**. Approval lasts for that device. Denying it invalidates its device link and keeps a spent single-use invite spent.
+- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. It is blue while all is well, amber when the daemon answers but rejects the key, red when it is not running, and grey before setup; its tooltip and menu say so in words. On macOS the menu bar shows the icon only. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
 - **macOS Full Disk Access**: launchd/oxmgr daemons need Full Disk Access for their `bun` binary to read `~/Library/Application Support/Google/Chrome` (or keep `rech serve` under a Terminal session). See [Keeping `rech serve` running on macOS](docs/macos-daemon.md) and [oxmgr env leak troubleshooting](docs/oxmgr-env-leak.md).
 - **Windows interactive desktop**: Chrome's extension bridge must share Chrome's interactive Windows session, not session 0. See [Windows desktop sessions](docs/windows-sessions.md).
 - **AI coding agent skills**: agents automating setup can use [rechrome setup skill](skills/rechrome-setup/SKILL.md) (macOS) or [Windows desktop UI skill](skills/windows-desktop-ui/SKILL.md). `rech setup` auto-detects Codex and Claude Code hints; override with `RECH_SETUP_AGENT=codex|claude|none`.
@@ -458,6 +481,8 @@ rechrome updates itself. Other machines and agents drive your signed-in Chrome t
 - **What you see:** once per check, after a command's own output, on stderr and only at a terminal: `rechrome 1.62.0 is available (this is 1.61.0). Update: bun add -g rechrome@latest`, or `rechrome 1.62.0 is installed; it runs from the next start (this is 1.61.0).`
 - **The daemon** (`rech serve`) checks the same way and writes each notice once to its log (`~/.rechrome/logs/`). It goes on running its version, and your sessions, until it is restarted (`oxmgr restart rechrome`, which leaves Chrome alone).
 - **A project's own copy** (a dependency in its `package.json`, `npx`, `bunx`, a checkout) is never touched and says nothing: the project's lockfile decides.
+
+- **The directory you run it in** never decides where an update comes from or what installs it. Registry, proxy, certificate and package manager settings count when they are your own (your shell, `~/.npmrc`), not when a `.env`, `.env.local` or `.npmrc` sets them, `~/.env.local` included. On macOS and Windows a `.env` file that names such a variable of yours stops updates there, and `rech upgrade` says which; run it from another directory. The daemon keeps this from `rech setup`: set it up again from another directory if its updates have stopped for that reason.
 
 ```bash
 rech upgrade               # install the latest version now, with the package manager that installed rech
@@ -482,6 +507,8 @@ Each rech, daemon and bridge says which rechrome it runs and which protocol it s
 - `RECH_IDENTITY=branch` restores `<remote>/tree/<branch>` keying; `RECH_IDENTITY=cwd` keys on the exact directory.
 - `-s=<name>` opens a named sub-session within the project; `--isolate` / `--isolated` opens a throwaway session (`iso-<hex>`, reaped after 15 minutes idle, configurable via `RECH_ISOLATE_TTL_MS`); `--isolate=<name>` / `--isolated=<name>` reuses a named isolated session (`iso_<name>`) until `rech session close <name>`.
 - Note that an isolated session is still a tab group inside the same Chrome profile (sharing cookies and logins), so scoped listeners still enforce command restrictions there.
+- **Ending a session closes its tabs.** `rech close`, `rech session close`, `rech session prune`, the idle reaper and a revoked share each close the tabs in that session's own tab group first; tabs in other sessions and your own tabs are never touched. Without this, Chrome kept every ended session's tabs open (ungrouped), so long-running automation piled up tabs and renderer memory. `rech close --keep-tabs` leaves them open. On Windows and Linux, where closing Chrome's last window quits it, the session's last tab stays on `about:blank` unless another session holds a Chrome window open (`RECH_CLOSE_TABS`).
+- **Idle sessions**: bare `--isolate` sessions are closed after 15 minutes without a command; other sessions stay until closed unless the daemon sets `RECH_SESSION_TTL` (e.g. `24h`). An idle close leaves a tab you are looking at (the active tab of a window on screen) and tries again later. `rech session prune [--idle <duration>] [--dry-run]` closes this link's sessions unused for that long (default `1h`).
 - Share devices get sessions namespaced by share and device; `rech session ls` lists sessions for the current link.
 
 ## Configuration
@@ -536,7 +563,9 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `RECH_ICE_SERVERS` | JSON array of STUN/TURN servers replacing the built-in public STUN servers | Built-in public STUN |
 | `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN` | Host Cloudflare TURN credentials for short-lived ICE servers | — |
 | `RECH_BRIDGE_IDLE_MS` | Detached WebRTC bridge idle exit timeout (ms) | `900000` (15 min) |
-| `RECH_ISOLATE_TTL_MS` | Idle TTL (ms) for bare `--isolate` sessions | `900000` (15 min) |
+| `RECH_ISOLATE_TTL_MS` | Idle TTL for bare `--isolate` sessions (ms, or `90s`/`15m`/`24h`; `0` never) | `900000` (15 min) |
+| `RECH_SESSION_TTL` | Idle TTL for every other session (ms, or `90s`/`15m`/`24h`; `0` never) | `0` (kept until closed) |
+| `RECH_CLOSE_TABS` | What ending a session does to its tabs: `auto`, `all`, `keep-last` (one stays on `about:blank`), `off` (leave them open) | `auto` (all; off macOS the last one stays when no other session holds Chrome open) |
 | `RECH_DAEMON_MANAGER`, `RECH_OXMGR` | Force `oxmgr` or `pm2`, or specify `oxmgr` binary path | `oxmgr` (POSIX) / auto |
 | `RECH_SERVE_MANAGED`, `RECH_SERVE_IDLE_TIMEOUT_MS` | `RECH_SERVE_MANAGED=1` disables orphan idle exit; timeout ms (`0` disables) | `300000` (5 min) |
 | `RECH_SESSION_CLOSE_TIMEOUTS`, `RECH_WATCHDOG_TIMEOUTS` | Consecutive relay timeouts before closing session / exiting daemon | `2` / `3` |

@@ -272,9 +272,9 @@ export function sessionSocketCandidates(socketRoot: string, session: string): st
  * Read `socketPath` from `<baseDaemonDir>/<16-hex workspaceHash>/<session>.session` written by
  * cliDaemon (including Windows named pipes `\\.\pipe\pw-...`, which do not appear in socketRoot).
  */
-export function daemonSessionSockets(session: string, env: Record<string, string | undefined> = process.env): string[] {
+function daemonBaseDirs(env: Record<string, string | undefined>): string[] {
   const home = env.HOME || env.USERPROFILE || homedir();
-  const bases = env.PLAYWRIGHT_DAEMON_SESSION_DIR
+  return env.PLAYWRIGHT_DAEMON_SESSION_DIR
     ? [env.PLAYWRIGHT_DAEMON_SESSION_DIR]
     : process.platform === "win32"
     ? [...new Set([
@@ -284,6 +284,24 @@ export function daemonSessionSockets(session: string, env: Record<string, string
     : process.platform === "darwin"
     ? [join(home, "Library", "Caches", "ms-playwright", "daemon")]
     : [join(env.XDG_CACHE_HOME || join(home, ".cache"), "ms-playwright", "daemon")];
+}
+
+/** Every session with a cliDaemon session file (`<base>/<16-hex workspaceHash>/<session>.session`). */
+export function daemonSessionNames(env: Record<string, string | undefined> = process.env): string[] {
+  const out: string[] = [];
+  for (const base of daemonBaseDirs(env)) {
+    let hashes: string[] = [];
+    try { hashes = readdirSync(base); } catch { continue; }
+    for (const h of hashes) {
+      if (!/^[0-9a-f]{16}$/.test(h)) continue;
+      try { for (const f of readdirSync(join(base, h))) if (f.endsWith(".session")) out.push(f.slice(0, -8)); } catch {}
+    }
+  }
+  return [...new Set(out)];
+}
+
+export function daemonSessionSockets(session: string, env: Record<string, string | undefined> = process.env): string[] {
+  const bases = daemonBaseDirs(env);
   const out: string[] = [];
   for (const base of bases) {
     let hashes: string[] = [];

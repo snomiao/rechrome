@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { editorWire, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
-import { uploadParts, UPLOAD_USAGE, type UploadPayload } from "./scoped-upload.ts";
+import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
@@ -15,6 +15,7 @@ import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAG
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
+import { parseDurationMs } from "./session-tabs.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
@@ -31,7 +32,7 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { packageRoot, upgrade, versionAt } from "./updates.mjs";
+import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
 export const DEFAULT_PORT = 13775;
@@ -164,6 +165,11 @@ const bunLoaded = bunAutoloadedKeys(process.env,
     .map(name => { try { return readFileSync(join(process.cwd(), name), "utf8"); } catch { return ""; } }));
 const inheritedEnvKeys = new Set(Object.keys(process.env).filter(key => !bunLoaded.has(key)));
 
+// What a process manager is started with: this process's environment as Bun.spawn hands it on by
+// itself, without the files loaded below (docs/oxmgr-env-leak.md: the manager keeps what it gets,
+// and gives it to everything it runs), but with UPDATES_ENV, which Bun.spawn leaves out.
+const managerEnv: Record<string, string | undefined> = { ...markEnv() };
+
 /** Where RECHROME_URL came from: "environment", an env file's path, or undefined when unset. */
 export let rechromeUrlSource: string | undefined;
 
@@ -198,6 +204,8 @@ export async function loadNearestEnv(extraFallbacks: string[] = [GLOBAL_ENV_FILE
     await applyFile(join(d, ".env.local"));
   }
   for (const f of extraFallbacks) await applyFile(f);
+  // Says in UPDATES_ENV which update settings are a file's, for the processes started from here.
+  markEnv();
 }
 
 async function loadEnv() {
@@ -2478,6 +2486,18 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${UPLOAD_USAGE}`);
       process.exit(2);
     }
+  } else if (args.find(a => !/^-s=[a-zA-Z0-9_-]{1,64}$/.test(a)) === "drop") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(DROP_USAGE); process.exit(0); }
+    try {
+      // The files are read here and go over the upload path (mode drop); several share one batch.
+      for await (const packet of dropParts(args)) {
+        uploadResult = await callServe(url, packet.args, overrideEnv, identity, false, packet.upload);
+        if (uploadResult.status !== 0) break;
+      }
+    } catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${DROP_USAGE}`);
+      process.exit(2);
+    }
   }
   const served = uploadResult ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret);
   // The daemon already masks the value; this is a second line of defence for an older daemon.
@@ -2852,7 +2872,7 @@ let _oxmgrVersion: string | null | undefined;
 function oxmgrVersion(bin: string): string | null {
   if (_oxmgrVersion !== undefined) return _oxmgrVersion;
   try {
-    const p = Bun.spawnSync([bin, "--version"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+    const p = Bun.spawnSync([bin, "--version"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
     const m = /(\d+\.\d+\.\d+[^\s]*)/.exec(p.stdout?.toString() ?? "");
     _oxmgrVersion = m ? m[1]! : null;
   } catch {
@@ -2889,7 +2909,7 @@ function findWorkingOxmgr(): string | null {
   ].filter((p): p is string => !!p && existsSync(p));
   const works = (p: string) => {
     try {
-      const r = Bun.spawnSync([p, "--version"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+      const r = Bun.spawnSync([p, "--version"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
       if (r.exitCode !== 0) return false;
       const m = /(\d+\.\d+\.\d+[^\s]*)/.exec(r.stdout?.toString() ?? "");
       _oxmgrVersion = m ? m[1]! : null;
@@ -2924,7 +2944,8 @@ function daemonManager(): DaemonManager {
 // Spawn the resolved process manager by its absolute path (Bun.which). `env` is
 // merged over process.env for the child: pm2 captures the CLI's environment for
 // the managed process (it has no per-var flag like oxmgr's --env), so install
-// passes daemon env this way.
+// passes daemon env this way. Either way UPDATES_ENV goes along (updates.mjs), so
+// that the managed serve takes no update setting from a project's file.
 async function runPm(mgr: DaemonManager, args: string[], env?: Record<string, string>): Promise<number> {
   // A .cmd/.bat shim runs through cmd.exe, which treats & | < > ^ in an argument as syntax
   // (e.g. the &s in a RECHROME_URL passed with --env): fail clearly instead of mangling it.
@@ -2934,7 +2955,7 @@ async function runPm(mgr: DaemonManager, args: string[], env?: Record<string, st
     stdout: "inherit",
     stderr: "inherit",
     windowsHide: true, // no console-window flash for the manager child on Windows
-    ...(env ? { env: { ...process.env, ...env } } : {}),
+    env: env ? { ...markEnv(), ...env } : managerEnv,
   });
   await proc.exited;
   return proc.exitCode ?? 1;
@@ -2951,7 +2972,7 @@ async function oxmgrEnsureAutostart(mgr: DaemonManager): Promise<void> {
   let alreadyInstalled = false;
   try {
     alreadyInstalled =
-      Bun.spawnSync([mgr.bin, "service", "status"], { stdout: "ignore", stderr: "ignore", windowsHide: true }).exitCode === 0;
+      Bun.spawnSync([mgr.bin, "service", "status"], { env: managerEnv, stdout: "ignore", stderr: "ignore", windowsHide: true }).exitCode === 0;
   } catch { /* treat a probe failure as not-installed and attempt install */ }
   if (alreadyInstalled) return;
   await runPm(mgr, ["service", "install"]);
@@ -2968,10 +2989,21 @@ export function isPm2Resurrect(command: string, bin: string): boolean {
   return exe === bin.replaceAll("/", "\\").toLowerCase() || /^pm2(?:\.exe|\.cmd|\.bat)?$/.test(exe);
 }
 
+/**
+ * What a service definition that sets HOME and PATH from `env` must say with them: UPDATES_ENV,
+ * where an env file may have set one. `?` stops that daemon's updates until it is set up again
+ * from elsewhere. Only these: no other variable of the definition steers an update.
+ */
+export function serviceMark(env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const names = [...(env.UPDATES_ENV ?? "").matchAll(/(?<!\S)[-?](HOME|USERPROFILE|PATH)(?!\S)/gi)].map(m => m[1]!);
+  return names.length ? { UPDATES_ENV: names.map(name => `?${name}`).join(" ") } : {};
+}
+
 export function pm2LogonScript(bin: string, env = process.env): string {
   // Preserve the pm2 home/PATH used by install, including npm and Bun shims.
   const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
-  return `$env:PM2_HOME=${quote(env.PM2_HOME || join(HOME, ".pm2"))}; $env:PATH=${quote(env.PATH || "")}; & ${quote(bin)} resurrect; exit $LASTEXITCODE`;
+  const mark = serviceMark(env).UPDATES_ENV;
+  return `${mark ? `$env:UPDATES_ENV=${quote(mark)}; ` : ""}$env:PM2_HOME=${quote(env.PM2_HOME || join(HOME, ".pm2"))}; $env:PATH=${quote(env.PATH || "")}; & ${quote(bin)} resurrect; exit $LASTEXITCODE`;
 }
 
 const PM2_LOGON_SCRIPT = join(RECH_DIR, "pm2-logon.ps1");
@@ -3018,7 +3050,7 @@ export function pm2WindowsAutostart(bin: string, install = false, run: RegistryR
 // Capture the process-manager's process list as text (oxmgr `list` / pm2 `jlist`).
 // Match a name in it with listsProcess, not a substring test.
 async function pmList(mgr: DaemonManager = daemonManager()): Promise<string> {
-  const proc = Bun.spawn([mgr.bin, mgr.id === "pm2" ? "jlist" : "list"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+  const proc = Bun.spawn([mgr.bin, mgr.id === "pm2" ? "jlist" : "list"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
   return await new Response(proc.stdout).text();
 }
 
@@ -3162,6 +3194,7 @@ export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: 
     PWMCP_TEST_CONNECTION_TIMEOUT: process.env.PWMCP_TEST_CONNECTION_TIMEOUT || "30000",
     PLAYWRIGHT_CLI: resolvedPlaywrightCli,
     RECH_SERVE_MANAGED: "1", // the manager restarts it; never idle-self-exit (see serve.ts)
+    ...serviceMark(markEnv()),
   };
   if (process.env.RECH_HOST) daemonEnv.RECH_HOST = process.env.RECH_HOST;
   if (isReadable(process.env.RECH_TLS_CERT)) daemonEnv.RECH_TLS_CERT = process.env.RECH_TLS_CERT!;
@@ -3862,14 +3895,14 @@ async function rotateKey(name: string): Promise<void> {
   console.log(`New key for ${name}; URLs carrying the old key stop working now. Print new ones with: rech share <profile> --listener ${name}`);
 }
 
-async function setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void> {
+async function setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; uploadTypes?: string[] | null; uploadMaxBytes?: number | null; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void> {
   const config = await requireListeners();
   let listener = config.listeners.find(l => l.name === name);
   if (!listener) throw new Error(`Unknown listener "${name}". See rech listener ls.`);
   if (opts.publicUrl !== undefined || opts.clearPublicUrl) listener = setPublicUrl(config, name, opts.clearPublicUrl ? null : opts.publicUrl ?? null);
   if (opts.uploads !== undefined) {
     if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: uploads are always on there.`);
-    // {} = the defaults (every supported image type, the full size cap); hand-tuned limits stay.
+    // {} = the defaults (any file type the link holder sends, no size cap); hand-tuned limits stay.
     if (opts.uploads) listener.uploads = listener.uploads || {}; else listener.uploads = false;
   }
   if (opts.hostUploadDirs?.length || opts.noHostUploads) {
@@ -3878,6 +3911,15 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
     const policy = listener.uploads ?? {};
     if (opts.noHostUploads) delete policy.hostDirs;
     else policy.hostDirs = [...new Set([...(policy.hostDirs ?? []), ...opts.hostUploadDirs!.map(d => realpathSync(resolve(d)))])];
+    listener.uploads = policy;
+  }
+  if (opts.uploadTypes !== undefined || opts.uploadMaxBytes !== undefined) {
+    if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: its uploads take any file type at any size.`);
+    if (listener.uploads === false) throw new Error(`Uploads are off on "${name}"; turn them on first: rech listener set ${name} --uploads`);
+    const policy = listener.uploads ?? {};
+    if (opts.uploadTypes === null) delete policy.contentTypes; else if (opts.uploadTypes) policy.contentTypes = opts.uploadTypes;
+    if (opts.uploadMaxBytes === null) delete policy.maxBytes; else if (opts.uploadMaxBytes !== undefined) policy.maxBytes = opts.uploadMaxBytes;
+    validateUploadPolicy(policy);
     listener.uploads = policy;
   }
   if (opts.readSecrets !== undefined) {
@@ -3908,7 +3950,8 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
     const dirs = (listener.uploads || {}).hostDirs;
     console.log(dirs?.length ? `${name}: host-path uploads allowed from ${dirs.join(", ")} (rech upload --host <path>; each is logged)` : `${name}: host-path uploads off`);
   }
-  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; images${(listener.uploads && listener.uploads.maxBytes) ? " up to " + listener.uploads.maxBytes + " bytes" : ", no configured size limit"})` : `${name}: uploads off`);
+  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; ${describeUploadPolicy(listener.uploads)})` : `${name}: uploads off`);
+  else if (opts.uploadTypes !== undefined || opts.uploadMaxBytes !== undefined) console.log(`${name}: uploads take ${describeUploadPolicy(listener.uploads)}`);
 }
 
 const hideKey = (url: string) => url.replace(/([#&?]key=)[^&]*/, "$1…");
@@ -5163,10 +5206,13 @@ async function resolveSessionName(url: string, name: string): Promise<string> {
   return pickSessionName(name, known);
 }
 
-async function sessionCommand(action: string, name?: string): Promise<void> {
+async function sessionCommand(action: string, name?: string, opts: { idle?: string; dryRun?: boolean } = {}): Promise<void> {
   const raw = process.env[ENV_KEY];
   if (!raw) throw new Error(notConnectedMessage());
+  if (action === "prune" && name) throw new Error("rech session prune closes every idle session; to close one: rech session close <name>");
+  const idleMs = action === "prune" ? parseDurationMs(opts.idle ?? "1h") : 0;
   const url = await transportUrl(raw);
+  if (action === "prune") return pruneSessions(url, idleMs, opts.idle ?? "1h", !!opts.dryRun);
   if (action === "close") {
     if (!name) throw new Error("Which session? rech session close <name>   (see rech session ls)");
     // A named isolated session closes by its --isolate name too (`login` for iso_login).
@@ -5179,6 +5225,24 @@ async function sessionCommand(action: string, name?: string): Promise<void> {
   for (const s of body.sessions) rows.push([s.session, s.profile ?? "-", s.client ?? "-", versionCell(s.version), fmtDate(s.lastUsed), s.live ? "open" : "closed"]);
   printTable(rows);
   console.log(`\nUse one: rech -s=<session> open https://example.com (an ${NAMED_ISO_PREFIX}<name> session: rech --isolate=<name> …) · close it: rech session close <session>`);
+}
+
+/** `rech session prune`: the host closes this link's sessions idle at least `idleMs`, with their tabs. */
+async function pruneSessions(url: string, idleMs: number, idleText: string, dryRun: boolean): Promise<void> {
+  const res = await fetch(serviceUrl(url, "sessions/prune"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${parseUrl(url).key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ idleMs, dryRun }),
+    signal: AbortSignal.timeout(300_000), // each session's tabs close one at a time
+  });
+  const body = await res.json().catch(() => null) as { pruned?: SessionRow[]; stderr?: string } | null;
+  if (!res.ok || !Array.isArray(body?.pruned)) throw new Error(body?.stderr?.trim() || `The host can't prune sessions (HTTP ${res.status}); it may run an older rech.`);
+  if (!body.pruned.length) { console.log(`No open sessions unused for ${idleText} or more.`); return; }
+  const rows = [["SESSION", "PROFILE", "CLIENT", "LAST USED"]];
+  for (const s of body.pruned) rows.push([s.session, s.profile ?? "-", s.client ?? "-", fmtDate(s.lastUsed)]);
+  printTable(rows);
+  const n = `${body.pruned.length} session${body.pruned.length === 1 ? "" : "s"}`;
+  console.log(dryRun ? `\nWould close ${n} and their tabs. Run it without --dry-run to close them.` : `\nClosed ${n} and their tabs.`);
 }
 
 async function signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void> {
@@ -5450,7 +5514,7 @@ export type RechHandlers = {
   allowListener(name: string, profiles: string[]): Promise<void>;
   denyListener(name: string, profiles: string[]): Promise<void>;
   rotateKey(name: string): Promise<void>;
-  setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void>;
+  setListener(name: string, opts: { publicUrl?: string; clearPublicUrl?: boolean; uploads?: boolean; uploadTypes?: string[] | null; uploadMaxBytes?: number | null; hostUploadDirs?: string[]; noHostUploads?: boolean; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; evalCode?: boolean }): Promise<void>;
   setup(opts: SetupOptions): Promise<void>;
   tray(action?: string, shareId?: string, deviceId?: string): Promise<void>;
   provisionProfile(name: string, opts: { headed: boolean; experimental: boolean }): Promise<void>;
@@ -5459,7 +5523,7 @@ export type RechHandlers = {
   shareList(): Promise<void>;
   shareDevices(name: string, remove?: string): Promise<void>;
   shareEdit(action: string, name: string, args: string[], opts?: { expires?: string }): Promise<void>;
-  session(action: string, name?: string): Promise<void>;
+  session(action: string, name?: string, opts?: { idle?: string; dryRun?: boolean }): Promise<void>;
   signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void>;
   bridge(): Promise<void>;
   clientDaemon(): Promise<void>;
@@ -5482,9 +5546,10 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
   rech [--profile <p>] [--isolate[=<name>]] <browser-command> [args]
       open, goto, click, fill, screenshot, eval, tab-list…  (\`rech pw --help\` lists all)
       --profile <p>  as another registered profile (email, name or folder); put it first
-      --isolate      in a throwaway session (a new one per command)
+      --isolate      in a throwaway session (a new one per command; closed after 15 idle minutes)
       --isolate=<n>  in the named isolated session <n>: made on first use, reused by later
                      commands (same tabs, same page) until \`rech session close <n>\`
+  rech close [--keep-tabs]   end this session; its tabs close with it unless --keep-tabs
   rech fill-secret <ref> --from-env VAR | --totp-from-env VAR [--env-file f] [--allow-domain '*.example.com']
                      type a password / TOTP code without it reaching argv, logs or output
   rech read-secret <ref> --allow-domain <host> | <vault command>
@@ -5681,7 +5746,9 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
         .positional("name", { type: "string", demandOption: true })
         .option("public-url", { type: "string", requiresArg: true, describe: "e.g. https://host.example.ts.net/rechrome/" })
         .option("clear-public-url", { type: "boolean", conflicts: "public-url" })
-        .option("uploads", { type: "boolean", describe: "Uploads of images the link holder sends (rech upload) are on by default; --no-uploads turns them off" })
+        .option("uploads", { type: "boolean", describe: "Uploads of files the link holder sends (rech upload) are on by default; --no-uploads turns them off" })
+        .option("upload-types", { type: "string", array: true, requiresArg: true, describe: "Narrow uploads to these media types, comma-separated or repeated (image/*,application/pdf; */* also lets --host-upload-dir files of any type out). 'default' restores the default: any type the link holder sends, images only from --host-upload-dir" })
+        .option("upload-max-bytes", { type: "string", requiresArg: true, describe: "Per-file upload limit in bytes, or with a k/m/g (KiB/MiB/GiB) suffix such as 25m; 'none' removes it" })
         .option("host-upload-dir", { type: "string", array: true, requiresArg: true, describe: "Off by default. Also let links upload files already on this host, from inside this directory (rech upload --host <path>); repeatable" })
         .option("read-secrets", { type: "boolean", describe: "Off by default. Let this listener's links copy any field's value (saved passwords too) or localStorage/sessionStorage value (app tokens) into a pipe (rech read-secret, read-storage): only for links you trust with those accounts. --no-read-secrets turns it off" })
         .option("read-cookies", { type: "boolean", describe: "Off by default. Let this listener's links copy any cookie, HttpOnly session cookies too (rech read-cookie): enough to take over the profiles' signed-in sessions, so only for links you trust with those accounts. --no-read-cookies turns it off" })
@@ -5689,8 +5756,8 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
         .option("eval", { type: "boolean", describe: "Off by default. Allow JavaScript in browser pages: clients can read page data and act as signed-in accounts. Does not grant host-process run-code, raw CDP or CLI overrides. --no-eval turns it off" })
         .option("keep-downloads", { type: "boolean", describe: "Off by default: browser downloads go to the client, then are deleted here. --keep-downloads also keeps them on this host" })
         .option("host-uploads", { type: "boolean", describe: "--no-host-uploads turns host-path uploads off again" })
-        .check(a => a.publicUrl !== undefined || a.clearPublicUrl || a.uploads !== undefined || a.hostUploadDir?.length || a.hostUploads === false || a.readSecrets !== undefined || a.readCookies !== undefined || a.readHeaders !== undefined || a.keepDownloads !== undefined || a.eval !== undefined ? true : "Pass --public-url <url>, --clear-public-url, --uploads/--no-uploads, --host-upload-dir/--no-host-uploads, --read-secrets/--read-cookies/--read-headers, --eval/--no-eval, or --keep-downloads"),
-        a => handlers.setListener(a.name, { publicUrl: a.publicUrl, clearPublicUrl: a.clearPublicUrl, ...(a.uploads !== undefined ? { uploads: a.uploads } : {}), ...(a.hostUploadDir?.length ? { hostUploadDirs: a.hostUploadDir as string[] } : {}), ...(a.hostUploads === false ? { noHostUploads: true } : {}), ...(a.readSecrets !== undefined ? { readSecrets: a.readSecrets } : {}), ...(a.readCookies !== undefined ? { readCookies: a.readCookies } : {}), ...(a.readHeaders !== undefined ? { readHeaders: a.readHeaders } : {}), ...(a.keepDownloads !== undefined ? { keepDownloads: a.keepDownloads } : {}), ...(a.eval !== undefined ? { evalCode: a.eval } : {}) }))
+        .check(a => a.publicUrl !== undefined || a.clearPublicUrl || a.uploads !== undefined || a.uploadTypes?.length || a.uploadMaxBytes !== undefined || a.hostUploadDir?.length || a.hostUploads === false || a.readSecrets !== undefined || a.readCookies !== undefined || a.readHeaders !== undefined || a.keepDownloads !== undefined || a.eval !== undefined ? true : "Pass --public-url <url>, --clear-public-url, --uploads/--no-uploads, --upload-types, --upload-max-bytes, --host-upload-dir/--no-host-uploads, --read-secrets/--read-cookies/--read-headers, --eval/--no-eval, or --keep-downloads"),
+        a => handlers.setListener(a.name, { publicUrl: a.publicUrl, clearPublicUrl: a.clearPublicUrl, ...(a.uploads !== undefined ? { uploads: a.uploads } : {}), ...(a.uploadTypes?.length ? { uploadTypes: parseUploadTypes(a.uploadTypes as string[]) } : {}), ...(a.uploadMaxBytes !== undefined ? { uploadMaxBytes: parseByteSize(a.uploadMaxBytes) } : {}), ...(a.hostUploadDir?.length ? { hostUploadDirs: a.hostUploadDir as string[] } : {}), ...(a.hostUploads === false ? { noHostUploads: true } : {}), ...(a.readSecrets !== undefined ? { readSecrets: a.readSecrets } : {}), ...(a.readCookies !== undefined ? { readCookies: a.readCookies } : {}), ...(a.readHeaders !== undefined ? { readHeaders: a.readHeaders } : {}), ...(a.keepDownloads !== undefined ? { keepDownloads: a.keepDownloads } : {}), ...(a.eval !== undefined ? { evalCode: a.eval } : {}) }))
       .command("port [name]", "Print a listener's port (for a proxy command)", y => y.positional("name", { type: "string" }),
         a => handlers.listenerPort(a.name))
       .command("rotate-key <name>", "Give a listener a new key (old URLs stop working)", y => y.positional("name", { type: "string", demandOption: true }),
@@ -5698,10 +5765,12 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .command("remove <name>", "Remove a listener", y => y.positional("name", { type: "string", demandOption: true }),
         a => handlers.removeListener(a.name))
       .demandCommand(1).strict())
-    .command(["session [action] [name]", "sessions [action] [name]"], "This link's browser sessions on the host: ls (default) | close <name> (also an --isolate=<name> session)", y => y
-      .positional("action", { type: "string", choices: ["ls", "list", "close"], default: "ls" })
-      .positional("name", { type: "string", describe: "With close: the session (as `rech session ls` shows it)" }),
-      a => handlers.session(a.action === "list" ? "ls" : a.action!, a.name))
+    .command(["session [action] [name]", "sessions [action] [name]"], "This link's browser sessions on the host: ls (default) | close <name> (also an --isolate=<name> session) | prune (close idle ones, with their tabs)", y => y
+      .positional("action", { type: "string", choices: ["ls", "list", "close", "prune"], default: "ls" })
+      .positional("name", { type: "string", describe: "With close: the session (as `rech session ls` shows it)" })
+      .option("idle", { type: "string", requiresArg: true, describe: "With prune: close sessions unused for this long (default 1h; 90s, 15m, 2d, 0 = every session)" })
+      .option("dry-run", { type: "boolean", describe: "With prune: only list the sessions it would close" }),
+      a => a.action === "prune" ? handlers.session("prune", a.name, { idle: a.idle, dryRun: a.dryRun }) : handlers.session(a.action === "list" ? "ls" : a.action!, a.name))
     .command("signal [action]", "Run a WebRTC signal server for your own shares (see docs/signal-selfhost.md)", y => y
       .positional("action", { type: "string", choices: ["serve"], default: "serve" })
       .option("host", { type: "string", requiresArg: true, describe: "Address to bind (default 127.0.0.1; put HTTPS in front)" })

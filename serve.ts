@@ -39,11 +39,12 @@ import {
   rechromeVersion,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { sessionSocketCandidates, daemonSessionSockets, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
 import { PROTOCOL, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
+import { closeSessionTabs, describeCloseTabs, envDurationMs, idleSessions, isRechSession, keepLastTab, sessionDisplayName, sessionOfSocket, tabPolicy, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, type CloseTabsReport } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -73,18 +74,33 @@ export function shortClientLabel(raw: string): string {
   return label.slice(0, MAX_GROUP_LABEL_LEN);
 }
 
-// --isolate sessions (`rech --isolate ...` -> `-s=iso-<rand>`) are throwaway, single-flow
-// buckets. We reap them on an idle TTL so an OAuth/login drive can't leak an orphaned browser
-// context. A TTL (not close-on-exit-per-command) is required because the flows are multi-step
-// (open -> click -> consent): closing after each command would break them. The reaper runs the
-// CLI's `close` for the specific iso session only — it never touches the user's other sessions
-// or quits Chrome.
-const ISO_SESSION_TTL_MS = Number(process.env.RECH_ISOLATE_TTL_MS) || 15 * 60_000;
-const ISO_REAP_INTERVAL_MS = 60_000;
-const isoLastUsed = new Map<string, number>();
+// Idle sessions are reaped on a TTL (#183): a client that stops sending commands (it finished or
+// crashed) never closes its session, and every session holds tabs in the user's Chrome. Bare
+// --isolate sessions (`rech --isolate ...` -> `-s=iso-<rand>`) are throwaway and go after 15 idle
+// minutes. Every other session is kept until closed unless the daemon opts in (RECH_SESSION_TTL).
+// A TTL (not close-on-exit-per-command) is required because flows are multi-step (open -> click
+// -> consent). Reaping closes the session's own tabs (session-tabs.ts), then runs the CLI's
+// `close` for that session only — it never touches the user's other tabs or sessions, or quits Chrome.
+const ISO_SESSION_TTL_MS = envDurationMs(process.env.RECH_ISOLATE_TTL_MS, ISO_SESSION_TTL_DEFAULT_MS);
+const SESSION_TTL_MS = envDurationMs(process.env.RECH_SESSION_TTL ?? process.env.RECH_SESSION_TTL_MS, SESSION_TTL_DEFAULT_MS);
+const REAP_INTERVAL_MS = envDurationMs(process.env.RECH_REAP_INTERVAL_MS, 60_000) || 60_000;
+// Last command per live session (namespaced), for the reaper. Not capped like sessionOwners:
+// an entry goes when its session ends.
+const sessionActivity = new Map<string, number>();
+// /run commands in flight per session: never reaped mid-command.
+const sessionBusy = new Map<string, number>();
+// The Chrome each session drives (its user-data dir, "" for the default Chrome), so closing one
+// session's last tab can tell whether another session holds a window of that same Chrome open.
+const sessionBrowser = new Map<string, string>();
+const TAB_POLICY = tabPolicy();
 
 export function isIsoSession(namespacedSession: string): boolean {
   return /(?:^|-)iso-[0-9a-f]+$/.test(namespacedSession);
+}
+
+/** The idle TTL of a session (0: never reaped). */
+export function sessionTtlMs(namespacedSession: string, ttl = { iso: ISO_SESSION_TTL_MS, other: SESSION_TTL_MS }): number {
+  return isIsoSession(namespacedSession) ? ttl.iso : ttl.other;
 }
 
 // --- Relay health / self-heal ---------------------------------------------------------
@@ -281,42 +297,42 @@ export function tmpSocketRoot(env = playwrightCliEnv()): string {
   return join(env.PLAYWRIGHT_SOCKETS_DIR || join(env.TMPDIR || tmpdir(), `pw-${userHash}`), "cli");
 }
 
-// On startup, adopt any iso-* sessions a previous daemon left behind so they still get reaped
-// (in-memory tracking alone would miss pre-restart orphans). Best-effort: a mis-derived session
-// just yields a harmless no-op `close`. Socket files are named with the session as their prefix.
-function adoptOrphanedIsoSessions(): void {
-  try {
-    const root = tmpSocketRoot();
-    for (const f of readdirSync(root)) {
-      const sess = f.endsWith(".sock") ? f.slice(0, -5) : "";
-      if (isIsoSession(sess) && !isoLastUsed.has(sess)) {
-        isoLastUsed.set(sess, Date.now());
-        log(`adopted orphaned isolated session for reaping: ${sess}`);
-      }
-    }
-  } catch {
-    // socket dir may not exist yet — nothing to adopt
-  }
+/**
+ * Rech's sessions that have a cliDaemon: `<workspace hash>-<session>.sock` files in the sockets
+ * folder, or on Windows (named pipes, which aren't files there) the CLI's session files. Only
+ * names rech makes: both folders are shared with any other playwright-cli use on the machine.
+ */
+export function liveRechSessions(root = tmpSocketRoot(), opts: { platform?: string; env?: Record<string, string | undefined> } = {}): Set<string> {
+  const names: string[] = [];
+  try { for (const f of readdirSync(root)) { const s = sessionOfSocket(f); if (s) names.push(s); } } catch {}
+  if ((opts.platform ?? process.platform) === "win32") names.push(...daemonSessionNames(opts.env));
+  return new Set(names.filter(isRechSession));
 }
 
-function reapIdleIsoSessions(bin: string, binArgs: string[], workDir: string): void {
-  const now = Date.now();
-  for (const [sess, last] of isoLastUsed) {
-    if (now - last < ISO_SESSION_TTL_MS) continue;
-    isoLastUsed.delete(sess);
-    try {
-      Bun.spawn([bin, ...binArgs, "close", `-s=${sess}`], {
-        cwd: workDir,
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
-        env: playwrightCliEnv(),
-      });
-      log(`reaped idle isolated session (idle ${Math.round((now - last) / 1000)}s): ${sess}`);
-    } catch (e) {
-      log(`reap failed for ${sess}: ${e}`);
-    }
+/** Whether the session's cliDaemon answers a connection (within a second). */
+function sessionAnswers(session: string): Promise<boolean> {
+  const paths = [...new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)])];
+  return paths.reduce<Promise<boolean>>(async (found, path) => (await found) || new Promise<boolean>(resolve => {
+    const socket = createConnection({ path });
+    const finish = (ok: boolean) => { socket.destroy(); resolve(ok); };
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    socket.setTimeout(1000, () => finish(false));
+  }), Promise.resolve(false));
+}
+
+/** The CLI's `close` for one session, awaited (with a cap) so the reaper goes one at a time. */
+async function cliClose(session: string, cwd: string): Promise<void> {
+  const [bin, ...binArgs] = playwrightCliArgv();
+  try {
+    const proc = Bun.spawn([bin, ...binArgs, "close", `-s=${session}`], {
+      cwd, stdin: "ignore", stdout: "ignore", stderr: "ignore",
+      windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
+      env: playwrightCliEnv(),
+    });
+    await Promise.race([proc.exited, Bun.sleep(20_000).then(() => proc.kill())]);
+  } catch (e) {
+    log(`close failed for ${session}: ${e}`);
   }
 }
 
@@ -731,13 +747,6 @@ export async function serve() {
     }
   }
 
-  // Reap idle --isolate sessions so single-shot OAuth/login drives don't leak browser contexts.
-  adoptOrphanedIsoSessions();
-  setInterval(() => {
-    const [bin, ...binArgs] = playwrightCliArgv();
-    reapIdleIsoSessions(bin, binArgs, workDir);
-  }, ISO_REAP_INTERVAL_MS);
-
   const listenHost = process.env.RECH_HOST || "127.0.0.1";
   const canRead = (p?: string) => { try { accessSync(p!, fsConstants.R_OK); return true; } catch { return false; } };
   const certPath = canRead(process.env.RECH_TLS_CERT) ? process.env.RECH_TLS_CERT : undefined;
@@ -832,9 +841,86 @@ export async function serve() {
     const keys = profiles === "*" ? Object.keys(registry) : profiles;
     return keys.map(k => ({ key: k, name: cache[registry[k]?.profileDir ?? ""]?.name ?? "", registered: !!registry[k] }));
   };
-  const liveSessions = () => {
-    try { return new Set(readdirSync(tmpSocketRoot()).filter(f => f.endsWith(".sock")).map(f => f.slice(0, -5))); } catch { return new Set<string>(); }
+  // Sockets are named `<workspace hash>-<session>.sock`: the bare file name never matched a session.
+  const liveSessions = () => liveRechSessions();
+
+  // Ending a session (#183): close the tabs it drives in the user's Chrome first (session-tabs.ts),
+  // then the CLI's `close`. Every way the daemon ends a session goes through here; a client's own
+  // `rech close` closes the tabs the same way and then runs as a normal command (see /run).
+  const ending = new Map<string, Promise<boolean>>();
+  const deferredNoted = new Set<string>();
+  const closeTabsOf = async (session: string, cwd: string, opts: { reap?: boolean; timeoutMs?: number } = {}): Promise<CloseTabsReport | undefined> => {
+    if (TAB_POLICY === "off") return undefined;
+    // Off macOS the last tab stays unless another live session, known to be on the same Chrome,
+    // holds a window of it open (keepLastTab).
+    let otherLive = false;
+    if (TAB_POLICY === "auto" && process.platform !== "darwin" && sessionBrowser.has(session)) {
+      for (const other of liveSessions()) {
+        if (other === session || ending.has(other) || sessionBrowser.get(other) !== sessionBrowser.get(session)) continue;
+        if (await sessionAnswers(other)) { otherLive = true; break; }
+      }
+    }
+    const keepLast = keepLastTab({ policy: TAB_POLICY, platform: process.platform, otherLiveOnSameBrowser: otherLive });
+    return await closeSessionTabs({ socketRoot: tmpSocketRoot(), session, cwd, keepLast, skipVisible: !!opts.reap, timeoutMs: opts.timeoutMs });
   };
+  /**
+   * End a session the daemon (or `rech session prune`) decided to end. Resolves false when an
+   * idle reap is put off: a tab is on screen, or its last tab was kept to keep Chrome open.
+   * A /run for the session waits for this to finish first.
+   */
+  const endSession = (session: string, why: string, opts: { reap?: boolean; timeoutMs?: number } = {}): Promise<boolean> => {
+    // One end at a time per session. An explicit end that comes in during an idle reap waits for
+    // it, and still closes the session when the reap put it off (a tab on screen).
+    const previous = ending.get(session);
+    const run = (async () => {
+      if (previous) { const ended = await previous.catch(() => false); if (ended || opts.reap) return ended; }
+      let tabs: CloseTabsReport | undefined;
+      try { tabs = await closeTabsOf(session, workDir, opts); }
+      catch (error) { log(`${why}: could not close the tabs of session ${session}, they may stay open: ${String(error instanceof Error ? error.message : error).split("\n")[0]}`); }
+      if (opts.reap && tabs && (tabs.visible || tabs.blanked)) {
+        if (!deferredNoted.has(session)) log(`${why}: keeping session ${session} for now (${describeCloseTabs(tabs)})`);
+        deferredNoted.add(session);
+        return false;
+      }
+      await cliClose(session, workDir);
+      sessionActivity.delete(session);
+      sessionBrowser.delete(session);
+      deferredNoted.delete(session);
+      log(`${why}: closed session ${session}${tabs?.total ? ` (${describeCloseTabs(tabs)})` : ""}`);
+      return true;
+    })();
+    ending.set(session, run);
+    return run.finally(() => { if (ending.get(session) === run) ending.delete(session); });
+  };
+  // Sessions a previous daemon left running: listed (`rech session ls`) and reaped like any other.
+  {
+    const now = Date.now();
+    const found = [...liveSessions()].filter(s => !sessionActivity.has(s));
+    for (const s of found) {
+      sessionActivity.set(s, now);
+      if (!sessionOwners.has(s)) sessionOwners.set(s, { owner: "", label: "(before a restart)", name: sessionDisplayName(s), lastUsed: now });
+    }
+    if (found.length) log(`found ${found.length} browser session(s) from before this daemon started; idle ones are closed after ${ISO_SESSION_TTL_MS ? `${Math.round(ISO_SESSION_TTL_MS / 60_000)} min (--isolate)` : "never (--isolate)"} / ${SESSION_TTL_MS ? `${Math.round(SESSION_TTL_MS / 60_000)} min (others)` : "never (others)"}`);
+  }
+  let reaperRunning = false;
+  setInterval(async () => {
+    if (reaperRunning) return;
+    reaperRunning = true;
+    try {
+      const now = Date.now();
+      const busy = (s: string) => (sessionBusy.get(s) ?? 0) > 0 || recordings.has(s) || ending.has(s);
+      // Forget sessions that ended on their own (no cliDaemon for 10 minutes).
+      const live = liveSessions();
+      for (const [s, last] of sessionActivity) if (!live.has(s) && now - last > 10 * 60_000 && !busy(s)) { sessionActivity.delete(s); sessionBrowser.delete(s); }
+      for (const session of idleSessions(sessionActivity, now, s => sessionTtlMs(s), busy)) {
+        if (busy(session)) continue; // a command came in while an earlier one was being reaped
+        const idle = Math.round((now - (sessionActivity.get(session) ?? now)) / 1000);
+        await endSession(session, `reaper (${isIsoSession(session) ? "--isolate session " : ""}idle ${idle < 120 ? `${idle}s` : `${Math.round(idle / 60)} min`})`, { reap: true });
+      }
+    } catch (error) {
+      log(`reaper: ${error instanceof Error ? error.message : String(error)}`);
+    } finally { reaperRunning = false; }
+  }, REAP_INTERVAL_MS);
 
   // What the management API (manage-api.ts) needs from this daemon. `management` is the listener
   // the request came in on; UI remote control runs through it like a local client would.
@@ -864,9 +950,7 @@ export async function serve() {
     closeSession: id => {
       if (!sessionOwners.has(id) && !liveSessions().has(id)) return false;
       sessionOwners.delete(id);
-      const [bin, ...binArgs] = playwrightCliArgv();
-      try { Bun.spawn([bin, ...binArgs, "close", `-s=${id}`], { cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true, env: playwrightCliEnv() }); } catch {}
-      log(`closed session ${id} from the web UI`);
+      void endSession(id, "from the web UI");
       return true;
     },
     run: async (profile, session, args) => {
@@ -1001,6 +1085,30 @@ export async function serve() {
         return Response.json({ sessions: rows, ...versionFields(ownVersion) });
       }
 
+      // `rech session prune`: close this link's sessions idle at least `idleMs` (the same sessions
+      // /sessions lists), with their tabs. `dryRun` only says which.
+      if (reqUrl.pathname === "/sessions/prune" && req.method === "POST") {
+        const denied = authCheck(req, key);
+        if (denied) return denied;
+        const body = await req.json().catch(() => null) as { idleMs?: unknown; dryRun?: unknown } | null;
+        const idleMs = typeof body?.idleMs === "number" && Number.isFinite(body.idleMs) && body.idleMs >= 0 ? body.idleMs : 3_600_000;
+        const dryRun = body?.dryRun === true;
+        const live = liveSessions();
+        const all = listener.profiles === "*" && !cred;
+        const now = Date.now();
+        const picked = [...sessionOwners.entries()]
+          .map(([session, o]) => ({ session, o, last: Math.max(o.lastUsed, sessionActivity.get(session) ?? 0) }))
+          .filter(({ session, o, last }) => (all || o.owner === owner) && live.has(session) && now - last >= idleMs
+            && !(sessionBusy.get(session) ?? 0) && !recordings.has(session))
+          .sort((a, b) => a.last - b.last);
+        const pruned = [];
+        for (const { session, o, last } of picked) {
+          if (!dryRun && !await endSession(session, "rech session prune")) continue;
+          pruned.push({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: last });
+        }
+        return Response.json({ pruned, dryRun, idleMs, ...versionFields(ownVersion) });
+      }
+
       // Serve files from output dir
       if (reqUrl.pathname.startsWith("/files/")) {
         const denied = authCheck(req, key);
@@ -1101,6 +1209,8 @@ export async function serve() {
         ...(cred?.kind === "device" ? { auth: "device" as const, share: { id: cred.share.id, label: cred.share.label }, device: { id: cred.device.id, name: cred.device.name } } : { auth: "listener" as const }),
       };
       let typedValues: string[] = [];
+      let busySession: string | undefined; // counted in sessionBusy until this command is answered
+      let sessionEnded = false; // a `close`: don't track the session after it
       // Typed text never reaches the log or the audit trail, even inside an error message.
       const maskTyped = (text: string) => typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text);
       try {
@@ -1220,8 +1330,15 @@ export async function serve() {
       noteClientVersion(client, !cred && canManage(listener));
       if (cred?.kind === "device" && client.version) noteDeviceVersion(cred, client.version);
       if (sessionOwners.size > 512) sessionOwners.delete(sessionOwners.keys().next().value!);
-      if (isIsoSession(namespacedSession)) isoLastUsed.set(namespacedSession, nowMs);
-      else noteSession(namespacedSession, nowMs); // for the deep health probe to target
+      sessionActivity.set(namespacedSession, nowMs); // for the idle reaper
+      deferredNoted.delete(namespacedSession);
+      if (!isIsoSession(namespacedSession)) noteSession(namespacedSession, nowMs); // for the deep health probe to target
+      busySession = namespacedSession;
+      sessionBusy.set(namespacedSession, (sessionBusy.get(namespacedSession) ?? 0) + 1);
+      // A command for a session the daemon is closing right now waits until it's closed, then
+      // starts afresh (an `open` makes a new one) instead of racing the close.
+      const closing = ending.get(namespacedSession);
+      if (closing) { log(`session ${namespacedSession} is being closed; the command waits for that`); await closing; }
 
       // daemonInstall bakes PLAYWRIGHT_CLI into the daemon env; resolvePlaywrightCli() is the
       // fallback for a standalone `serve` (it re-runs the same env > fork > @playwright/cli > legacy chain).
@@ -1443,6 +1560,7 @@ export async function serve() {
           log(`profile resolved: "${passthroughEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY}" → "${resolved}"`);
         passthroughEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY = resolved;
       }
+      sessionBrowser.set(namespacedSession, passthroughEnv.PLAYWRIGHT_MCP_USER_DATA_DIR || "");
 
       // Never fall back silently: without extension credentials (a registered profile) or a managed
       // user-data dir, `open` would launch a separate headless browser with a throwaway profile —
@@ -1532,7 +1650,9 @@ export async function serve() {
           policy: listener.uploads === false ? undefined : listener.uploads ?? {}, payload: body.upload, args: filteredArgs,
           audit: event => {
             log(`upload: ${JSON.stringify({ listener: listener.name, profile: scopedProfile ?? body.identity?.profile ?? null, ...event })}`);
-            rec.upload = { name: event.name, size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
+            // A multi-file drop audits each file; the entry keeps the first and names the others.
+            if (rec.upload) rec.detail = `${rec.detail ? rec.detail + ", " : "same drop: "}${event.name}`;
+            else rec.upload = { name: event.name, ...(event.contentType ? { contentType: event.contentType } : {}), size: event.size, sha256: event.sha256, ...(event.mode ? { mode: event.mode } : {}) };
             if (event.origin) rec.url = event.origin;
             if (event.result === "rejected") rec.result = "refused";
           },
@@ -1553,6 +1673,27 @@ export async function serve() {
             }
           }
         } catch {}
+      }
+
+      // `close` ends the session: first close the tabs it drives in the user's Chrome, or the
+      // extension only ungroups them and they stay open for good (#183). --keep-tabs leaves them.
+      let closedTabs: CloseTabsReport | undefined;
+      let tabsNote = "";
+      if (filteredArgs[0] === "close") {
+        const keep = filteredArgs.indexOf("--keep-tabs");
+        if (keep > 0) filteredArgs.splice(keep, 1);
+        else {
+          try { closedTabs = await closeTabsOf(namespacedSession, runWorkDir); }
+          catch (error) {
+            const why = String(error instanceof Error ? error.message : error).split("\n")[0];
+            tabsNote = `[rech] ${why}; they may stay open\n`;
+            log(`close: ${namespacedSession}: ${why}`);
+          }
+          if (closedTabs?.total) log(`close: ${namespacedSession}: ${describeCloseTabs(closedTabs)}`);
+        }
+        sessionActivity.delete(namespacedSession);
+        sessionBrowser.delete(namespacedSession);
+        sessionEnded = true;
       }
 
       const commandStartedAt = Date.now();
@@ -1623,6 +1764,12 @@ export async function serve() {
       stdout = maskPasswordLines(secretMasker.mask(stdout));
       stderr = maskPasswordLines(secretMasker.mask(stderr));
       if (withheld) { stdout = withholdSnapshots(stdout, withheld); stderr = withholdSnapshots(stderr, withheld); }
+      if (closedTabs?.total) {
+        // Closing its last tab already ended the session, so the CLI found it gone.
+        stdout = stdout.replace(/^Browser '([^']*)' is not open\.?$/m, "Browser '$1' closed");
+        stdout = `${stdout.replace(/\n*$/, "\n")}[rech] ${describeCloseTabs(closedTabs)}\n`;
+      }
+      if (tabsNote) stderr = tabsNote + stderr;
       log(`exit: ${status}${stdout.trim() ? ` | ${maskTyped(stdout.trim()).slice(0, 200)}` : ""}`);
       rec.url = pageUrlOf(rawOutput) ?? rec.url;
 
@@ -1637,13 +1784,10 @@ export async function serve() {
         log(`timeout: session=${namespacedSession} sessionStreak=${streak} globalStreak=${consecutiveTimeouts}`);
         if (streak >= SESSION_CLOSE_TIMEOUTS) {
           log(`session ${namespacedSession} wedged (${streak} consecutive timeouts) — closing so the next command respawns a clean cliDaemon`);
-          try {
-            Bun.spawn([bin, ...binArgs, "close", `-s=${namespacedSession}`], {
-              cwd: runWorkDir, stdin: "ignore", stdout: "ignore", stderr: "ignore",
-              windowsHide: true,
-              env: playwrightCliEnv(),
-            });
-          } catch {}
+          // Its tabs get a short try (a wedged relay often can't close them either), unless the
+          // watchdog below is about to restart the daemon: then the close starts right away.
+          if (consecutiveTimeouts >= WATCHDOG_TIMEOUTS) void cliClose(namespacedSession, runWorkDir);
+          else void endSession(namespacedSession, "wedged", { timeoutMs: 5_000 });
           sessionTimeouts.delete(namespacedSession);
         }
         if (consecutiveTimeouts >= WATCHDOG_TIMEOUTS) {
@@ -1749,7 +1893,16 @@ export async function serve() {
       } catch (error) {
         audit({ ...rec, result: "error", reason: maskTyped(error instanceof Error ? error.message : String(error)).split("\n")[0], ms: Date.now() - started });
         throw error;
-      } finally { runsInFlight.delete(running); runDone(); }
+      } finally {
+        runsInFlight.delete(running); runDone();
+        if (busySession) {
+          const n = (sessionBusy.get(busySession) ?? 1) - 1;
+          if (n > 0) sessionBusy.set(busySession, n); else sessionBusy.delete(busySession);
+          // Idle counts from the end of the last command. Set again even when a reap ended the
+          // session meanwhile: this command may have opened a new one.
+          if (!sessionEnded) sessionActivity.set(busySession, Date.now());
+        }
+      }
   };
   // Every /run answer says which rechrome answered it (peer-version.ts), so a CLI of another
   // version can say how to bring the two in line.
@@ -2033,13 +2186,9 @@ export async function serve() {
     shares = next;
     appliedShares = fingerprint;
     // A revoked share or a removed device loses its browser sessions too.
-    if (dropped.length) {
-      const [bin, ...binArgs] = playwrightCliArgv();
-      for (const [session, o] of dropped) {
-        sessionOwners.delete(session);
-        try { Bun.spawn([bin, ...binArgs, "close", `-s=${session}`], { cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true, env: playwrightCliEnv() }); } catch {}
-        log(`closed session ${session} of ${o.label}: its share was revoked or its device removed`);
-      }
+    for (const [session, o] of dropped) {
+      sessionOwners.delete(session);
+      void endSession(session, `${o.label}'s share was revoked or its device removed`);
     }
     // One room per share credential on each WebRTC listener the share names.
     const creds = webrtcCredentials(next, now, rtcListeners(listenerConfig).map(l => l.name));
