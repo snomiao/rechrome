@@ -3517,9 +3517,10 @@ function findChromiumForTesting(preferredRevision: string | null = relayChromium
             try { apps = readdirSync(appsDir).filter(a => a.endsWith(".app")); } catch {}
             return apps.map(a => join(appsDir, a, "Contents/MacOS", a.replace(/\.app$/, "")));
           })
+        // "chrome-linux64", "chrome-win64": Chrome for Testing, which Playwright installs on x64.
         : process.platform === "win32"
-          ? [join(root, "chrome-win", "chrome.exe")]
-          : [join(root, "chrome-linux", "chrome")];
+          ? readdirSync(root).filter(d => d.startsWith("chrome-win")).map(d => join(root, d, "chrome.exe"))
+          : readdirSync(root).filter(d => d.startsWith("chrome-linux")).map(d => join(root, d, "chrome"));
       for (const c of candidates) if (existsSync(c)) return c;
     }
   }

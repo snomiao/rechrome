@@ -12,12 +12,12 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fakeChrome(source: string) {
+function fakeChrome(source: string, linuxFolder = 'chrome-linux') {
   const root = mkdtempSync(join(tmpdir(), 'rech-provision-test-'));
   roots.push(root);
   const exe = process.platform === 'darwin'
     ? join(root, 'chromium-99999/chrome-mac-arm64/Test.app/Contents/MacOS/Test')
-    : join(root, 'chromium-99999/chrome-linux/chrome');
+    : join(root, 'chromium-99999', linuxFolder, 'chrome');
   mkdirSync(join(exe, '..'), { recursive: true });
   writeFileSync(exe, `#!${process.execPath}\n${source}`, { mode: 0o755 });
   process.env.PLAYWRIGHT_BROWSERS_PATH = root;
@@ -55,10 +55,12 @@ test('CDP command timeout reports the method and can be closed', async () => {
   } finally { client.close(); server.stop(true); }
 });
 
-test.skipIf(process.platform === 'win32')('Chrome startup failure preserves stderr and exit status, redacting the token', async () => {
-  const opts = fakeChrome(`console.error('startup fixture failure secret-test-token'); process.exit(23);`);
-  await expect(provisionExtensionToken(opts)).rejects.toThrow('Chrome exited before opening the DevTools port (23)\nChrome stderr:\nstartup fixture failure [redacted]');
-});
+// Chrome for Testing, which Playwright installs on x64, is in a folder of another name.
+for (const folder of ['chrome-linux', 'chrome-linux64'])
+  test.skipIf(process.platform === 'win32')(`Chrome startup failure preserves stderr and exit status, redacting the token (${folder})`, async () => {
+    const opts = fakeChrome(`console.error('startup fixture failure secret-test-token'); process.exit(23);`, folder);
+    await expect(provisionExtensionToken(opts)).rejects.toThrow('Chrome exited before opening the DevTools port (23)\nChrome stderr:\nstartup fixture failure [redacted]');
+  });
 
 test.skipIf(process.platform === 'win32')('failure kills a SIGTERM-resistant browser and its helper without hiding the error', async () => {
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch() { return Response.json({ webSocketDebuggerUrl: 'invalid' }); } });
