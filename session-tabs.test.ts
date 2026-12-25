@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
   buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
-  keepSessionTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
+  keepSessionTabs, leftoverTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
   type CloseTabsOptions, type SessionEnd,
 } from "./session-tabs.ts";
 import { liveRechSessions, sessionTtlMs } from "./serve.ts";
@@ -354,6 +354,47 @@ describe("what the extension is told about a session", () => {
 });
 
 // ---------- tabs left behind ----------
+
+describe("leftoverTabs", () => {
+  const token = "secret-token-of-the-extension";
+  const tab = { id: 7, url: "https://a.test/", title: "A", inUse: false };
+  /** The extension's side: opens the relay address in its connect page's URL. */
+  const extension = (init: object, onCommand: (m: any, ws: WebSocket) => void, urls: URL[] = []) => (page: string) => {
+    const url = new URL(page); urls.push(url);
+    const ws = new WebSocket(url.searchParams.get("mcpRelayUrl")!);
+    ws.onopen = () => {
+      if (!("leftovers" in init)) ws.send(JSON.stringify({ method: "chrome.tabs.onCreated", params: [{ id: 99 }] }));
+      ws.send(JSON.stringify({ method: "extension.initialized", params: "leftovers" in init ? [init] : [] }));
+    };
+    ws.onmessage = e => onCommand(JSON.parse(String(e.data)), ws);
+  };
+
+  test("asks the extension over its own connect page, and has it close what was picked", async () => {
+    const urls: URL[] = [], commands: any[] = [];
+    const openPage = extension({ version: "0.2.4", leftovers: true }, (m, ws) => { commands.push(m); ws.send(JSON.stringify({ id: m.id, result: { tabs: [tab] } })); }, urls);
+    expect(await leftoverTabs({ extensionId: "a".repeat(32), token, openPage })).toEqual({ tabs: [tab] });
+    expect(urls[0]!.href).toStartWith(`chrome-extension://${"a".repeat(32)}/connect.html?`);
+    expect(JSON.parse(urls[0]!.searchParams.get("rech")!)).toEqual({ task: "leftovers" });
+    expect(new URL(urls[0]!.searchParams.get("mcpRelayUrl")!).hostname).toBe("127.0.0.1");
+    await leftoverTabs({ extensionId: "a".repeat(32), token, openPage, close: [7] });
+    expect(commands.map(c => [c.method, c.params])).toEqual([["rechrome.leftovers", [{}]], ["rechrome.leftovers", [{ close: [7] }]]]);
+  });
+
+  test("an older extension would start a session: its page is closed, and the answer says what to do", async () => {
+    const commands: any[] = [];
+    const asked = leftoverTabs({ extensionId: "a".repeat(32), token, openPage: extension({}, m => commands.push(m)) });
+    await expect(asked).rejects.toThrow("Reload it at chrome://extensions");
+    expect(commands).toEqual([{ id: 2, method: "chrome.tabs.remove", params: [99] }]);
+  });
+
+  test("no answer, or an error, never shows the token", async () => {
+    const silent = await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: () => {}, timeoutMs: 100 }).catch(e => String(e));
+    expect(silent).toContain("did not answer");
+    const failing = await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: extension({ leftovers: true }, (m, ws) => ws.send(JSON.stringify({ id: m.id, error: "no such tab" }))) }).catch(e => String(e));
+    expect(failing).toContain("no such tab");
+    expect(silent + failing).not.toContain(token);
+  });
+});
 
 // ---------- which sessions, and when ----------
 

@@ -412,6 +412,11 @@ test("tabs that are to stay open: the extension is told, or keeps no list at all
   expect(h.browser().filter(l => l.session === keep).map(l => l.opts)).toEqual([{ keep: true, skipVisible: false }]);
   expect(h.cli().find(l => l.session === keep && l.cmd === "close")!.params).toEqual([]);
 
+  // The tabs left behind can be any client's: a shared link does not get to see or close them.
+  const leftovers = await h.rech("session", "leftovers");
+  expect(leftovers.code).not.toBe(0);
+  expect(leftovers.stderr).toContain("Only this computer's own link can look for tabs left behind.");
+
   // Without the list, a lost session's tabs stay, and close says that it can't tell they are gone.
   const off = await startHost({ RECH_TAB_GRACE: "0" }, { modern: true, profiles: "*" });
   await off.rech("-s=a", "open", "https://a.test");

@@ -37,6 +37,7 @@ import {
   freeListenerPort,
   addRtcListenerTo,
   rechromeVersion,
+  openExtensionPage,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
@@ -44,7 +45,7 @@ import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
 import { PROTOCOL, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
-import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab, keepSessionTabs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
+import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -1142,6 +1143,30 @@ export async function serve() {
           pruned.push({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: last, ...(ended && ended.tabsLeft ? { tabsLeft: ended.tabsLeft } : {}) });
         }
         return Response.json({ pruned, dryRun, idleMs, ...versionFields(ownVersion) });
+      }
+
+      // `rech session leftovers`: tabs rech opened in a profile that belong to no session any more.
+      // They can come from any client, so only the management link may see or close them.
+      if (reqUrl.pathname === "/sessions/leftovers" && req.method === "POST") {
+        const denied = authCheck(req, key);
+        if (denied) return denied;
+        const refuse = (stderr: string, status = 200) => Response.json({ stderr, ...versionFields(ownVersion) }, { status });
+        if (cred || !canManage(listener)) return refuse("Only this computer's own link can look for tabs left behind.", 403);
+        const body = await req.json().catch(() => null) as { profile?: unknown; close?: unknown } | null;
+        const close = body?.close === "all" ? "all" as const : Array.isArray(body?.close) ? body.close.filter((id): id is number => Number.isInteger(id)) : undefined;
+        const registry = await readTokenRegistry().catch(() => ({} as Awaited<ReturnType<typeof readTokenRegistry>>));
+        const wanted = typeof body?.profile === "string" && body.profile ? body.profile : "";
+        const dir = wanted && !registry[wanted] ? await resolveProfileDirectory(wanted).catch(() => undefined) : undefined;
+        const [name, entry] = Object.entries(registry).find(([k, e]) => wanted ? k === wanted || e.profileDir === dir : true) ?? [];
+        if (!entry?.token || !entry.extensionId || (!wanted && Object.keys(registry).length > 1))
+          return refuse(`${wanted ? `"${wanted}" is not a registered profile` : "Which profile? Add --profile <name>"}. Registered here: ${Object.keys(registry).join(", ") || "none"}`);
+        try {
+          const found = await leftoverTabs({ extensionId: entry.extensionId, token: entry.token, openPage: url => openExtensionPage(entry, url), close });
+          log(`leftovers: ${found.tabs.length} tab(s) rech left behind${found.report ? `, closed ${found.report.closed}` : ""} (profile ${name})`);
+          return Response.json({ profile: name, ...found, ...versionFields(ownVersion) });
+        } catch (error) {
+          return refuse(error instanceof Error ? error.message : String(error));
+        }
       }
 
       // Serve files from output dir

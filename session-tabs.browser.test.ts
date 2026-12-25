@@ -264,3 +264,28 @@ test.skipIf(!enabled)("a lost session: its tabs wait, go back to it or close, an
   await usersTabInFront();
   await only("the last one closed, once nobody looks at it", "/popup");
 }, 240_000);
+
+test.skipIf(!enabled)("tabs left behind are found and closed, and only rech's (#184)", async () => {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const url = site();
+  const browser = await startBrowser(root);
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all", RECH_TAB_GRACE: "0" }, "*"); // nothing closes lost tabs, as before #184
+  await h.openAndLose("a", url("/a"));
+  await h.openAndLose("b", url("/b"));
+  await until("the losses", () => h.daemonLog().split("ended: process-gone").length === 3);
+  const closed = await h.run("-s=a", "close");
+  expect(closed.code).toBe(3);                                        // the tab is still open, and close says so
+  await h.rech("-s=live", "open", url("/live"));
+  await browser.show(await browser.open(url("/users-own-tab")));
+  const list = JSON.parse(await h.rech("session", "leftovers", "--profile", "qa", "--json"));
+  expect(list.tabs.map((t: { url: string }) => t.url).sort()).toEqual([url("/a"), url("/b")]);
+  expect(await browser.pages()).toContain(url("/a"));                 // only listed
+  expect((await h.run("session", "leftovers", "--close", "--profile", "qa")).code).toBe(0);
+  const open = await browser.pages();
+  expect(open).not.toContain(url("/a"));
+  expect(open).not.toContain(url("/b"));
+  expect(open).toContain(url("/live"));
+  expect(open).toContain(url("/users-own-tab"));
+  expect(await h.rech("-s=live", "tab-list")).toContain("/live");
+}, 240_000);

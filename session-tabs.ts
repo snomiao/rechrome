@@ -306,6 +306,58 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
   });
 }
 
+// ---------- tabs left behind (`rech session leftovers`) ----------
+
+/** `closed` is set when they were to be closed. */
+export type LeftoverTab = { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse: boolean; closed?: boolean };
+export type Leftovers = { tabs: LeftoverTab[]; report?: { total: number; closed: number; failed: number; visible: number; blanked: boolean } };
+
+/**
+ * Asks the extension for the tabs rech provably opened that belong to no session, and has it close
+ * them (`close`: tab ids, or "all" but one the user has in front or in DevTools). No session is
+ * needed: this listens on a loopback port and opens the extension's connect page, which connects
+ * back the way it does for a session.
+ */
+export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void; close?: "all" | number[]; timeoutMs?: number }): Promise<Leftovers> {
+  const path = `/extension/${crypto.randomUUID()}`;
+  let settle!: { resolve: (value: Leftovers) => void; reject: (error: Error) => void };
+  const done = new Promise<Leftovers>((resolve, reject) => { settle = { resolve, reject }; });
+  const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Reload it at chrome://extensions, then try again"));
+  let ownTab: number | undefined;
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: (req, s) => new URL(req.url).pathname === path && s.upgrade(req) ? undefined : new Response(null, { status: 404 }),
+    websocket: {
+      message(ws, data) {
+        let m: any;
+        try { m = JSON.parse(String(data)); } catch { return; }
+        if (m.method === "chrome.tabs.onCreated") ownTab = m.params?.[0]?.id; // an older extension offers its page as a tab
+        else if (m.method === "extension.initialized") {
+          if (m.params?.[0]?.leftovers) ws.send(JSON.stringify({ id: 1, method: "rechrome.leftovers", params: [{ close: o.close }] }));
+          else { if (ownTab !== undefined) ws.send(JSON.stringify({ id: 2, method: "chrome.tabs.remove", params: [ownTab] })); setTimeout(tooOld, 300); }
+        } else if (m.id === 1) m.error ? settle.reject(new Error(m.error)) : settle.resolve(m.result);
+      },
+      close() { settle.reject(new Error("the extension closed the connection")); },
+    },
+  });
+  const timer = setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
+  try {
+    const url = new URL(`chrome-extension://${o.extensionId}/connect.html`);
+    url.searchParams.set("mcpRelayUrl", `ws://127.0.0.1:${server.port}${path}`);
+    url.searchParams.set("client", JSON.stringify({ name: "rech" }));
+    url.searchParams.set("protocolVersion", "2");
+    url.searchParams.set("attempt", crypto.randomUUID());
+    url.searchParams.set("expires", String(Date.now() + 30_000));
+    url.searchParams.set("rech", JSON.stringify({ task: "leftovers" }));
+    url.searchParams.set("token", o.token);
+    o.openPage(url.href);
+    return await done;
+  } finally {
+    clearTimeout(timer);
+    server.stop(true); // the extension closes its page when the connection ends
+  }
+}
+
 // ---------- which sessions are rech's, and live ----------
 
 /**
