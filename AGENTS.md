@@ -60,6 +60,8 @@ predictability contract: a human can tell which browser they're driving from whe
   - A check is only good right before the tab goes: closing the others takes seconds, and meanwhile a session
     comes back or the user turns to the tab. `_closeOne` asks again when a tab's turn comes, then checks and
     marks it (`_going`) in one tick, and `takeBack` takes its tabs in one tick too. No `await` in between.
+  - Chrome unloads a profile with its last window, and the worker with it. So a command that closes tabs answers before the
+    profile's last tab goes (`answerInTime`), or `rech close` takes the session for lost. Headless Chrome doesn't unload it.
   - What `leftovers` returns about a tab goes through `shownTab`, errors through `shownText` (`session-tabs.ts`):
     the connect page's address holds the extension's token, and Chrome shows an address as the title of a page without one.
 - **Nothing a session does may take the user's screen** (#186). The daemon starts every extension session with

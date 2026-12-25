@@ -458,3 +458,18 @@ for (const [atStart, setting] of [["a new tab", 5], ["what was open last time", 
     expect(h.launches() > h.started).toBe(setting !== 1);
   }, 240_000);
 }
+
+// Chrome unloads a profile with its last window, and the extension with it. A headless one doesn't.
+test.skipIf(!enabled || process.env.RECH_TEST_HEADED !== "1")("a session that has the only window of its profile says at its end that its tab is closed (#186)", async () => {
+  const h = await startLinked({}, { headed: true });
+  await h.rech("-s=first", "close");
+  await h.browser.quit();
+  // The user has another profile open.
+  const browser = await startBrowser(h.root, h.browser, { profile: "other", headed: true });
+  h.explainWith(browser);
+  await h.rech("-s=second", "open", h.url("/second"));
+  expect(await h.rech("-s=second", "close")).toContain("closed 1 tab");
+  await until("the tab is gone", async () => !(await browser.pages()).includes(h.url("/second")));
+  // Otherwise the daemon would count on the session to come back.
+  expect(h.daemonLog()).toMatch(/session \S+-second ended: command: /);
+}, 240_000);

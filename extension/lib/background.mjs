@@ -129,6 +129,17 @@ const CHROME_EVENT_METHODS = [
 const ACTIONS = /^(Input\.|Runtime\.(evaluate|callFunctionOn)$|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog)$)/;
 const ACTION_WINDOW_MS = 6e3;
 const FINISHES = /^(Input|Page)\./;
+async function answerInTime(connection, close, ms = 5e3) {
+  return await new Promise((resolve, reject) => {
+    const answer = async (result) => {
+      resolve(result);
+      const end = Date.now() + ms;
+      while (!connection.closed && Date.now() < end)
+        await new Promise((next) => setTimeout(next, 20));
+    };
+    close(answer).then(resolve, reject);
+  });
+}
 class RelayConnection {
   constructor(ws, protocolVersion) {
     __publicField(this, "_ws");
@@ -565,13 +576,13 @@ class ConnectedTabGroup {
     }
     this._connection.keepOpen = true;
     try {
-      const report = await tabs.close(tabIds, {
+      const report = await answerInTime(this._connection, (beforeTheLast) => tabs.close(tabIds, {
         attached: (tabId) => this._connection.attachedTabs.has(tabId),
         policy: params.policy,
         skipVisible: params.skipVisible,
         // The connection may end before this is done, and the session may open again and take back what is left.
         check: (tab) => this._closed && !tabs.isWaiting(tab.id) ? "theirs" : void 0
-      });
+      }, beforeTheLast));
       return { ...report, yours, kept: 0 };
     } finally {
       this._connection.keepOpen = false;
@@ -1078,25 +1089,27 @@ class OwnedTabs {
     await this._releaseOthers(lost.map((t) => t.groupId));
     return back.sort((a, b) => lastUsed(b) - lastUsed(a));
   }
-  async close(tabIds, options) {
-    return reportOf(await this._closeTabs(tabIds, options));
+  async close(tabIds, options, beforeTheLast) {
+    return reportOf(await this._closeTabs(tabIds, options, beforeTheLast && ((outcomes) => beforeTheLast(reportOf(outcomes)))));
   }
-  async _closeTabs(tabIds, options) {
+  async _closeTabs(tabIds, options, beforeTheLast) {
     const outcomes = /* @__PURE__ */ new Map();
     const tabs = await Promise.all(tabIds.map(async (id) => {
       var _a;
       return { id, active: !!((_a = await getTab$1(id)) == null ? void 0 : _a.active) };
     }));
     tabs.sort((a, b) => Number(a.active) - Number(b.active));
-    for (const { id } of tabs)
-      outcomes.set(id, await this._closeOne(id, tabIds, options));
+    for (const [i, { id }] of tabs.entries()) {
+      const left = tabs.slice(i).map((tab) => [tab.id, "closed"]);
+      outcomes.set(id, await this._closeOne(id, tabIds, options, beforeTheLast && (() => beforeTheLast(new Map([...outcomes, ...left])))));
+    }
     for (const [id, outcome] of outcomes) {
       if (outcome === "failed" && !await getTab$1(id))
         outcomes.set(id, "closed");
     }
     return outcomes;
   }
-  async _closeOne(id, all, options) {
+  async _closeOne(id, all, options, beforeTheLast) {
     var _a, _b, _c;
     if (options.skipVisible && await this._isVisible(currentId(id)))
       return "visible";
@@ -1124,6 +1137,8 @@ class OwnedTabs {
         this._save();
         return "blanked";
       }
+      if (beforeTheLast && !(await chrome.tabs.query({})).some((other) => other.id !== tabId && !this._going.has(other.id)))
+        await beforeTheLast();
       if (!await closeTab(tabId, options.attached(tabId)))
         return "failed";
       this._forget(tabId);
@@ -1293,7 +1308,7 @@ class OwnedTabs {
   // opened as a second one (`tab-new`) starts at about:blank, like any other, so it can't be told apart.
   // Reading a tab's history takes the debugger, so this runs only when rech asks for it.
   // `askingTabId` is rech's page that asks, and `behind` the tab it covers. With `close`, closes them.
-  async leftovers(askingTabId, behind, close) {
+  async leftovers(askingTabId, behind, close, beforeTheLast) {
     await this.ready;
     const closingGroups = new Set((await chrome.tabGroups.query(CLOSING_GROUP)).map((group) => group.id));
     const isNobodys = (tab) => this._isNobodys(tab, closingGroups);
@@ -1310,7 +1325,12 @@ class OwnedTabs {
     const asked = new Map(tabs.filter((tab) => close === "all" ? tab.closesAt === void 0 : close.includes(tab.id)).map((tab) => [tab.id, tab]));
     const picked = [...asked.values()].filter((tab) => close !== "all" || !tab.inUse);
     const usedSince = (tab, before) => lastUsed(tab) !== usedAtStart.get(before.id);
-    const outcomes = await this._closeTabs(picked.map((tab) => tab.id), {
+    const resultOf = (outcomes) => {
+      const all = new Map([...asked.keys()].map((id) => [id, outcomes.get(id) ?? "visible"]));
+      const found = [...asked.values()].filter((tab) => all.get(tab.id) !== "theirs");
+      return { tabs: found.map((tab) => ({ ...tab, closed: all.get(tab.id) === "closed" })), report: reportOf(all) };
+    };
+    return resultOf(await this._closeTabs(picked.map((tab) => tab.id), {
       attached: () => false,
       ask: async (tabId) => {
         const now = await look(tabId);
@@ -1319,14 +1339,7 @@ class OwnedTabs {
         return !now || now.inUse && !asked.get(tabId).inUse ? "visible" : void 0;
       },
       check: (tab) => !isNobodys(tab) || waits(tab.id) ? "theirs" : usedSince(tab, picked.find(({ id }) => currentId(id) === tab.id)) ? "visible" : void 0
-    });
-    for (const id of asked.keys()) {
-      if (!outcomes.has(id))
-        outcomes.set(id, "visible");
-      else if (outcomes.get(id) === "theirs")
-        asked.delete(id);
-    }
-    return { tabs: [...asked.values()].map((tab) => ({ ...tab, closed: outcomes.get(tab.id) === "closed" })), report: reportOf(outcomes) };
+    }, beforeTheLast && ((outcomes) => beforeTheLast(resultOf(outcomes)))));
   }
   // What leftovers() says about a tab. Null if rech didn't open it, or if it is somebody's.
   async _leftover(id, isNobodys, behind) {
@@ -2065,7 +2078,7 @@ class PlaywrightExtension {
     connection.oncommand = async (method, { close }) => {
       if (method !== "rechrome.leftovers")
         throw new Error(`Unknown method: ${method}`);
-      return await this._ownedTabs.leftovers(selectorTabId, behind, close);
+      return await answerInTime(connection, (beforeTheLast) => this._ownedTabs.leftovers(selectorTabId, behind, close, beforeTheLast));
     };
     connection.didInitialize([{ version: workerVersion(), leftovers: true }]);
   }
