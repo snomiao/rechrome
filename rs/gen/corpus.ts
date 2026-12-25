@@ -13,6 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { applyIsolateArg, extractGlobalProfileArg, normalizeCommandArgs, normalizeRemote, parseUrl, rechSeparatorIndex, unknownCommandHint, withDefaultScheme, shareLinkParts, RECH_COMMANDS } from "../../rechrome.ts";
+import { operandIndex } from "../../editor-input.ts";
 import { serviceUrl } from "../../listeners.ts";
 import { bearerOf, formatToken } from "../../secret.ts";
 import { redact } from "../../redact.ts";
@@ -71,11 +72,17 @@ for (let i = 0; i < 400; i++) {
   const target = text([...WORDS, "LOCALHOST", "[::1]", "[", "]", "127.0.0.1", ".", "/", ":", "?", "#", "c:", "\\", "~", "a+b", "\u212a", "\u0130", "\u00e9", "80"], 6);
   add("scheme", [target, withDefaultScheme(target)]);
 }
-const ARG = ["open", "goto", "tab-new", "tabs", "list", "OPEN", "x.com", "localhost:1", "--headed", "--profile", "--profile=a", "--isolate", "--isolate=n1", "--isolated=x y", "--isolate=", "-s=a", "-s=b", "pw", "playwright", "--", "--x", "-y", "a=b", "./f", "", "p q", "\u00e9"];
+const ARG = ["open", "goto", "tab-new", "tabs", "list", "close", "--raw", "--json", "--keep-tabs", "OPEN", "x.com", "localhost:1", "--headed", "--profile", "--profile=a", "--isolate", "--isolate=n1", "--isolated=x y", "--isolate=", "-s=a", "-s=b", "pw", "playwright", "--", "--x", "-y", "a=b", "./f", "", "p q", "\u00e9"];
 for (let i = 0; i < 500; i++) {
   const args = Array.from({ length: Math.floor(rand() * 6) }, () => pick(ARG));
   add("args", [args, rechSeparatorIndex(args), normalizeCommandArgs(args), (() => { try { return extractGlobalProfileArg(args); } catch (e) { return { error: (e as Error).message }; } })(),
     args.some(a => a === "--isolate" || a === "--isolated") ? "random" : (() => { try { return applyIsolateArg(args); } catch (e) { return { error: (e as Error).message }; } })()]);
+}
+// Options in front of the command word, which moves only when it is certain (commandFirst).
+const LINE = ["open", "close", "goto", "type", "list", "tabs", "a", "x.com", "true", "false", "--raw", "--json", "--headed", "--no-headed", "--no-raw", "--no-", "--submit", "--all", "--help", "-h", "-v", "--keep-tabs", "--browser", "--browser=b", "--raw=1", "--wait", "--timeout", "--unknown", "-s", "-s=a", "--session", "--session=a", "-x", "-", "--", "---x"];
+for (let i = 0; i < 1500; i++) {
+  const args = Array.from({ length: 1 + Math.floor(rand() * 6) }, () => pick(LINE));
+  add("command", [args, normalizeCommandArgs(args), operandIndex(args)]);
 }
 const HINTED = ["Unknown command: ", "  click ", "  close ", "  snapshot ", "  a1-b ", "  Ab ", "   x ", "clik", "SNAPSHOTT", "zzzz", "\u212alick", "\u0130", "\ud800", "x", "\n", "\r", "\u2028", " ", "\t"];
 const UNKNOWN = ["clik", "CLICK", "snapshott", "Snap", "tab-lst", "zzzzzzzzz", "c", "\u212alick", "\u0130mage", "s\ud800", "close-all", "setup", "statsu", "audoi", "x\u00e9"];

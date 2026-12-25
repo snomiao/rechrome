@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { editorWire, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { commandFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
 import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
@@ -281,6 +281,21 @@ function openInChromeProfile(profileDir: string, target: string): boolean {
     openInDefaultApp(target);
     return false;
   }
+}
+
+/**
+ * Opens an extension page in a registered profile, where the CLI would open its connect page. Like
+ * openInChromeProfile it only adds a tab. There is no fallback: another profile has another list.
+ */
+export function openExtensionPage(entry: { profileDir: string; userDataDir?: string; loadExtension?: string }, page: string): void {
+  const bin = process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH || (entry.loadExtension ? findChromiumForTesting() : findChromeBinary());
+  if (!bin) throw new Error("Chrome was not found on this computer");
+  Bun.spawn([bin,
+    ...(entry.userDataDir ? [`--user-data-dir=${entry.userDataDir}`] : []),
+    `--profile-directory=${entry.profileDir}`,
+    ...(entry.loadExtension ? [`--load-extension=${entry.loadExtension}`, "--disable-features=DisableLoadExtensionCommandLineSwitch"] : []),
+    page,
+  ], { stdout: "ignore", stderr: "ignore", detached: true, windowsHide: true });
 }
 
 /**
@@ -2242,18 +2257,15 @@ export async function probeSetupBridge(
   }
 }
 
-const BOOLEAN_OPEN_FLAGS = new Set(["--headed", "--persistent", "--in-memory", "--extension"]);
-
 export function normalizeCommandArgs(args: string[]): string[] {
-  const normalized = [...args];
+  const normalized = commandFirst(args);
   if (normalized[0] === "tabs" || normalized[0] === "list") normalized[0] = "tab-list";
   // `rech open hello.com`: profile-scoped listeners accept only HTTP(S)/about:blank targets, so
   // give a bare host an https:// scheme the way a browser address bar would.
   if (["open", "goto", "tab-new"].includes(normalized[0])) {
     // The target is the first positional. A token after a `--flag` without `=` is that flag's
     // value (`open --profile my-profile url`), unless the flag is a known boolean.
-    const takesValue = (flag: string) => flag.startsWith("-") && !flag.includes("=") && !BOOLEAN_OPEN_FLAGS.has(flag);
-    const i = normalized.findIndex((a, idx) => idx > 0 && !a.startsWith("-") && !takesValue(normalized[idx - 1]!));
+    const i = operandIndex(normalized);
     if (i > 0) normalized[i] = withDefaultScheme(normalized[i]!);
   }
   return normalized;
@@ -2583,7 +2595,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     return run(url, args, overrideEnv, { ...opts, bridgeRetried: true });
   }
 
-  const isOpenWithUrl = args[0] === "open" && args.length > 1;
+  const isOpenWithUrl = args[0] === "open" && operandIndex(args) > 0;
   if (existingSession && isOpenWithUrl) {
     return run(url, ["goto", ...args.slice(1)], overrideEnv, opts);
   }
@@ -5263,13 +5275,14 @@ async function resolveSessionName(url: string, name: string): Promise<string> {
   return pickSessionName(name, known);
 }
 
-async function sessionCommand(action: string, name?: string, opts: { idle?: string; dryRun?: boolean } = {}): Promise<void> {
+async function sessionCommand(action: string, name?: string, opts: { idle?: string; dryRun?: boolean; close?: boolean; profile?: string; json?: boolean } = {}): Promise<void> {
   const raw = process.env[ENV_KEY];
   if (!raw) throw new Error(notConnectedMessage());
   if (action === "prune" && name) throw new Error("rech session prune closes every idle session; to close one: rech session close <name>");
   const idleMs = action === "prune" ? parseDurationMs(opts.idle ?? "1h") : 0;
   const url = await transportUrl(raw);
   if (action === "prune") return pruneSessions(url, idleMs, opts.idle ?? "1h", !!opts.dryRun);
+  if (action === "leftovers") return leftoversCommand(url, name, opts);
   if (action === "close") {
     if (!name) throw new Error("Which session? rech session close <name>   (see rech session ls)");
     // A named isolated session closes by its --isolate name too (`login` for iso_login).
@@ -5284,6 +5297,15 @@ async function sessionCommand(action: string, name?: string, opts: { idle?: stri
   console.log(`\nUse one: rech -s=<session> open https://example.com (an ${NAMED_ISO_PREFIX}<name> session: rech --isolate=<name> …) · close it: rech session close <session>`);
 }
 
+/** Which options belong to which `rech session` action: one that is ignored could close more than was meant. */
+export function sessionOptionProblem(action: string, given: Record<string, unknown>): string | undefined {
+  const own: Record<string, string[]> = { prune: ["idle", "dry-run"], leftovers: ["close", "profile", "json"] };
+  const wrong = ["idle", "dry-run", "close", "profile", "json"].filter(o => given[o] !== undefined && !own[action]?.includes(o));
+  if (!wrong.length) return;
+  const where = (o: string) => Object.keys(own).find(a => own[a]!.includes(o))!;
+  return `rech session ${action} has no ${wrong.map(o => `--${o}`).join(", ")} (${wrong.map(o => `--${o}: rech session ${where(o)}`).join("; ")}). Nothing was done.`;
+}
+
 /** `rech session prune`: the host closes this link's sessions idle at least `idleMs`, with their tabs. */
 async function pruneSessions(url: string, idleMs: number, idleText: string, dryRun: boolean): Promise<void> {
   const res = await fetch(serviceUrl(url, "sessions/prune"), {
@@ -5292,14 +5314,52 @@ async function pruneSessions(url: string, idleMs: number, idleText: string, dryR
     body: JSON.stringify({ idleMs, dryRun }),
     signal: AbortSignal.timeout(300_000), // each session's tabs close one at a time
   });
-  const body = await res.json().catch(() => null) as { pruned?: SessionRow[]; stderr?: string } | null;
+  const body = await res.json().catch(() => null) as { pruned?: (SessionRow & { tabsLeft?: number })[]; stderr?: string } | null;
   if (!res.ok || !Array.isArray(body?.pruned)) throw new Error(body?.stderr?.trim() || `The host can't prune sessions (HTTP ${res.status}); it may run an older rech.`);
   if (!body.pruned.length) { console.log(`No open sessions unused for ${idleText} or more.`); return; }
   const rows = [["SESSION", "PROFILE", "CLIENT", "LAST USED"]];
   for (const s of body.pruned) rows.push([s.session, s.profile ?? "-", s.client ?? "-", fmtDate(s.lastUsed)]);
   printTable(rows);
   const n = `${body.pruned.length} session${body.pruned.length === 1 ? "" : "s"}`;
-  console.log(dryRun ? `\nWould close ${n} and their tabs. Run it without --dry-run to close them.` : `\nClosed ${n} and their tabs.`);
+  const left = body.pruned.filter(s => s.tabsLeft).map(s => s.session);
+  console.log(dryRun ? `\nWould close ${n} and their tabs. Run it without --dry-run to close them.`
+    : `\nClosed ${n} and their tabs${left.length ? `, but some tabs of ${left.join(", ")} did not close` : ""}.`);
+  if (left.length) process.exitCode = 3; // as `rech close` with a tab left open
+}
+
+/** `rech session leftovers`: tabs rech provably opened that belong to no session any more. */
+async function leftoversCommand(url: string, ids: string | undefined, opts: { close?: boolean; profile?: string; json?: boolean }): Promise<void> {
+  const picked = ids?.split(",").map(id => id.trim()).filter(Boolean);
+  if (picked?.some(id => !/^\d+$/.test(id))) throw new Error("Which tabs? Give the numbers `rech session leftovers` lists: rech session leftovers 123,456 --close");
+  if (picked && !opts.close) throw new Error(`To close them: rech session leftovers ${ids} --close`);
+  const res = await fetch(serviceUrl(url, "sessions/leftovers"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${parseUrl(url).key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ profile: opts.profile ?? (process.env.RECHROME_PROFILE?.trim() || undefined) ?? resolveEffectiveProfile(parseUrl(url).profileDirectory), ...(opts.close ? { close: picked?.map(Number) ?? "all" } : {}) }),
+    signal: AbortSignal.timeout(300_000),
+  });
+  const body = await res.json().catch(() => null) as { profile?: string; tabs?: { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse?: boolean; closesAt?: number; closed?: boolean }[]; report?: { visible: number; blanked: boolean }; stderr?: string } | null;
+  if (!res.ok || !Array.isArray(body?.tabs)) throw new Error(body?.stderr?.trim() || `The host can't look for tabs left behind (HTTP ${res.status}); it may run an older rech.`);
+  const { tabs, report } = body;
+  const left = tabs.filter(t => !t.closed);
+  if (opts.json) console.log(JSON.stringify({ profile: body.profile, tabs, closed: tabs.length - left.length, left: left.length }, null, 2));
+  else if (!tabs.length) console.log(`No tabs left behind by rech in ${body.profile}${picked ? " with these numbers" : opts.close ? ", or only some that still wait for their session" : ""}.`);
+  else {
+    const short = (s: string, n: number) => [...s].length > n ? [...s].slice(0, n - 1).join("") + "…" : s;
+    const day = (t?: number) => t ? fmtDate(t) : "-";
+    printTable([["TAB", "OPENED", "LAST IN FRONT", ...(report ? ["CLOSED"] : []), "TITLE", "ADDRESS"],
+      ...tabs.map(t => [String(t.id), day(t.openedAt), day(t.lastUsedAt), ...(report ? [t.closed ? "yes" : "no"] : []), short(t.title || "-", 40), short(t.url, 80)])]);
+    // Their session was just lost: it may take them back, or the extension closes them.
+    const waiting = report ? [] : tabs.filter(t => t.closesAt);
+    if (waiting.length) console.log(`\nStill waiting for their session, and closed without it by ${new Date(Math.max(...waiting.map(t => t.closesAt!))).toLocaleTimeString("en-GB")}: ${waiting.map(t => t.id).join(", ")}. --close leaves these alone unless you give their numbers.`);
+    // Whoever closes a tab by its number should know that they, or somebody else, may be using it.
+    const inUse = report ? [] : tabs.filter(t => t.inUse);
+    if (inUse.length) console.log(`\nPerhaps in use (in front, open in DevTools, or its page doesn't answer): ${inUse.map(t => t.id).join(", ")}. --close leaves ${inUse.length === 1 ? "it" : "them"} open, unless you give the number.`);
+    if (!report && waiting.length < tabs.length) console.log(`\nrech opened these and no session uses them. Close them all: rech session leftovers --close · only some: rech session leftovers ${tabs.find(t => !t.closesAt)!.id} --close`);
+    if (report) console.log(`\nClosed ${tabs.length - left.length} of ${tabs.length}.${report.blanked ? " The last one is Chrome's only tab: closing it would quit Chrome, so it shows about:blank."
+      : report.visible ? ` Somebody may be using the rest. To close them too: rech session leftovers ${left.map(t => t.id).join(",")} --close` : ""}`);
+  }
+  if (report && left.length) process.exitCode = 3; // as `rech close` with a tab left open
 }
 
 async function signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void> {
@@ -5577,7 +5637,7 @@ export type RechHandlers = {
   shareList(): Promise<void>;
   shareDevices(name: string, remove?: string): Promise<void>;
   shareEdit(action: string, name: string, args: string[], opts?: { expires?: string }): Promise<void>;
-  session(action: string, name?: string, opts?: { idle?: string; dryRun?: boolean }): Promise<void>;
+  session(action: string, name?: string, opts?: { idle?: string; dryRun?: boolean; close?: boolean; profile?: string; json?: boolean }): Promise<void>;
   signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void>;
   bridge(): Promise<void>;
   clientDaemon(): Promise<void>;
@@ -5819,12 +5879,20 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .command("remove <name>", "Remove a listener", y => y.positional("name", { type: "string", demandOption: true }),
         a => handlers.removeListener(a.name))
       .demandCommand(1).strict())
-    .command(["session [action] [name]", "sessions [action] [name]"], "This link's browser sessions on the host: ls (default) | close <name> (also an --isolate=<name> session) | prune (close idle ones, with their tabs)", y => y
-      .positional("action", { type: "string", choices: ["ls", "list", "close", "prune"], default: "ls" })
-      .positional("name", { type: "string", describe: "With close: the session (as `rech session ls` shows it)" })
+    .command(["session [action] [name]", "sessions [action] [name]"], "This link's browser sessions on the host: ls (default) | close <name> (also an --isolate=<name> session) | prune (close idle ones, with their tabs) | leftovers (tabs of sessions that are gone)", y => y
+      .positional("action", { type: "string", choices: ["ls", "list", "close", "prune", "leftovers"], default: "ls" })
+      .positional("name", { type: "string", describe: "With close: the session (as `rech session ls` shows it). With leftovers --close: only these tabs (123,456)" })
       .option("idle", { type: "string", requiresArg: true, describe: "With prune: close sessions unused for this long (default 1h; 90s, 15m, 2d, 0 = every session)" })
-      .option("dry-run", { type: "boolean", describe: "With prune: only list the sessions it would close" }),
-      a => a.action === "prune" ? handlers.session("prune", a.name, { idle: a.idle, dryRun: a.dryRun }) : handlers.session(a.action === "list" ? "ls" : a.action!, a.name))
+      .option("dry-run", { type: "boolean", describe: "With prune: only list the sessions it would close" })
+      .option("close", { type: "boolean", describe: "With leftovers: close the tabs it lists" })
+      .option("profile", { type: "string", requiresArg: true, describe: "With leftovers: the Chrome profile to look in (default: this link's)" })
+      .option("json", { type: "boolean", describe: "With leftovers: print JSON" }),
+      a => {
+        const problem = sessionOptionProblem(a.action!, a);
+        if (problem) throw new Error(problem);
+        return a.action === "prune" ? handlers.session("prune", a.name, { idle: a.idle, dryRun: a.dryRun })
+        : a.action === "leftovers" ? handlers.session("leftovers", a.name === undefined ? undefined : String(a.name), { close: a.close, profile: a.profile, json: a.json }) : handlers.session(a.action === "list" ? "ls" : a.action!, a.name);
+      })
     .command("signal [action]", "Run a WebRTC signal server for your own shares (see docs/signal-selfhost.md)", y => y
       .positional("action", { type: "string", choices: ["serve"], default: "serve" })
       .option("host", { type: "string", requiresArg: true, describe: "Address to bind (default 127.0.0.1; put HTTPS in front)" })

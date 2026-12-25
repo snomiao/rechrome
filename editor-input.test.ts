@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { parseEditor, editorWire, pasteHelp, sessionArgs } from "./editor-input.ts";
-import { authorizeProfileRequest } from "./listeners.ts";
-import { auditArgs } from "./audit.ts";
+import { BOOLEAN_OPTIONS, commandFirst, commandWordFirst, isPlainClose, namesCliSession, onlyPrints, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs, unreadableSession, withoutOpenOptions, isPlainDetach } from "./editor-input.ts";
+import { authorizeProfileCommand, authorizeProfileRequest } from "./listeners.ts";
+import { auditArgs, KNOWN_COMMANDS } from "./audit.ts";
 const listener = {name:"fixture",host:"127.0.0.1",port:18201,key:"fixture",profiles:["qa"]};
 const body = (args:string[]) => ({args,identity:{key:"fixture",profile:"qa"}});
 test("paste help accepts both flags and leaves text after -- alone", () => {
@@ -11,6 +11,82 @@ test("paste help accepts both flags and leaves text after -- alone", () => {
   expect(pasteHelp(["paste","--","--help"])).toBeUndefined();
   expect(parseEditor(["paste","--","--help"])?.values).toEqual(["--help"]);
   expect(pasteHelp(["pw","paste","--help"])).toBeUndefined();
+});
+test("a command rech acts on is found behind its options", () => {
+  for (const [args, expected] of [
+    [["--raw","close"],["close","--raw"]],
+    [["--json","--raw","close","--keep-tabs"],["close","--json","--raw","--keep-tabs"]],
+    [["--raw","open","https://a.test"],["open","--raw","https://a.test"]],
+    [["--browser","chrome","open","https://a.test"],["open","--browser","chrome","https://a.test"]],
+    [["--browser=chrome","open"],["open","--browser=chrome"]], [["--raw","tabs"],["tabs","--raw"]],
+    // A session option in front stays there.
+    [["-s=a","--raw","close"],["-s=a","close","--raw"]],
+    [["-s=a","open","https://a.test"],["-s=a","open","https://a.test"]],
+    [["--raw","-s=a","close"],["close","--raw","-s=a"]], [["-s=a"],["-s=a"]],
+    // Nothing to move, or not a command of these.
+    [["close"],["close"]], [["open","--raw"],["open","--raw"]], [["--raw"],["--raw"]], [[],[]],
+    [["--raw","type","close"],["--raw","type","close"]],
+    [["--raw","upload","open"],["--raw","upload","open"]],
+    [["--config","close"],["--config","close"]],                     // the option's value, not the command
+    [["--","close"],["--","close"]],
+    [["--no-headed","open","https://a.test"],["open","--no-headed","https://a.test"]],
+    [["--wait","load","goto","https://a.test"],["goto","--wait","load","https://a.test"]],
+  ]) expect(commandFirst(args!)).toEqual(expected!);
+  // Not certain, or not what the command takes: as written, so the CLI answers and no tab closes.
+  for (const args of [
+    ["-s","a","close"], ["--session","a","close"], ["--session=a","close"], ["--raw","-s","a","close"],
+    ["--help","close"], ["-h","close"], ["--version","close"], ["-v","close"], ["--raw","--help","close"], ["-s=a","--help","close"], ["--raw","close","--help"],
+    ["--submit","type","close"], ["--submit","type","open"], ["--submit","type","list"], ["--full-page","screenshot","close"],
+    ["--all","close"], ["--headless","open","https://a.test"], ["--unknown","x","close"], ["--browser","chrome","close"], ["--raw=1","close"], ["--raw","true","close"],
+    ["--all","list"], ["--json","list"], ["-x","close"], ["--raw","--","close"],
+  ]) expect(commandFirst(args)).toEqual(args);
+  // For what is shown and logged, every command word counts: typed text is masked by its command.
+  expect(commandWordFirst(["--raw","type","do not log"])).toEqual(["type","--raw","do not log"]);
+  expect(auditArgs(commandWordFirst(["--raw","type","do not log"])).args.join(" ")).not.toContain("do not log");
+  expect(operandIndex(["open","--raw"])).toBe(-1);
+  expect(operandIndex(["open","--raw","https://a.test"])).toBe(2);
+  expect(operandIndex(["open","--browser","chrome"])).toBe(-1);
+  expect(operandIndex(["open","--","https://a.test"])).toBe(2);
+  expect(operandIndex(["open","--no-headed","https://a.test"])).toBe(2);
+  expect(operandIndex(["open","--"])).toBe(-1);
+  expect(["--help","-h","--version","-v"].map(o => onlyPrints(["close",o]))).toEqual([true,true,true,true]);
+  for (const line of [["-s","a","open","u"],["open","-s","a","u"],["open","--session=a"],["-s=v1.2","open","u"],["close","-s=v1.2"],["--session","a","close"],["open","u","-s="],["-s","a","goto","u"]]) expect([line, unreadableSession(line)]).toEqual([line, true]);
+  for (const line of [["open","u"],["close"],["open","--","-s=v1.2"],["-s","a","--help","close"],["screenshot","--sessions"]]) expect([line, unreadableSession(line)]).toEqual([line, false]);
+  expect([["detach"],["--raw","detach"],["detach","--json"],["detach","--help"],["detach","x"],["detach","--keep-tabs"],["type","detach"]].map(isPlainDetach)).toEqual([true,true,true,false,false,false,false]);
+  expect([onlyPrints(["type","--","--help"]), namesCliSession(["type","--","-s"]), namesCliSession(["close","-s","a"]), namesCliSession(["-s=a","close"])]).toEqual([false,false,true,false]);
+  expect(withoutOpenOptions(["open","--headed","--browser","chrome","--raw","--profile=x","--wait","load","https://a.test"]))
+    .toEqual({ args: ["open","--raw","--wait","load","https://a.test"], dropped: ["--headed","--browser","--profile"] });
+  expect(withoutOpenOptions(["open","--","--headed"]).args).toEqual(["open","--","--headed"]);
+});
+test("tabs close only for a line the CLI carries out as close", () => {
+  for (const args of [[], ["--raw"], ["--json","--keep-tabs"], ["--no-raw"], ["--no-json"], ["--raw","true"], ["--json","false","--raw"], ["--"]]) expect(isPlainClose(["close",...args])).toBe(true);
+  for (const args of [["--help"], ["-h"], ["--version"], ["-v"], ["-s","a"], ["--session","a"], ["--session=a"], ["--all"], ["--submit","type"], ["--raw=1"], ["a"], ["--","a"], ["--keep-tabs","true"], ["--no-keep-tabs"]])
+    expect(isPlainClose(["close",...args])).toBe(false);
+  expect(isPlainClose(["type","close"])).toBe(false);
+});
+test("no typed text or secret in an address is shown for a command word", () => {
+  const shown = (...args: string[]) => auditArgs(commandWordFirst(args));
+  for (const args of [["--submit","type","my words"], ["--","type","my words"], ["--raw","--","type","my words"], ["--unknown","type","my words"], ["--unknown","fill","e3","my words"], ["--unknown","my words"]]) {
+    expect(shown(...args).args.join(" ")).not.toContain("my words");
+    expect(shown(...args).typedValues).toContain("my words");
+  }
+  for (const option of ["--no-headed","--headless"])
+    expect(shown(option,"open","https://bob:PW@a.test/cb?code=SECRET#id=SECRET").args.sort()).toEqual([option,"https://…@a.test/cb?code=…#…","open"]);
+  expect(shown("--token=SECRET").args).toEqual(["--token=[typed: 6 chars]"]);
+  expect(shown("--raw","tab-list").args).toEqual(["tab-list","--raw"]);
+});
+test("the lists match the CLI's own", async () => {
+  const help = Bun.file(new URL("vendor/playwright-cli/node_modules/playwright-core/lib/tools/cli-client/help.json", import.meta.url));
+  if (!await help.exists()) return; // not unpacked: `bun install` does it
+  const { commands, booleanOptions } = await help.json();
+  expect([...BOOLEAN_OPTIONS].sort()).toEqual([...new Set([...booleanOptions, "all", "help", "json", "raw", "version", "keep-tabs"])].sort());
+  expect(Object.keys(commands).filter(c => !KNOWN_COMMANDS.has(c))).toEqual([]);
+});
+test("what a shared listener approved is not changed afterwards", () => {
+  for (const args of [["open","https://a.test"],["close","--keep-tabs"],["tab-list"],["type","--","--raw"]])
+    expect(commandFirst(authorizeProfileCommand(listener, body(args)).args)).toEqual(args);
+  for (const args of [["--raw","open","file:///x"],["open","--raw","file:///x"],["--raw","close"],["--browser","x","open","https://a.test"]])
+    for (const sent of [args, commandFirst(args)]) expect(() => authorizeProfileCommand(listener, body(sent))).toThrow();
 });
 test("editor positionals, options and end of options survive the scoped boundary", () => {
   for (const [original, expected] of [

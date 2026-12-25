@@ -633,6 +633,25 @@ test("a new link never takes a reserved name or a mount a proxy already serves",
 });
 
 // After a Chrome restart the first bridge can time out while a fresh one connects at once.
+// The daemon answers an `open` without an address on a live session with its tabs. Only an address turns
+// that into a `goto`: an option or the session's name is none.
+test("open without an address on a live session shows its tabs, wherever its options are", async () => {
+  const calls: string[][] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    if (new URL(req.url).pathname !== "/run") return new Response("rech server\n");
+    calls.push(((await req.json()) as { args: string[] }).args);
+    return Response.json({ status: 0, stdout: "- 0: (current) [A](https://a.test/)\n", stderr: "", existingSession: true });
+  } });
+  try {
+    for (const args of [["-s=lane", "open"], ["open", "-s=lane"], ["-s=lane", "--raw", "open"], ["open", "--raw"]]) {
+      calls.length = 0;
+      const { code, stdout } = await runRech(args, { RECHROME_URL: `http://127.0.0.1:${server.port}/#key=stub-key-0123456789`, HOME: "/nonexistent-home" });
+      expect({ args, code, words: calls.map(call => call.filter(a => !a.startsWith("-"))) }).toEqual({ args, code: 0, words: [["open"]] });
+      expect(stdout).toContain("https://a.test/");
+    }
+  } finally { server.stop(true); }
+}, 30_000);
+
 describe("open retries once when the extension bridge times out", () => {
   const timeout = "Extension connection timeout after 30000ms. Automatic recovery retry failed; reload the Playwright MCP Bridge extension at chrome://extensions and retry.\n";
   async function withDaemon(openResults: Array<{ status: number; stdout: string; stderr: string }>, body: (calls: string[][], url: string) => Promise<void>) {

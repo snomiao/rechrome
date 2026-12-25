@@ -17,6 +17,131 @@ export function sessionArgs(argv: readonly string[]) {
   return {options, args};
 }
 
+// Options, read as the CLI's own parser reads them (minimist.ts in the fork's cli-client). These take no
+// value: `booleanOptions` in its help.json and program.ts, and rech's own `close --keep-tabs`.
+// editor-input.test.ts compares the list with the CLI's.
+export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["headed", "persistent", "submit", "boxes", "clear", "full-page", "httpOnly", "secure", "static",
+  "with-deps", "dry-run", "list", "force", "only-shell", "no-shell", "annotate", "kill", "hide", "all", "help", "json", "raw", "version", "keep-tabs"]);
+
+/** Whether the CLI takes `next` for the value of `option`. */
+function takesNext(option: string, next: string | undefined): boolean {
+  if (!option.startsWith("-") || option === "-" || option === "--" || option.includes("=") || /^--no-./.test(option)) return false;
+  if (next === undefined || next === "--" || /^--?[^-]/.test(next)) return false;
+  return option.startsWith("--") && BOOLEAN_OPTIONS.has(option.slice(2)) ? next === "true" || next === "false" : true;
+}
+
+/** The first word at or after `from` that is neither an option nor an option's value. -1 without one. */
+function wordIndex(argv: readonly string[], from: number): number {
+  for (let i = from; i < argv.length; i++) {
+    if (argv[i] === "--") return i + 1 < argv.length ? i + 1 : -1;
+    if (!argv[i]!.startsWith("-") || argv[i] === "-") return i;
+    if (takesNext(argv[i]!, argv[i + 1])) i++;
+  }
+  return -1;
+}
+
+/** For the log: the arguments with the command word first and the options before it right behind it. */
+export function commandWordFirst(argv: readonly string[]): string[] {
+  const at = wordIndex(argv, 0);
+  return at > 0 ? [argv[at]!, ...argv.slice(0, at), ...argv.slice(at + 1)] : [...argv];
+}
+
+/** `--help` and `--version` only print something, whatever command is with them. */
+export function onlyPrints(argv: readonly string[]): boolean {
+  const end = argv.indexOf("--");
+  return (end < 0 ? argv : argv.slice(0, end)).some(a => ["--help", "-h", "--version", "-v"].includes(a));
+}
+
+/** `-s a`, `--session a` and `--session=a` name a session of the CLI's, not one of rech's (`-s=a`). */
+export function namesCliSession(argv: readonly string[]): boolean {
+  const end = argv.indexOf("--");
+  return (end < 0 ? argv : argv.slice(0, end)).some(a => a === "-s" || a === "--session" || a.startsWith("--session="));
+}
+
+/**
+ * A session name rech can't read: `-s a`, `-s=v1.2`, `-s=` (an empty shell variable), `--session=a`. The line
+ * would act on the default session and its tabs, so it is refused. `argv`: without the `-s=` options that rech reads.
+ */
+export function unreadableSession(argv: readonly string[]): boolean {
+  const end = argv.indexOf("--");
+  return !onlyPrints(argv) && (end < 0 ? argv : argv.slice(0, end)).some(a => /^(?:-s|--session)(?:=|$)/.test(a));
+}
+
+// The commands rech itself acts on by their first word, with the options they have; true: with a value.
+const GLOBAL_OPTIONS = { raw: false, json: false };
+const MOVES: Record<string, Record<string, boolean>> = {
+  open: { ...GLOBAL_OPTIONS, headed: false, persistent: false, browser: true, config: true, profile: true, wait: true, timeout: true },
+  goto: { ...GLOBAL_OPTIONS, wait: true, timeout: true },
+  "tab-new": GLOBAL_OPTIONS, tabs: GLOBAL_OPTIONS,
+  close: { ...GLOBAL_OPTIONS, "keep-tabs": false },
+};
+
+/**
+ * `--raw close` -> `close --raw`, for the commands in MOVES: opening goes to the live session, closing
+ * closes the session's tabs first. With an option in front, both went to the CLI as they were, and the
+ * tab stayed open while `close` said ok (#184). The word moves only when the command has every option
+ * in front of it. Anything else (`--help close`, `-s a close`, `--submit type close`) stays as written,
+ * and the CLI answers it: guessing wrong here closes tabs. Every other command is passed on as written:
+ * some (`upload`, `drop`) mean different things to rech and the CLI. A session option in front
+ * (`-s=a open`) stays there, as clients have always sent it: the daemon takes it out before it looks
+ * for the command.
+ */
+export function commandFirst(argv: readonly string[]): string[] {
+  let lead = 0;
+  while (argv[lead]?.startsWith("-s=")) lead++;
+  const at = wordIndex(argv, lead), command = argv[at] ?? "";
+  if (at <= lead || !Object.hasOwn(MOVES, command) || onlyPrints(argv) || namesCliSession(argv)) return [...argv];
+  for (let i = lead; i < at; i++) {
+    if (argv[i]!.startsWith("-s=")) continue;
+    const [, no, name, value] = /^--(no-)?([^=]+)(=[\s\S]*)?$/.exec(argv[i]!) ?? [];
+    if (!name || !Object.hasOwn(MOVES[command]!, name)) return [...argv];
+    const wantsValue = MOVES[command]![name]!, next = takesNext(argv[i]!, argv[i + 1]);
+    if (wantsValue ? !!no || (!value && !next) : !!value || next) return [...argv];
+    if (next) i++;
+  }
+  return [...argv.slice(0, lead), command, ...argv.slice(lead, at), ...argv.slice(at + 1)];
+}
+
+/**
+ * Whether the CLI takes this line for a `close` it carries out: nothing but `--raw`, `--json` and rech's
+ * `--keep-tabs` with it. The tabs close before the CLI sees the line, so for anything else (`--help`, a
+ * session of the CLI's own, an option or a word `close` does not have) they must stay.
+ */
+export function isPlainClose(argv: readonly string[]): boolean {
+  if (argv[0] !== "close") return false;
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i] === "--") return i === argv.length - 1;
+    if (argv[i] === "--keep-tabs" || /^--no-(raw|json)$/.test(argv[i]!)) continue;
+    if (argv[i] !== "--raw" && argv[i] !== "--json") return false;
+    if (argv[i + 1] === "true" || argv[i + 1] === "false") i++;
+  }
+  return true;
+}
+
+/** The same for `detach`, which leaves the session's tabs to the user. */
+export function isPlainDetach(argv: readonly string[]): boolean {
+  const [command, ...rest] = commandWordFirst(argv);
+  return command === "detach" && !rest.includes("--keep-tabs") && isPlainClose(["close", ...rest]);
+}
+
+/** `open` without the options that only starting a browser has: `goto` refuses them. */
+export function withoutOpenOptions(argv: readonly string[]): { args: string[]; dropped: string[] } {
+  const args: string[] = [], dropped: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--") { args.push(...argv.slice(i)); break; }
+    const name = /^--(?:no-)?(browser|config|profile|headed|persistent)(?:=|$)/.exec(argv[i]!)?.[1];
+    if (name) dropped.push(`--${name}`);
+    else args.push(argv[i]!);
+    if (takesNext(argv[i]!, argv[i + 1])) { i++; if (!name) args.push(argv[i]!); }
+  }
+  return { args, dropped };
+}
+
+/** The index of a command's first operand (the address of `open`), skipping options and their values. */
+export function operandIndex(argv: readonly string[]): number {
+  return wordIndex(argv, 1);
+}
+
 export function pasteHelp(argv: readonly string[]): string | undefined {
   const [command, ...rest] = sessionArgs(argv).args;
   if (command !== "paste") return;

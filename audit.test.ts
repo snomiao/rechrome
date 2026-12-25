@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { adminEvents, appendAudit, auditArgs, linesBackward, maskUrl, pageUrlOf, parseAuditQuery, readAudit, shareEvents, transportOf, whyOf, AUDIT_MAX_BYTES } from "./audit.ts";
+import { adminEvents, appendAudit, auditArgs, linesBackward, maskAddresses, maskUrl, pageUrlOf, parseAuditQuery, readAudit, shareEvents, transportOf, whyOf, AUDIT_MAX_BYTES } from "./audit.ts";
 import { createShare, redeemInvite, updateShares, type ShareConfig } from "./shares.ts";
 import { createGrant, emptyAdmin, redeemGrant, updateAdmin } from "./admin.ts";
 import { bearerOf, newToken } from "./secret.ts";
@@ -47,6 +47,17 @@ test("non-secret arguments stay readable: refs, keys, safe options; URLs lose qu
   expect(maskUrl("about:blank")).toBe("about:blank");
   expect(maskUrl("https://example.com/a/b")).toBe("https://example.com/a/b");
   expect(maskUrl("https://example.com/?flag")).toBe("https://example.com/?…");
+});
+
+test("addresses inside a text are masked, with or without their scheme; the text around them stays", () => {
+  // Long unbroken text: the daemon answers nothing else while it masks. It took seconds.
+  const long = "a-".repeat(100_000), from = performance.now();
+  expect(maskAddresses(long)).toBe(long);
+  expect(maskUrl(`https://u:pw@a.test/${long}`)).toBe(`https://…@a.test/${long}`);
+  expect(performance.now() - from).toBeLessThan(500);
+  expect(maskAddresses('Cannot access "https://u:pw@example.com/a?token=abc#frag" now')).toBe('Cannot access "https://…@example.com/a?token=…#…" now');
+  expect(maskAddresses("example.com/cb?code=abc&state=def#access_token=ghi")).toBe("example.com/cb?code=…&state=…#access_token=…");
+  expect(maskAddresses("What? 1 + 1 = 2; a = b & c")).toBe("What? 1 + 1 = 2; a = b & c");
 });
 
 test("the page URL comes from the CLI's own ### Page section, masked", () => {
@@ -207,4 +218,20 @@ test("diffs are pure: nothing changed, nothing recorded", () => {
   expect(shareEvents(structuredClone(config), config)).toEqual([]);
   const admin = emptyAdmin();
   expect(adminEvents(structuredClone(admin), admin)).toEqual([]);
+});
+
+test("what an address or a title holds stays out: path parameters, a second address, one base64 value", () => {
+  for (const [url, shown] of [
+    ["https://a.test/shop/cart.do;jsessionid=SECRET?item=5", "https://a.test/shop/cart.do;jsessionid=…?item=…"],
+    ["https://a.test/a;x=SECRET;y=SECRET/b", "https://a.test/a;x=…;y=…/b"],
+    ["view-source:https://user:SECRET@a.test/x", "view-source:https://…@a.test/x"],
+    ["https://p.test/https://user:SECRET@a.test/x", "https://p.test/https://…@a.test/x"],
+    ["https://a.test/confirm?U0VDUkVUU0VDUkVU==", "https://a.test/confirm?…"],
+    ["https://a.test/@user/b?q=", "https://a.test/@user/b?q="],
+  ]) expect(maskUrl(url!)).toBe(shown!);
+  for (const [text, shown] of [
+    ["java - What does i&1==0 mean? - Stack Overflow", "java - What does i&1==0 mean? - Stack Overflow"],
+    ["S&P500=high", "S&P500=high"],
+    ["at login?code=SECRET now", "at login?code=… now"], ["a=1&code=SECRET", "a=1&code=…"], ["?code=SECRET", "?code=…"],
+  ]) expect(maskAddresses(text!)).toBe(shown!);
 });

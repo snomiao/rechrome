@@ -451,7 +451,7 @@ impl Client {
             return self.run(run_args, verbatim, true);
         }
         let existing_session = served.get("existingSession").is_some_and(Value::truthy);
-        let open_with_url = run_args.first().map(String::as_str) == Some("open") && run_args.len() > 1;
+        let open_with_url = run_args.first().map(String::as_str) == Some("open") && args::operand_index(&run_args).is_some();
         if existing_session && open_with_url {
             let mut goto = vec!["goto".to_string()];
             goto.extend(run_args[1..].iter().cloned());

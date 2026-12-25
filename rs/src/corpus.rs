@@ -86,6 +86,20 @@ fn remotes_and_schemes() {
 }
 
 #[test]
+fn command_word() {
+    let c = corpus();
+    for e in entries(&c, "command") {
+        let a = strings(item(e, 0));
+        assert_eq!(args::normalize_command_args(&a), strings(item(e, 1)), "{a:?}");
+        let operand = match item(e, 2) {
+            Value::Num(n) => (*n >= 0.0).then_some(*n as usize),
+            _ => panic!(),
+        };
+        assert_eq!(args::operand_index(&a), operand, "{a:?}");
+    }
+}
+
+#[test]
 fn argument_handling() {
     let c = corpus();
     for e in entries(&c, "args") {

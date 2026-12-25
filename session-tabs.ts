@@ -10,7 +10,15 @@
 // extension), then the current one with the CLI's own tab-close. Closing the last tab ends the
 // session (the extension disconnects once it has no tab left), so it goes last. A session only
 // sees the tabs in its own group, never the user's other tabs.
+//
+// Since #184 the extension does this itself where it can (its ownedTabs.ts): it knows which tabs the
+// session opened and which the user added, and closes pages that hang or ask "leave site?". It also
+// closes the tabs of a session that got lost, when no socket is left to ask. The way above remains
+// for sessions whose CLI or extension is older.
 
+import { createHash } from "crypto";
+import { connect } from "net";
+import { maskAddresses, maskUrl, scrub } from "./audit.ts";
 import { daemonSessionSockets, sessionSocketCandidates, socketRequest } from "./fill-secret.ts";
 
 /**
@@ -46,6 +54,8 @@ export type CloseTabsOptions = {
   keepLast?: boolean;
   /** For idle reaping: leave a tab the user is looking at (document.visibilityState "visible"). */
   skipVisible?: boolean;
+  /** RECH_CLOSE_TABS, for an extension that applies it itself: it sees Chrome's other tabs. */
+  policy?: TabPolicy;
 };
 
 /** What the run-code below reports; `current` is what to do with the tab it ran on. */
@@ -63,7 +73,14 @@ export type CloseTabsReport = {
   blanked: boolean;
   /** The session is gone: no live browser, or its last tab closed. */
   ended: boolean;
+  /** Tabs in the session's group that the user opened: left open (only an extension that tells them apart). */
+  yours?: number;
 };
+
+/** `rech close` when a tab it should have closed is still open. "Nothing to close" is 0. */
+export const TABS_LEFT_EXIT = 3;
+/** Tabs of the session that are still open although they should be closed. */
+export const tabsLeft = (r: CloseTabsReport): number => r.failed + r.visible;
 
 /**
  * The run-code function: close every tab of the session except the one it runs on, and say what
@@ -110,6 +127,12 @@ export function parseCloseTabsResult(text: string): CloseTabsResult | undefined 
   return { total: n(out.total), closed: n(out.closed), failed: n(out.failed), visible: n(out.visible), current };
 }
 
+/** The first line of a failed command's answer, which is JSON when it was asked for with `json: true`. */
+function errorLine(text: string): string {
+  try { const { error } = JSON.parse(text); if (typeof error === "string") text = error; } catch {}
+  return text.trim().split("\n")[0]!;
+}
+
 type SessionTarget = { socketRoot: string; session: string; cwd: string };
 
 /**
@@ -118,12 +141,21 @@ type SessionTarget = { socketRoot: string; session: string; cwd: string };
  * it before it answers). A timeout is an error: the session is there but not answering.
  */
 export async function runOnSession(target: SessionTarget, args: string[], opts: { json?: boolean; timeoutMs?: number } = {}): Promise<{ ended: true } | { ended: false; isError: boolean; text: string }> {
+  const answer = await callSession(target, "run", { args: { _: args }, cwd: target.cwd, ...(opts.json ? { json: true } : {}) }, opts.timeoutMs);
+  if (answer.ended) return answer;
+  const { error, result: r } = answer.reply;
+  if (error) return { ended: false, isError: true, text: error };
+  return { ended: false, isError: !!r?.isError, text: typeof r === "string" ? r : typeof r?.text === "string" ? r.text : "" };
+}
+
+/** One message to the session's live cliDaemon, whatever it answers. */
+async function callSession(target: SessionTarget, method: string, params: unknown, timeoutMs?: number): Promise<{ ended: true } | { ended: false; reply: { result?: any; error?: string } }> {
   const candidates = [...new Set([...sessionSocketCandidates(target.socketRoot, target.session), ...daemonSessionSockets(target.session)])];
   let failure: unknown;
   for (const path of candidates) {
     let reply: { result?: any; error?: string };
     try {
-      reply = await socketRequest(path, "run", { args: { _: args }, cwd: target.cwd, ...(opts.json ? { json: true } : {}) }, opts.timeoutMs);
+      reply = await socketRequest(path, method, params, timeoutMs);
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code === "ENOENT" || code === "ECONNREFUSED" || code === "ENOTSOCK") continue; // stale: try the next one
@@ -131,9 +163,7 @@ export async function runOnSession(target: SessionTarget, args: string[], opts: 
       failure = e;
       continue;
     }
-    if (reply.error) return { ended: false, isError: true, text: reply.error };
-    const r = reply.result;
-    return { ended: false, isError: !!r?.isError, text: typeof r === "string" ? r : typeof r?.text === "string" ? r.text : "" };
+    return { ended: false, reply };
   }
   if (failure) throw failure instanceof Error ? failure : new Error(String(failure));
   return { ended: true };
@@ -147,9 +177,16 @@ export async function runOnSession(target: SessionTarget, args: string[], opts: 
 export async function closeSessionTabs(target: SessionTarget & CloseTabsOptions & { timeoutMs?: number }): Promise<CloseTabsReport> {
   const report: CloseTabsReport = { total: 0, closed: 0, failed: 0, visible: 0, blanked: false, ended: false };
   const timeoutMs = target.timeoutMs ?? 30_000;
+  const direct = await callSession(target, "endTabs", { policy: target.policy, skipVisible: !!target.skipVisible }, timeoutMs);
+  if (direct.ended) return { ...report, ended: true };
+  if (!direct.reply.error) {
+    const { total, closed, failed, visible, blanked, yours } = direct.reply.result;
+    return { total, closed, failed, visible, blanked, yours, ended: closed === total && !yours };
+  }
+  // An older CLI ("Unknown method") or extension: from here, over the session's own commands.
   const first = await runOnSession(target, ["run-code", buildCloseTabsCode(target)], { json: true, timeoutMs });
   if (first.ended) return { ...report, ended: true };
-  if (first.isError) throw new Error(`could not close this session's tabs: ${first.text.trim().split("\n")[0]}`);
+  if (first.isError) throw new Error(`could not close this session's tabs: ${errorLine(first.text)}`);
   const r = parseCloseTabsResult(first.text);
   if (!r) throw new Error("could not close this session's tabs: the session gave no answer");
   Object.assign(report, { total: r.total, closed: r.closed, failed: r.failed, visible: r.visible });
@@ -164,6 +201,13 @@ export async function closeSessionTabs(target: SessionTarget & CloseTabsOptions 
   return report;
 }
 
+/** `rech close --keep-tabs`: the extension is not to close them later either. */
+export async function keepSessionTabs(target: SessionTarget): Promise<void> {
+  const answer = await callSession(target, "endTabs", { keep: true }, 10_000);
+  // Older: it leaves them open anyway.
+  if (!answer.ended && answer.reply.error && !/unknown method|does not close tabs/i.test(answer.reply.error)) throw new Error(answer.reply.error);
+}
+
 /** "closed 3 tabs", "closed 1 tab, kept 1 on about:blank", for log lines and the CLI. */
 export function describeCloseTabs(r: CloseTabsReport): string {
   const tabs = (n: number) => `${n} tab${n === 1 ? "" : "s"}`;
@@ -171,7 +215,189 @@ export function describeCloseTabs(r: CloseTabsReport): string {
   if (r.blanked) parts.push("kept the last one on about:blank");
   if (r.visible) parts.push(`left ${tabs(r.visible)} the user is looking at`);
   if (r.failed) parts.push(`${tabs(r.failed)} did not close`);
+  if (r.yours) parts.push(`left ${tabs(r.yours)} open that the user added`);
   return parts.join(", ");
+}
+
+// ---------- lost sessions: what the extension is told, and why a session ended (#184) ----------
+
+/** How long the tabs of a lost session wait for it to come back before the extension closes them. */
+export const TAB_GRACE_DEFAULT_MS = 2 * 60_000;
+
+/**
+ * What the extension needs to know about a session, in the address of its connect page. The id is
+ * the same each time this daemon opens the session, so the session can take its tabs back, and it
+ * says nothing about the session: the address ends up in Chrome's history. Undefined when tabs are
+ * to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no list. `fresh`: the
+ * session was closed after it got lost, so it does not get the tabs back that still wait to be closed.
+ */
+export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean }): string | undefined {
+  if (o.policy === "off" || o.graceMs <= 0) return undefined;
+  const session = createHash("sha256").update(`${o.socketRoot}\0${o.session}`).digest("hex").slice(0, 20);
+  return JSON.stringify({ session, graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) });
+}
+
+export type SessionEnd = {
+  /**
+   *   command         `close`, a command that closed the last tab, or an `open` that took over
+   *   tab-closed      its last tab was closed, or taken out of the group, in Chrome
+   *   disconnected    the user disconnected it on the extension's page, and keeps its tabs
+   *   extension-gone  the extension was reloaded or turned off, its worker stopped, or debugging was
+   *                   cancelled in Chrome
+   *   relay-lost      the connection to Chrome broke, as when Chrome quits
+   *   process-gone    the session's process was killed or crashed
+   *   unknown         a session process too old to say, or with a reason this daemon does not know
+   */
+  cause: "command" | "tab-closed" | "disconnected" | "extension-gone" | "relay-lost" | "process-gone" | "unknown";
+  detail: string;
+};
+export type SessionWatch = {
+  /** Set when the extension closes this session's tabs by itself, this long after it got lost. */
+  graceMs?: number;
+  /** Tabs this session took back from an earlier connection that got lost. */
+  tookBack: number;
+  stop(): void;
+};
+
+const END_CAUSES = new Set(["command", "tab-closed", "disconnected", "extension-gone", "relay-lost"]);
+
+/**
+ * Stays connected to the session's process, which says why the session ends right before it does.
+ * A connection that closes without that word means the process itself is gone. Undefined when the
+ * session is not running.
+ */
+export async function watchSession(target: Omit<SessionTarget, "cwd">, onEnd: (end: SessionEnd) => void): Promise<SessionWatch | undefined> {
+  for (const path of new Set([...sessionSocketCandidates(target.socketRoot, target.session), ...daemonSessionSockets(target.session)])) {
+    const watch = await watchSocket(path, onEnd);
+    if (watch) return watch;
+  }
+  return undefined;
+}
+
+function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<SessionWatch | undefined> {
+  return new Promise(resolve => {
+    const sock = connect(path);
+    let buf = "", answered = false, stopped = false, old = false;
+    let end: SessionEnd | undefined;
+    const stop = () => { stopped = true; sock.destroy(); };
+    const answer = (watch?: SessionWatch) => { clearTimeout(timer); if (!answered) { answered = true; resolve(watch); } };
+    const timer = setTimeout(() => { stop(); answer(); }, 5_000);
+    sock.setEncoding("utf8");
+    sock.on("connect", () => sock.write(`${JSON.stringify({ id: 1, method: "watch", params: {} })}\n`));
+    sock.on("data", d => {
+      buf += d;
+      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+        let message: any;
+        try { message = JSON.parse(buf.slice(0, nl)); } catch {}
+        buf = buf.slice(nl + 1);
+        if (message?.id === 1) {
+          old = !!message.error;
+          const { graceMs, tookBack } = message.result?.extension ?? {};
+          answer({ ...(typeof graceMs === "number" ? { graceMs } : {}), tookBack: Number(tookBack) || 0, stop });
+        } else if (message?.method === "ended") {
+          const { cause, detail } = message.params ?? {};
+          end = { cause: END_CAUSES.has(cause) ? cause : "unknown", detail: String(detail).slice(0, 200) };
+        }
+      }
+    });
+    sock.on("error", () => {});
+    sock.on("close", () => {
+      if (!answered) return answer();
+      if (!stopped) onEnd(end ?? (old ? { cause: "unknown", detail: "its process is from an older rechrome and does not say why" } : { cause: "process-gone", detail: "its process was killed or crashed" }));
+    });
+  });
+}
+
+// ---------- tabs left behind (`rech session leftovers`) ----------
+
+/** `closed` is set when they were to be closed. */
+export type LeftoverTab = { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse: boolean; closesAt?: number; closed?: boolean };
+export type Leftovers = { tabs: LeftoverTab[]; report?: { total: number; closed: number; failed: number; visible: number; blanked: boolean } };
+
+/** An extension's own pages by their path only: the connect page's address holds the extension's token. */
+const stripExtensionPages = (s: string) => s.replace(/(\bchrome-extension:\/\/[^\s?#"<>]*)[?#][^\s"<>]*/gi, "$1");
+const shownText = (s: string, mask: (s: string) => string) => scrub(maskAddresses(stripExtensionPages(s)), mask);
+
+/** Chrome's title for an untitled `file:` page, or a host in another script: it ends with the address's own query. */
+function endsAsAddress(title: string, url: string): boolean {
+  const plain = (s: string) => { const t = s.replace(/[\u202a-\u202e]/g, ""); try { return decodeURI(t); } catch { return t; } };
+  const [, path, tail] = /^([^?#]*)([?#][\s\S]+)$/.exec(url) ?? [];
+  if (!tail || !plain(title).endsWith(plain(tail))) return false;
+  const before = plain(title).slice(0, -plain(tail).length), name = plain(path!).split("/").at(-1);
+  return !/\s/.test(before) || !!name && before.endsWith(name); // not "Ticket #1" at /tickets#1
+}
+
+/**
+ * A tab as it may be shown: known fields only, the address without its parameter values, and no title
+ * that is just the address again (Chrome's title for a page without one).
+ */
+function shownTab(tab: LeftoverTab, mask: (s: string) => string): LeftoverTab {
+  const raw = String(tab.url ?? ""), title = String(tab.title ?? "");
+  const url = raw.startsWith("data:") ? raw.replace(/,.*/s, ",…") : maskUrl(stripExtensionPages(raw));
+  let host = "";
+  try { host = new URL(raw).host; } catch { /* no address yet */ }
+  const scheme = /^(?:data|blob|about|view-source):/i.exec(raw)?.[0].toLowerCase();
+  const isAddress = /^[a-z][a-z0-9+.-]*:\/\//i.test(title) || !!scheme && title.toLowerCase().startsWith(scheme)
+    || !!host && title.startsWith(host) && /^(?:$|[/?#])/.test(title.slice(host.length))
+    || endsAsAddress(title, raw);
+  return {
+    id: Number(tab.id), url: scrub(url, mask), title: isAddress ? "" : shownText(title, mask),
+    openedAt: tab.openedAt, lastUsedAt: tab.lastUsedAt, inUse: !!tab.inUse, closesAt: tab.closesAt, closed: tab.closed,
+  };
+}
+
+/**
+ * Asks the extension for the tabs rech provably opened that belong to no session, and has it close
+ * them (`close`: tab ids, or "all" but one the user has in front or in DevTools). No session is
+ * needed: this listens on a loopback port and opens the extension's connect page, which connects
+ * back the way it does for a session. Neither the answer nor an error holds a secret.
+ */
+export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void; close?: "all" | number[]; timeoutMs?: number; answerMs?: number }): Promise<Leftovers> {
+  const mask = (s: string) => o.token ? s.replaceAll(o.token, "[redacted:extension-token]") : s;
+  const path = `/extension/${crypto.randomUUID()}`;
+  let settle!: { resolve: (value: Leftovers) => void; reject: (error: Error) => void };
+  const done = new Promise<Leftovers>((resolve, reject) => { settle = { resolve, reject }; });
+  const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Run `rech setup` for this profile, which copies the new extension, reload it at chrome://extensions (even if it shows the new version there), then try again"));
+  let ownTab: number | undefined;
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: (req, s) => new URL(req.url).pathname === path && s.upgrade(req) ? undefined : new Response(null, { status: 404 }),
+    websocket: {
+      message(ws, data) {
+        let m: any;
+        try { m = JSON.parse(String(data)); } catch { return; }
+        if (m.method === "chrome.tabs.onCreated") ownTab = m.params?.[0]?.id; // an older extension offers its page as a tab
+        else if (m.method === "extension.initialized") {
+          if (m.params?.[0]?.leftovers) {
+            ws.send(JSON.stringify({ id: 1, method: "rechrome.leftovers", params: [{ close: o.close }] }));
+            // It looks at every tab in the profile, and closes them one by one. (serve drops a request after 150 s.)
+            clearTimeout(timer);
+            timer = setTimeout(() => settle.reject(new Error(`the extension is not done yet${o.close ? ". It may still be closing tabs" : ""}: list them again in a while`)), o.answerMs ?? 140_000);
+          } else { if (ownTab !== undefined) ws.send(JSON.stringify({ id: 2, method: "chrome.tabs.remove", params: [ownTab] })); setTimeout(tooOld, 300); }
+        } else if (m.id === 1) m.error ? settle.reject(new Error(m.error)) : settle.resolve(m.result);
+      },
+      close() { settle.reject(new Error("the extension closed the connection")); },
+    },
+  });
+  let timer = setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
+  try {
+    const url = new URL(`chrome-extension://${o.extensionId}/connect.html`);
+    url.searchParams.set("mcpRelayUrl", `ws://127.0.0.1:${server.port}${path}`);
+    url.searchParams.set("client", JSON.stringify({ name: "rech" }));
+    url.searchParams.set("protocolVersion", "2");
+    url.searchParams.set("attempt", crypto.randomUUID());
+    url.searchParams.set("expires", String(Date.now() + 30_000));
+    url.searchParams.set("rech", JSON.stringify({ task: "leftovers" }));
+    url.searchParams.set("token", o.token);
+    o.openPage(url.href);
+    const { tabs, report } = await done;
+    return { tabs: tabs.map(tab => shownTab(tab, mask)), report };
+  } catch (error) {
+    throw new Error(shownText(error instanceof Error ? error.message : String(error), mask));
+  } finally {
+    clearTimeout(timer);
+    server.stop(true); // the extension closes its page when the connection ends
+  }
 }
 
 // ---------- which sessions are rech's, and live ----------

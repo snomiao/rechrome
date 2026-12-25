@@ -28,14 +28,54 @@ predictability contract: a human can tell which browser they're driving from whe
   key) | `cwd`. Don't hard-flip the default — changing the key orphans live sessions.
 - **`rech --isolate <args>`** is sugar for `-s=<random>` — a throwaway session for fragile single-shot
   flows (OAuth/login) that must not share tabs with the worktree's default session.
-- **Ending a session closes its tabs** (#183, `session-tabs.ts`). When a session's relay connection drops,
-  the extension only *ungroups* its tabs and leaves them open, so every path that ends a session (client
+- **Ending a session closes its tabs** (#183, `session-tabs.ts`). Every path that ends a session (client
   `close`, `session close`/`prune`, the idle reaper, a revoked share, the wedge heal) goes through serve's
-  `endSession`/close path, which first closes the tabs of that session's own group over its socket. Never
+  `endSession`/close path, which first asks the extension to close the session's tabs (`endTabs` on the
+  session's socket) and falls back to closing them over the page for an older CLI or extension. Never
   reach for tabs outside the session. Bare `--isolate` sessions are reaped after 15 idle min; every other
   session only with `RECH_SESSION_TTL` (they are documented as kept until closed). Test with
   `session-tabs.integration.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test
   ./session-tabs.browser.test.ts` (headless, disposable profile and extension copy; never the user's Chrome).
+- **A lost session's tabs are closed by the extension alone** (#184, `ownedTabs.ts` in the fork's
+  `packages/extension`): when the session's process, the daemon or the connection is gone, nothing else is
+  left that knows them. It keeps the list in `storage.local` (a reload empties `storage.session`), waits
+  `RECH_TAB_GRACE` in a grey "closing" group, and gives the tabs back to a connection with the same session
+  id (`extensionSessionParam`, in the connect page's address). Rules that are easy to break:
+  - A tab is the session's only if the session created it or one of its pages opened it while the session
+    was acting. Anything else in the group is the user's and is never closed. Chrome puts a popup straight
+    into its opener's group, and `openerTabId` names the tab in front, not the page that opened it, so only
+    `webNavigation.onCreatedNavigationTarget` tells.
+  - An unpacked extension runs its old worker until it is reloaded, but reads its pages from disk at once:
+    keep new logic in the worker, never make `connect.tsx` need a new one.
+  - `chrome.tabs.remove` leaves a page with unsaved input open and brings it to the front: discard first. Two
+    traps: Chrome may give the discarded tab a new id (`currentId`), and in older versions (seen in 148) the
+    whole browser crashes if a debugger had changed the page's size, as DevTools' device toolbar does, so never
+    discard a tab with a debugger on it (`isDebugged`). Chrome for Testing hides both with its field trials:
+    test with `--disable-field-trial-config`.
+  - A connection's end is about the tabs that connection put on the list (`_recorded`), not about the session: the relay
+    refuses a retry's second connect page while the first one works. And everything the worker waits for can outlive its
+    client: after an `await`, look at `connection.closed` and at who has the tab now.
+  - A page that doesn't answer is not a page nobody typed in: it may only be slow. `_wasTypedIn` returns
+    `undefined` for that, and only a page that stays silent through `PATIENCE_MS` counts as hung.
+  - A check is only good right before the tab goes: closing the others takes seconds, and meanwhile a session
+    comes back or the user turns to the tab. `_closeOne` asks again when a tab's turn comes, then checks and
+    marks it (`_going`) in one tick, and `takeBack` takes its tabs in one tick too. No `await` in between.
+  - What `leftovers` returns about a tab goes through `shownTab`, errors through `shownText` (`session-tabs.ts`):
+    the connect page's address holds the extension's token, and Chrome shows an address as the title of a page without one.
+- **The relay handles one message per task** (`ExtensionConnection` in the fork's `cdpRelay.ts`). `ws` emits
+  messages that arrive together in one go, and there events overtook answers: Playwright then dropped the
+  script contexts of a page that was already loaded (a popup, a tab taken back), and every script in it hung
+  until "Command timed out after 60s". Keep `makeWaitForNextTask` there.
+- **The command word may come after options** (`rech --raw close`). Look at `args[0]` only after
+  `commandFirst` (`editor-input.ts`, and its Rust copy in `rs/src/args.rs`); without it, `--raw close` ended
+  the session, left its tab open and exited 0.
+  - The word moves only when that command has every option in front of it. `-s a close`, `--help close` and
+    `--submit type close` stay as written: guessing closed the wrong tabs. Options are read by the rules of the
+    CLI's own parser (`minimist.ts`), and a test compares the lists with its `help.json`.
+  - The log and the audit trail show a command word only when it is in `KNOWN_COMMANDS` (`audit.ts`): behind an
+    unknown option, typed text or an address stands in its place.
+- **`close` on a lost session is remembered** (`endedSessions` in `serve.ts`): the next `open` sends `fresh`, and
+  the extension keeps the old tabs waiting to be closed instead of giving them back.
 - **Profile precedence**: an explicit `?profile=` in `RECHROME_URL` wins over the
   `PLAYWRIGHT_MCP_PROFILE_DIRECTORY` env var; a mismatch warns once (`resolveEffectiveProfile`). A silent
   mismatch is how an OAuth flow can target the WRONG account.

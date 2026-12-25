@@ -83,17 +83,105 @@ pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result
     Ok(rest)
 }
 
-const BOOLEAN_OPEN_FLAGS: [&str; 4] = ["--headed", "--persistent", "--in-memory", "--extension"];
+/// The CLI's options without a value (editor-input.ts BOOLEAN_OPTIONS).
+const BOOLEAN_OPTIONS: [&str; 24] = [
+    "headed", "persistent", "submit", "boxes", "clear", "full-page", "httpOnly", "secure", "static", "with-deps", "dry-run", "list", "force",
+    "only-shell", "no-shell", "annotate", "kill", "hide", "all", "help", "json", "raw", "version", "keep-tabs",
+];
+
+/// `/^--?[^-]/`
+fn is_option(word: &str) -> bool {
+    let rest = word.strip_prefix("--").or_else(|| word.strip_prefix('-'));
+    rest.is_some_and(|r| !r.is_empty() && !r.starts_with('-'))
+}
+
+/// `takesNext(option, next)`: whether the CLI takes `next` for the option's value.
+fn takes_next(option: &str, next: Option<&String>) -> bool {
+    if !option.starts_with('-') || option == "-" || option == "--" || option.contains('=') || (option.starts_with("--no-") && option.len() > 5) {
+        return false;
+    }
+    let Some(next) = next.filter(|n| n.as_str() != "--" && !is_option(n)) else { return false };
+    match option.strip_prefix("--") {
+        Some(name) if BOOLEAN_OPTIONS.contains(&name) => next == "true" || next == "false",
+        _ => true,
+    }
+}
+
+/// `wordIndex(argv, from)`: the first word that is neither an option nor an option's value.
+fn word_index(args: &[String], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < args.len() {
+        if args[i] == "--" {
+            return (i + 1 < args.len()).then_some(i + 1);
+        }
+        if !args[i].starts_with('-') || args[i] == "-" {
+            return Some(i);
+        }
+        i += if takes_next(&args[i], args.get(i + 1)) { 2 } else { 1 };
+    }
+    None
+}
+
+/// The options a command has that moves to the front (editor-input.ts MOVES);
+/// `Some(true)`: with a value.
+fn moves(command: &str, option: &str) -> Option<bool> {
+    match (command, option) {
+        ("open" | "goto" | "tab-new" | "tabs" | "close", "raw" | "json") => Some(false),
+        ("open", "headed" | "persistent") | ("close", "keep-tabs") => Some(false),
+        ("open", "browser" | "config" | "profile") | ("open" | "goto", "wait" | "timeout") => Some(true),
+        _ => None,
+    }
+}
+
+/// `commandFirst(argv)`: `--raw close` -> `close --raw`, for the commands
+/// rech acts on by their first word, and only when the command has every option
+/// in front of it. A session option in front stays there.
+pub fn command_first(args: &[String]) -> Vec<String> {
+    let as_is = || args.to_vec();
+    let lead = args.iter().take_while(|arg| arg.starts_with("-s=")).count();
+    let Some(at) = word_index(args, lead).filter(|&at| at > lead) else { return as_is() };
+    let command = args[at].as_str();
+    // `onlyPrints` and `namesCliSession`.
+    let stays = |a: &String| matches!(a.as_str(), "--help" | "-h" | "--version" | "-v" | "-s" | "--session") || a.starts_with("--session=");
+    if !matches!(command, "open" | "goto" | "tab-new" | "tabs" | "close") || args.iter().take_while(|a| *a != "--").any(stays) {
+        return as_is();
+    }
+    let mut i = lead;
+    while i < at {
+        if !args[i].starts_with("-s=") {
+            let Some(option) = args[i].strip_prefix("--") else { return as_is() };
+            let (name, value) = option.split_once('=').map_or((option, false), |(name, _)| (name, true));
+            let (name, no) = name.strip_prefix("no-").map_or((name, false), |name| (name, true));
+            let next = takes_next(&args[i], args.get(i + 1));
+            match moves(command, name) {
+                Some(true) if !no && (value || next) => {}
+                Some(false) if !value && !next => {}
+                _ => return as_is(),
+            }
+            i += usize::from(next);
+        }
+        i += 1;
+    }
+    let mut out = args[..lead].to_vec();
+    out.push(args[at].clone());
+    out.extend_from_slice(&args[lead..at]);
+    out.extend_from_slice(&args[at + 1..]);
+    out
+}
+
+/// `operandIndex(argv)`: a command's first operand (the address of `open`),
+/// skipping options and their values.
+pub fn operand_index(args: &[String]) -> Option<usize> {
+    word_index(args, 1)
+}
 
 pub fn normalize_command_args(args: &[String]) -> Vec<String> {
-    let mut normalized = args.to_vec();
+    let mut normalized = command_first(args);
     if matches!(normalized.first().map(String::as_str), Some("tabs" | "list")) {
         normalized[0] = "tab-list".into();
     }
     if matches!(normalized.first().map(String::as_str), Some("open" | "goto" | "tab-new")) {
-        let takes_value = |flag: &str| flag.starts_with('-') && !flag.contains('=') && !BOOLEAN_OPEN_FLAGS.contains(&flag);
-        let i = (1..normalized.len()).find(|&idx| !normalized[idx].starts_with('-') && !takes_value(&normalized[idx - 1]));
-        if let Some(i) = i {
+        if let Some(i) = operand_index(&normalized) {
             normalized[i] = with_default_scheme(&normalized[i]);
         }
     }
