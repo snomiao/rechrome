@@ -406,6 +406,18 @@ describe("leftoverTabs", () => {
       { url: "data:text/html,<p>synthetic", title: "data:text/html,<p>synthetic" },
       { url: `https://a.test/${token}`, title: `the token is ${token}` },
       { url: "https://a.test/about", title: "About: us", extra: "synthetic" },
+      { url: "https://a.test/cart.do;jsessionid=synthetic?item=5", title: "Cart" },
+      { url: "view-source:https://user:synthetic@a.test/x", title: "view-source:https://user:synthetic@a.test/x" },
+      { url: "https://a.test/confirm?synthetic0123456==", title: "a.test/confirm?synthetic0123456==" },
+      // Chrome's titles for pages without one: a file, a host and a path in another script.
+      { url: "file:///tmp/my%20page.html#synthetic", title: "my page.html#synthetic" },
+      { url: "file:///tmp/page.html?code=synthetic%20two", title: "page.html?code=synthetic two" },
+      { url: "http://xn--bcher-kva.example/cb?synthetic", title: "bücher.example/cb?synthetic" },
+      { url: "http://a.test/%D7%A9%D7%9C?synthetic", title: "\u202aa.test/של?synthetic\u202c" },
+      // Titles that only look like an address.
+      { url: "https://kb.test/about", title: "About:config - Knowledge Base" },
+      { url: "https://a.test/tickets#1", title: "Ticket #1" },
+      { url: "https://a.test/q", title: "What does i&1==0 mean?" },
     ].map((t, i) => ({ id: i, inUse: false, ...t }));
     const found = await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: extension({ leftovers: true }, (m, ws) => ws.send(JSON.stringify({ id: m.id, result: { tabs: answer } }))) });
     expect(JSON.stringify(found)).not.toMatch(/synthetic/);
@@ -418,6 +430,14 @@ describe("leftoverTabs", () => {
       ["data:text/html,…", ""],
       ["https://a.test/[redacted:extension-token]", "the token is [redacted:extension-token]"],
       ["https://a.test/about", "About: us"],
+      ["https://a.test/cart.do;jsessionid=…?item=…", "Cart"],
+      ["view-source:https://…@a.test/x", ""],
+      ["https://a.test/confirm?…", ""],
+      ["file:///tmp/my%20page.html#…", ""], ["file:///tmp/page.html?code=…", ""],
+      ["http://xn--bcher-kva.example/cb?…", ""], ["http://a.test/%D7%A9%D7%9C?…", ""],
+      ["https://kb.test/about", "About:config - Knowledge Base"],
+      ["https://a.test/tickets#…", "Ticket #1"],
+      ["https://a.test/q", "What does i&1==0 mean?"],
     ]);
   });
 

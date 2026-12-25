@@ -228,12 +228,13 @@ export const TAB_GRACE_DEFAULT_MS = 2 * 60_000;
  * What the extension needs to know about a session, in the address of its connect page. The id is
  * the same each time this daemon opens the session, so the session can take its tabs back, and it
  * says nothing about the session: the address ends up in Chrome's history. Undefined when tabs are
- * to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no list.
+ * to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no list. `fresh`: the
+ * session was closed after it got lost, so it does not get the tabs back that still wait to be closed.
  */
-export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number }): string | undefined {
+export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean }): string | undefined {
   if (o.policy === "off" || o.graceMs <= 0) return undefined;
   const session = createHash("sha256").update(`${o.socketRoot}\0${o.session}`).digest("hex").slice(0, 20);
-  return JSON.stringify({ session, graceMs: o.graceMs, policy: o.policy });
+  return JSON.stringify({ session, graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) });
 }
 
 export type SessionEnd = {
@@ -310,12 +311,21 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
 // ---------- tabs left behind (`rech session leftovers`) ----------
 
 /** `closed` is set when they were to be closed. */
-export type LeftoverTab = { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse: boolean; closed?: boolean };
+export type LeftoverTab = { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse: boolean; closesAt?: number; closed?: boolean };
 export type Leftovers = { tabs: LeftoverTab[]; report?: { total: number; closed: number; failed: number; visible: number; blanked: boolean } };
 
 /** An extension's own pages by their path only: the connect page's address holds the extension's token. */
 const stripExtensionPages = (s: string) => s.replace(/(\bchrome-extension:\/\/[^\s?#"<>]*)[?#][^\s"<>]*/gi, "$1");
 const shownText = (s: string, mask: (s: string) => string) => scrub(maskAddresses(stripExtensionPages(s)), mask);
+
+/** Chrome's title for an untitled `file:` page, or a host in another script: it ends with the address's own query. */
+function endsAsAddress(title: string, url: string): boolean {
+  const plain = (s: string) => { const t = s.replace(/[\u202a-\u202e]/g, ""); try { return decodeURI(t); } catch { return t; } };
+  const [, path, tail] = /^([^?#]*)([?#][\s\S]+)$/.exec(url) ?? [];
+  if (!tail || !plain(title).endsWith(plain(tail))) return false;
+  const before = plain(title).slice(0, -plain(tail).length), name = plain(path!).split("/").at(-1);
+  return !/\s/.test(before) || !!name && before.endsWith(name); // not "Ticket #1" at /tickets#1
+}
 
 /**
  * A tab as it may be shown: known fields only, the address without its parameter values, and no title
@@ -326,11 +336,13 @@ function shownTab(tab: LeftoverTab, mask: (s: string) => string): LeftoverTab {
   const url = raw.startsWith("data:") ? raw.replace(/,.*/s, ",…") : maskUrl(stripExtensionPages(raw));
   let host = "";
   try { host = new URL(raw).host; } catch { /* no address yet */ }
-  const isAddress = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:data|blob|about|view-source):\S)/i.test(title)
-    || !!host && title.startsWith(host) && /^(?:$|[/?#])/.test(title.slice(host.length));
+  const scheme = /^(?:data|blob|about|view-source):/i.exec(raw)?.[0].toLowerCase();
+  const isAddress = /^[a-z][a-z0-9+.-]*:\/\//i.test(title) || !!scheme && title.toLowerCase().startsWith(scheme)
+    || !!host && title.startsWith(host) && /^(?:$|[/?#])/.test(title.slice(host.length))
+    || endsAsAddress(title, raw);
   return {
     id: Number(tab.id), url: scrub(url, mask), title: isAddress ? "" : shownText(title, mask),
-    openedAt: tab.openedAt, lastUsedAt: tab.lastUsedAt, inUse: !!tab.inUse, closed: tab.closed,
+    openedAt: tab.openedAt, lastUsedAt: tab.lastUsedAt, inUse: !!tab.inUse, closesAt: tab.closesAt, closed: tab.closed,
   };
 }
 
@@ -345,7 +357,7 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
   const path = `/extension/${crypto.randomUUID()}`;
   let settle!: { resolve: (value: Leftovers) => void; reject: (error: Error) => void };
   const done = new Promise<Leftovers>((resolve, reject) => { settle = { resolve, reject }; });
-  const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Run `rech setup` for this profile, which copies the new extension, reload it at chrome://extensions, then try again"));
+  const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Run `rech setup` for this profile, which copies the new extension, reload it at chrome://extensions (even if it shows the new version there), then try again"));
   let ownTab: number | undefined;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,

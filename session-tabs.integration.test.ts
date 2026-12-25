@@ -17,9 +17,12 @@ const FAKE_CLI = String.raw`
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 const argv = process.argv.slice(2);
-const session = (argv.find(a => a.startsWith("-s=")) ?? "-s=default").slice(3);
+if (argv.includes("--help")) { process.stdout.write("Usage: playwright-cli\n"); process.exit(0); }
+// Like the real CLI: "-s a" with a space is a session option too, and two of them make one odd name.
+const spaced = argv.indexOf("-s"), own = (argv.find(a => a.startsWith("-s=")) ?? "-s=default").slice(3);
+const session = spaced < 0 ? own : argv[spaced + 1] + "," + own;
 // Like the real CLI, it takes options before the command too.
-const rest = argv.filter(a => !a.startsWith("-s="));
+const rest = argv.filter((a, i) => !a.startsWith("-s=") && (spaced < 0 || (i !== spaced && i !== spaced + 1)));
 const at = rest.findIndex(a => !a.startsWith("-"));
 const cmd = rest[at], params = rest.filter((_, i) => i !== at);
 const operand = params.find(a => !a.startsWith("-"));
@@ -39,7 +42,10 @@ const list = () => st.tabs.map((t, i) => "- " + i + ": " + (i === st.current ? "
 const json = params.includes("--json");
 const alive = () => { try { process.kill(st.pid, 0); return true; } catch { return false; } };
 let tookBack = 0;
-if (st?.pid && !alive()) { if (cmd === "open") tookBack = st.tabs.length; else st = null; rmSync(sock, { force: true }); }
+if (cmd === "open" && operand?.includes("no-answer")) { out("### Error\nError: Extension connection timeout"); process.exit(1); }
+if (st?.pid && !alive()) { if (cmd === "open" && !JSON.parse(extension ?? "{}").fresh) tookBack = st.tabs.length; else st = null; rmSync(sock, { force: true }); }
+if (cmd === "close" && params.some(p => p !== "--raw" && p !== "--json")) { out("Unknown option"); process.exit(1); }
+if (cmd === "tab-list" && existsSync(join(root, "slow"))) Bun.sleepSync(7_000);
 if (cmd === "close") {
   if (!st) { out(json ? JSON.stringify({ session, status: "not-open" }) : "Browser '" + session + "' is not open."); process.exit(0); }
   rmSync(stateFile, { force: true }); rmSync(sock, { force: true });
@@ -345,6 +351,56 @@ test("options in front of the command change nothing: close closes, open reuses,
   expect(h.audit() + h.daemonLog()).not.toContain("do-not-log-this");
 }, 60_000);
 
+test("a live session that answers slowly is not started again by `open` (#184)", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  await h.rech("-s=busy", "open", "https://a.test");
+  const busy = h.lastSession();
+  await writeFile(join(h.root, "slow"), "");
+  expect((await h.rech("-s=busy", "open", "https://b.test")).code).toBe(0);
+  expect(h.cli().filter(l => l.session === busy && l.cmd !== "tab-list").map(l => l.cmd)).toEqual(["open", "goto"]);
+}, 60_000);
+
+test("options in front of the command: when it isn't certain what is meant, no tab closes (#184)", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  await h.rech("open", "https://default.test");
+  const main = h.lastSession(), open = () => h.tabsOf(main);
+  // "-s a" with a space is not rech's: it closed the default session's tabs and said it had closed "a".
+  for (const line of [["-s", "a", "close"], ["close", "-s", "a"]]) {
+    const other = await h.rech(...line);
+    expect(other.stderr).toContain("write -s=<name>");
+    expect(other.stdout).not.toContain("closed");
+  }
+  for (const line of [["--raw", "--help", "close"], ["pw", "--help", "close"], ["pw", "close", "--help"]]) expect((await h.rech(...line)).stdout).toContain("Usage");
+  await h.api("/run", { args: ["close", "--submit", "type"] });          // as an older client would send it
+  await h.rech("close", "--all");
+  // An option of another `session` action is refused, not ignored.
+  for (const line of [["prune", "--idle", "0", "--profile", "other"], ["leftovers", "--close", "--dry-run"], ["close", "x", "--profile", "other"]]) {
+    const refused = await h.rech("session", ...line);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toContain("Nothing was done.");
+  }
+  await h.rech("--submit", "type", "close");
+  expect(h.cli().at(-1)!.cmd).toBe("type");
+  expect(open()).toEqual(["https://default.test"]);
+  expect(h.browser().filter(l => l.cmd === "end-tabs")).toEqual([]);
+
+  // Everything behind "--" is the address; options that only start a browser don't stop the page from opening.
+  expect((await h.rech("open", "--", "https://second.test")).code).toBe(0);
+  expect(open()).toEqual(["https://second.test"]);
+  const headed = await h.rech("--headed", "--browser", "chrome", "open", "https://third.test");
+  expect(headed.code).toBe(0);
+  expect(headed.stderr).toContain("--headed, --browser changed nothing");
+  expect(open()).toEqual(["https://third.test"]);
+  expect(h.cli().at(-1)!).toMatchObject({ cmd: "goto", params: ["https://third.test"] });
+
+  // What stands in the command's place is not shown unless it is a command.
+  await h.rech("--headless", "open", "https://bob:PW-SECRET@a.test/cb?code=CODE-SECRET#id=ID-SECRET");
+  await h.rech("--unknown", "type", "typed SECRET words");
+  const shown = h.daemonLog() + h.audit();
+  expect(shown).toContain("https://…@a.test/cb?code=…");
+  expect(shown).not.toContain("SECRET");
+}, 90_000);
+
 test("with an extension that closes tabs itself: what close says, and why sessions end (#184)", async () => {
   const h = await startHost({}, { modern: true, profiles: "*" });
 
@@ -403,7 +459,39 @@ test("with an extension that closes tabs itself: what close says, and why sessio
   const late = await h.rech("-s=lost", "close");
   expect(late.code).toBe(0);
   expect(late.stderr).toMatch(/this session was lost at \S+ \(its process was killed or crashed\)\. The extension, unless it was turned off, closes its tabs at \d\d:\d\d:\d\d/);
-}, 90_000);
+
+  // --- after that, an open starts clean, and only that one ----------------------------------------
+  const clean = await h.rech("-s=lost", "open", "https://new.test");
+  expect(clean.stderr).not.toContain("back");
+  expect(h.tabsOf(lost)).toEqual(["https://new.test"]);
+  h.kill(lost);
+  await h.until("the third loss", () => h.daemonLog().split(`session ${lost} ended: process-gone`).length === 4);
+
+  // --- --keep-tabs can't reach the extension any more, and says so ---------------------------------
+  const keep = await h.rech("-s=lost", "close", "--keep-tabs");
+  expect(keep.code).toBe(3);
+  expect(keep.stderr).toMatch(/this session was lost at \S+ .*can't be told to keep its tabs: it closes them at \d\d:\d\d:\d\d.*"closing" tab group/);
+  const again = await h.rech("-s=lost", "open");
+  expect(again.stderr).toContain("it has its tab back");
+  expect(h.tabsOf(lost)).toEqual(["https://new.test"]);
+  const fresh = h.cli().filter(l => l.session === lost && l.cmd === "open").map(l => !!JSON.parse(l.extension!).fresh);
+  expect(fresh).toEqual([false, false, true, false]);
+}, 120_000);
+
+test("a session the daemon ends itself: the next command hears the real reason (#184)", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  await h.rech("-s=idle", "open", "https://a.test");
+  const idle = h.lastSession();
+  await h.rech("session", "prune", "--idle", "0");
+  await h.until("the end", () => h.daemonLog().includes(`session ${idle} ended`));
+  const next = await h.rech("-s=idle", "tab-list");
+  expect(next.stderr).toMatch(/this session ended at \S+: closed by rechrome: rech session prune/);
+  // Not the reason for a later end.
+  await h.rech("-s=idle", "open", "https://a.test");
+  await h.rech("-s=idle", "close");
+  await h.until("the second end", () => h.daemonLog().split(`session ${idle} ended`).length === 3);
+  expect(h.daemonLog().split(`session ${idle} ended`)[2]).toStartWith(": command: its last tab was closed by command");
+}, 60_000);
 
 test("tabs that are to stay open: the extension is told, or keeps no list at all (#184)", async () => {
   const h = await startHost({}, { modern: true });
@@ -429,6 +517,10 @@ test("tabs that are to stay open: the extension is told, or keeps no list at all
   expect(closed.code).toBe(3);
   expect(closed.stderr).toContain("its tabs may still be open: RECH_TAB_GRACE is 0. Close them in Chrome.");
   expect(closed.stderr).not.toContain("to open the session");         // the hint for a session that is not open
+  // Still true the next time, and after an open that failed.
+  expect((await off.rech("-s=a", "close")).code).toBe(3);
+  expect((await off.rech("-s=a", "open", "https://no-answer.test")).code).not.toBe(0);
+  expect((await off.rech("-s=a", "close")).code).toBe(3);
 }, 60_000);
 
 // A stand-in for Chrome that is given the extension's connect page and answers as the extension would.
@@ -474,6 +566,14 @@ test("tabs left behind: neither the API nor the CLI shows what their addresses a
   const closed = await h.rech("session", "leftovers", "--close");
   expect(closed.code).toBe(3);
   expect(closed.stdout).toContain("Closed 1 of 2. Somebody may be using the rest. To close them too: rech session leftovers 11 --close");
+
+  // One that its session may still take back is listed as such, and is not in what "close them all" is about.
+  await answer({ tabs: [{ id: 13, url: "https://c.test/", title: "C", inUse: false, closesAt: Date.now() + 60_000 }] });
+  const waiting = await h.rech("session", "leftovers");
+  expect(waiting.stdout).toMatch(/Still waiting for their session, and closed without it by \d\d:\d\d:\d\d: 13\./);
+  expect(waiting.stdout).not.toContain("Close them all");
+  await answer({ tabs: [] });
+  expect((await h.rech("session", "leftovers", "--close")).stdout).toContain("No tabs left behind by rech in qa, or only some that still wait for their session.");
 
   await answer({ error: 'Cannot access "CONNECT_PAGE" or https://a.test/?code=synthetic-code' });
   const refused = await h.api("/sessions/leftovers", { profile: "qa" });

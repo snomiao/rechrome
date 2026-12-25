@@ -5202,6 +5202,15 @@ async function sessionCommand(action: string, name?: string, opts: { idle?: stri
   console.log(`\nUse one: rech -s=<session> open https://example.com (an ${NAMED_ISO_PREFIX}<name> session: rech --isolate=<name> …) · close it: rech session close <session>`);
 }
 
+/** Which options belong to which `rech session` action: one that is ignored could close more than was meant. */
+export function sessionOptionProblem(action: string, given: Record<string, unknown>): string | undefined {
+  const own: Record<string, string[]> = { prune: ["idle", "dry-run"], leftovers: ["close", "profile", "json"] };
+  const wrong = ["idle", "dry-run", "close", "profile", "json"].filter(o => given[o] !== undefined && !own[action]?.includes(o));
+  if (!wrong.length) return;
+  const where = (o: string) => Object.keys(own).find(a => own[a]!.includes(o))!;
+  return `rech session ${action} has no ${wrong.map(o => `--${o}`).join(", ")} (${wrong.map(o => `--${o}: rech session ${where(o)}`).join("; ")}). Nothing was done.`;
+}
+
 /** `rech session prune`: the host closes this link's sessions idle at least `idleMs`, with their tabs. */
 async function pruneSessions(url: string, idleMs: number, idleText: string, dryRun: boolean): Promise<void> {
   const res = await fetch(serviceUrl(url, "sessions/prune"), {
@@ -5231,22 +5240,28 @@ async function leftoversCommand(url: string, ids: string | undefined, opts: { cl
   const res = await fetch(serviceUrl(url, "sessions/leftovers"), {
     method: "POST",
     headers: { Authorization: `Bearer ${parseUrl(url).key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ profile: opts.profile ?? resolveEffectiveProfile(parseUrl(url).profileDirectory), ...(opts.close ? { close: picked?.map(Number) ?? "all" } : {}) }),
+    body: JSON.stringify({ profile: opts.profile ?? (process.env.RECHROME_PROFILE?.trim() || undefined) ?? resolveEffectiveProfile(parseUrl(url).profileDirectory), ...(opts.close ? { close: picked?.map(Number) ?? "all" } : {}) }),
     signal: AbortSignal.timeout(300_000),
   });
-  const body = await res.json().catch(() => null) as { profile?: string; tabs?: { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; closed?: boolean }[]; report?: { visible: number; blanked: boolean }; stderr?: string } | null;
+  const body = await res.json().catch(() => null) as { profile?: string; tabs?: { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse?: boolean; closesAt?: number; closed?: boolean }[]; report?: { visible: number; blanked: boolean }; stderr?: string } | null;
   if (!res.ok || !Array.isArray(body?.tabs)) throw new Error(body?.stderr?.trim() || `The host can't look for tabs left behind (HTTP ${res.status}); it may run an older rech.`);
   const { tabs, report } = body;
   const left = tabs.filter(t => !t.closed);
   if (opts.json) console.log(JSON.stringify({ profile: body.profile, tabs, closed: tabs.length - left.length, left: left.length }, null, 2));
-  else if (!tabs.length) console.log(`No tabs left behind by rech in ${body.profile}${picked ? " with these numbers" : ""}.`);
+  else if (!tabs.length) console.log(`No tabs left behind by rech in ${body.profile}${picked ? " with these numbers" : opts.close ? ", or only some that still wait for their session" : ""}.`);
   else {
     const short = (s: string, n: number) => [...s].length > n ? [...s].slice(0, n - 1).join("") + "…" : s;
     const day = (t?: number) => t ? fmtDate(t) : "-";
     printTable([["TAB", "OPENED", "LAST IN FRONT", ...(report ? ["CLOSED"] : []), "TITLE", "ADDRESS"],
       ...tabs.map(t => [String(t.id), day(t.openedAt), day(t.lastUsedAt), ...(report ? [t.closed ? "yes" : "no"] : []), short(t.title || "-", 40), short(t.url, 80)])]);
-    if (!report) console.log(`\nrech opened these and no session uses them. Close them all: rech session leftovers --close · only some: rech session leftovers ${tabs[0]!.id} --close`);
-    else console.log(`\nClosed ${tabs.length - left.length} of ${tabs.length}.${report.blanked ? " The last one is Chrome's only tab: closing it would quit Chrome, so it shows about:blank."
+    // Their session was just lost: it may take them back, or the extension closes them.
+    const waiting = report ? [] : tabs.filter(t => t.closesAt);
+    if (waiting.length) console.log(`\nStill waiting for their session, and closed without it by ${new Date(Math.max(...waiting.map(t => t.closesAt!))).toLocaleTimeString("en-GB")}: ${waiting.map(t => t.id).join(", ")}. --close leaves these alone unless you give their numbers.`);
+    // Whoever closes a tab by its number should know that they, or somebody else, may be using it.
+    const inUse = report ? [] : tabs.filter(t => t.inUse);
+    if (inUse.length) console.log(`\nPerhaps in use (in front, open in DevTools, or its page doesn't answer): ${inUse.map(t => t.id).join(", ")}. --close leaves ${inUse.length === 1 ? "it" : "them"} open, unless you give the number.`);
+    if (!report && waiting.length < tabs.length) console.log(`\nrech opened these and no session uses them. Close them all: rech session leftovers --close · only some: rech session leftovers ${tabs.find(t => !t.closesAt)!.id} --close`);
+    if (report) console.log(`\nClosed ${tabs.length - left.length} of ${tabs.length}.${report.blanked ? " The last one is Chrome's only tab: closing it would quit Chrome, so it shows about:blank."
       : report.visible ? ` Somebody may be using the rest. To close them too: rech session leftovers ${left.map(t => t.id).join(",")} --close` : ""}`);
   }
   if (report && left.length) process.exitCode = 3; // as `rech close` with a tab left open
@@ -5777,8 +5792,12 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("close", { type: "boolean", describe: "With leftovers: close the tabs it lists" })
       .option("profile", { type: "string", requiresArg: true, describe: "With leftovers: the Chrome profile to look in (default: this link's)" })
       .option("json", { type: "boolean", describe: "With leftovers: print JSON" }),
-      a => a.action === "prune" ? handlers.session("prune", a.name, { idle: a.idle, dryRun: a.dryRun })
-        : a.action === "leftovers" ? handlers.session("leftovers", a.name === undefined ? undefined : String(a.name), { close: a.close, profile: a.profile, json: a.json }) : handlers.session(a.action === "list" ? "ls" : a.action!, a.name))
+      a => {
+        const problem = sessionOptionProblem(a.action!, a);
+        if (problem) throw new Error(problem);
+        return a.action === "prune" ? handlers.session("prune", a.name, { idle: a.idle, dryRun: a.dryRun })
+        : a.action === "leftovers" ? handlers.session("leftovers", a.name === undefined ? undefined : String(a.name), { close: a.close, profile: a.profile, json: a.json }) : handlers.session(a.action === "list" ? "ls" : a.action!, a.name);
+      })
     .command("signal [action]", "Run a WebRTC signal server for your own shares (see docs/signal-selfhost.md)", y => y
       .positional("action", { type: "string", choices: ["serve"], default: "serve" })
       .option("host", { type: "string", requiresArg: true, describe: "Address to bind (default 127.0.0.1; put HTTPS in front)" })

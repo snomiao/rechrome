@@ -97,7 +97,7 @@ export function Control({ state, notify }: ViewProps) {
         </aside>
       </div>
       {output && <pre className="output">{output}</pre>}
-      <div className="row end"><Button kind="ghost" onClick={async () => { const r = await run("close"); if (r?.status === 0) { setShot(null); setRefs([]); } }}>Close this session</Button></div>
+      <div className="row end"><Button kind="ghost" onClick={async () => { const r = await run("close"); if (r?.status === 0 || r?.status === 3) { setShot(null); setRefs([]); } /* 3: ended, but a tab stayed open */ }}>Close this session</Button></div>
     </Section>
   );
 }
