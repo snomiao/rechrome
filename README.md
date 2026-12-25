@@ -88,7 +88,7 @@ A global install keeps itself up to date in the background; [Updates](#updates) 
 rech setup                 # or: rech setup you@example.com (same as --profile)
 ```
 
-Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. It then reads the extension token from the profile, checks the connection, and saves `RECHROME_URL`.
+Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. It then reads the extension token from the profile, checks the connection, and saves `RECHROME_URL`. After an update, run it again: it brings the extension's files in `~/.rechrome/extension` up to date and names the profiles in which to reload the extension.
 
 Check that everything is ready:
 
@@ -448,7 +448,7 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 
 - `--profile <selector>` / `[name]` — exact email, Chrome profile name, or folder (e.g. `"Profile 1"`), not menu numbers.
 - `--token <tok>` (or `RECH_TOKEN`) — supply the extension token explicitly for headless setups instead of auto-reading Chrome storage.
-- `--listen <local|lan|tailscale|IP>` — choose profile exposure up front (`local` is default and removes the profile from remote allowlists; multiple LAN IPs require an explicit IP; LAN binds the selected IP, not `0.0.0.0`).
+- `--listen <local|lan|tailscale|IP>` — choose profile exposure up front (multiple LAN IPs require an explicit IP; LAN binds the selected IP, not `0.0.0.0`). The profile is then reachable only there: it leaves the other scoped listeners. Without this option they stay as they are, and a new profile is local only.
 - `--prefix <path>` / `--port <1-65535>` — path-mounted scoped listener for a reverse proxy (`--prefix` defaults `--port` to management port + 1, i.e. `13776`).
 - `--yes` / `-y` — approve installing `oxmgr` globally (`bun i -g oxmgr` or `npm i -g oxmgr`; default prompt is No) without asking.
 
