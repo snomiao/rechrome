@@ -1,3 +1,4 @@
+use super::quick_share::{QuickRequest, QuickShare};
 use serde::Deserialize;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
@@ -33,6 +34,7 @@ struct Device {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Request {
+    quick: bool,
     share_id: String,
     device_id: String,
     label: String,
@@ -53,6 +55,7 @@ fn pending(reader: impl Read, now: u64) -> io::Result<Vec<Request>> {
         }
         for d in s.devices.into_iter().filter(|d| !d.approved) {
             requests.push(Request {
+                quick: false,
                 label: format!("{} / {} ({})", s.label, d.name, d.id),
                 share_id: s.id.clone(),
                 device_id: d.id,
@@ -105,13 +108,19 @@ impl Requests {
         }
     }
 
-    pub fn refresh(&mut self) -> usize {
+    pub fn refresh(&mut self, quick: &[QuickRequest]) -> usize {
         for ok in self.results.try_iter() {
             self.failed = !ok;
         }
         let result = load();
         let unreadable = result.is_err();
-        let pending = result.unwrap_or_default();
+        let mut pending = result.unwrap_or_default();
+        pending.extend(quick.iter().map(|r| Request {
+            quick: true,
+            share_id: r.invite.clone(),
+            device_id: r.id.clone(),
+            label: r.label.clone(),
+        }));
         let count = pending.len();
         if !self.rows.iter().map(|r| &r.request).eq(&pending) {
             for row in self.rows.drain(..) {
@@ -147,7 +156,7 @@ impl Requests {
         count
     }
 
-    pub fn handle(&self, id: &MenuId) {
+    pub fn handle(&self, id: &MenuId, quick: &mut QuickShare) {
         for row in &self.rows {
             let decision = if row.approve.id() == id {
                 "approve"
@@ -156,6 +165,10 @@ impl Requests {
             } else {
                 continue;
             };
+            if row.request.quick {
+                quick.send(serde_json::json!({"action": decision, "invite":row.request.share_id, "id":row.request.device_id}));
+                return;
+            }
             let request = row.request.clone();
             let sent = self.sent.clone();
             std::thread::spawn(move || {
@@ -206,6 +219,7 @@ mod tests {
         assert_eq!(
             rows[0],
             Request {
+                quick: false,
                 share_id: "a".into(),
                 device_id: "1".into(),
                 label: "qa / browser (1)".into()

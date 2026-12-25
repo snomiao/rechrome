@@ -28,6 +28,14 @@ predictability contract: a human can tell which browser they're driving from whe
   key) | `cwd`. Don't hard-flip the default — changing the key orphans live sessions.
 - **`rech --isolate <args>`** is sugar for `-s=<random>` — a throwaway session for fragile single-shot
   flows (OAuth/login) that must not share tabs with the worktree's default session.
+- **Ending a session closes its tabs** (#183, `session-tabs.ts`). When a session's relay connection drops,
+  the extension only *ungroups* its tabs and leaves them open, so every path that ends a session (client
+  `close`, `session close`/`prune`, the idle reaper, a revoked share, the wedge heal) goes through serve's
+  `endSession`/close path, which first closes the tabs of that session's own group over its socket. Never
+  reach for tabs outside the session. Bare `--isolate` sessions are reaped after 15 idle min; every other
+  session only with `RECH_SESSION_TTL` (they are documented as kept until closed). Test with
+  `session-tabs.integration.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test
+  ./session-tabs.browser.test.ts` (headless, disposable profile and extension copy; never the user's Chrome).
 - **Profile precedence**: an explicit `?profile=` in `RECHROME_URL` wins over the
   `PLAYWRIGHT_MCP_PROFILE_DIRECTORY` env var; a mismatch warns once (`resolveEffectiveProfile`). A silent
   mismatch is how an OAuth flow can target the WRONG account.

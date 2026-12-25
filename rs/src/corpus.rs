@@ -3,7 +3,7 @@
 //! command), and every entry must come out the same here.
 
 use crate::json::{self, JsStr, Value};
-use crate::jsstr::{js_units, lossy, units};
+use crate::jsstr::{js_units, lossy};
 use crate::{args, env, hints, identity, redact, token, url};
 
 fn corpus() -> Value {
@@ -180,5 +180,64 @@ fn redaction_gate_is_a_superset() {
     }
     // The gate has to pass something through, or it proves nothing about speed.
     assert!(clean > 0);
-    let _ = units("");
+}
+
+/// A text of rs/gen/redact-samples.ts: pieces, and [piece, times].
+fn unpack(v: &Value) -> Vec<u16> {
+    let Value::Arr(pieces) = v else { panic!("not a text") };
+    let mut out = Vec::new();
+    for piece in pieces {
+        match piece {
+            Value::Arr(run) => {
+                let Value::Num(times) = run[1] else { panic!("not a run") };
+                out.extend(js_units(s(&run[0])).repeat(times as usize));
+            }
+            one => out.extend(js_units(s(one))),
+        }
+    }
+    out
+}
+
+/// Every rule that finds something in the text by redact.ts must be one the
+/// binary would ask it about. Returns the rules of both.
+fn gate_holds(e: &Value) -> (usize, usize) {
+    let t = unpack(item(e, 0));
+    let finds = strings(item(e, 1));
+    let Some(gate) = redact::may_redact_by(&t) else { return (finds.len(), usize::MAX) };
+    for id in &finds {
+        assert!(gate.contains(&id.as_str()), "{id} of redact.ts finds something in {:?}, but the binary rules it out", lossy(&t));
+    }
+    assert_eq!(redact::may_redact(&t), !gate.is_empty());
+    (finds.len(), gate.len())
+}
+
+#[test]
+fn redaction_gate_rule_by_rule() {
+    let c = corpus();
+    let (mut nothing, mut clean) = (0, 0);
+    for e in entries(&c, "redact_rule") {
+        let (finds, gate) = gate_holds(e);
+        nothing += usize::from(finds == 0);
+        clean += usize::from(gate == 0);
+    }
+    // Every other text of these is a near miss: most of them must pass without bun.
+    assert!(nothing > 500 && clean * 10 > nothing * 7, "{clean} of {nothing} texts redact.ts leaves alone pass without it");
+}
+
+/// As many texts as rs/gen/redact-fuzz.ts wrote to $RECHROME_REDACT_FUZZ.
+#[test]
+#[ignore = "needs a file of rs/gen/redact-fuzz.ts"]
+fn redaction_gate_on_random_texts() {
+    let file = std::env::var("RECHROME_REDACT_FUZZ").expect("RECHROME_REDACT_FUZZ names the file");
+    let text = std::fs::read_to_string(file).expect("the file");
+    let (mut all, mut found, mut clean, mut spent) = (0, 0, 0, 0);
+    for line in text.lines() {
+        let (finds, gate) = gate_holds(&json::parse(line).expect("a line of redact-fuzz.ts"));
+        all += 1;
+        found += usize::from(finds > 0);
+        clean += usize::from(gate == 0);
+        spent += usize::from(gate == usize::MAX);
+    }
+    assert!(all > 0);
+    println!("{all} texts: redact.ts finds something in {found}, the binary passes {clean} without it, {spent} over the budget");
 }

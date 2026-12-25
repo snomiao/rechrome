@@ -201,7 +201,7 @@ export class WebrtcHost {
       else { this.log(`webrtc ${room.cred.label}: peer ${peerId} failed key confirmation`); channel.close(); }
     };
     // Give up on a peer that never completes the handshake (e.g. ICE never connects).
-    setTimeout(() => { if (!channel.confirmed) this.closePeer(room, peerId); }, CONNECT_TIMEOUT_MS + 5000);
+    setTimeout(() => { if (!channel.confirmed) this.closePeer(room, peerId); }, CONNECT_TIMEOUT_MS + 5000).unref();
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     send({ type: "offer", sdp: pc.localDescription.sdp, ice });

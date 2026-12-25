@@ -14,10 +14,13 @@
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod requests;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod quick_share;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod imp {
     use super::requests::Requests;
+    use super::quick_share::QuickShare;
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
     use std::process::Command;
@@ -146,6 +149,32 @@ mod imp {
             ];
             assert!(copy_with_tools("clipboard fixture", tools));
             assert!(!copy_with_tools("different text", tools));
+        }
+
+        #[test]
+        fn the_menu_bar_shows_only_the_icon_on_macos() {
+            for health in [Health::Healthy, Health::Reachable, Health::Down, Health::Unconfigured] {
+                for pending in [0, 2] {
+                    assert_eq!(title(health, pending).is_none(), cfg!(target_os = "macos"));
+                }
+            }
+        }
+
+        #[test]
+        fn the_icon_is_the_app_icon_and_its_color_tells_the_state() {
+            let mut tiles = std::collections::HashSet::new();
+            let states = [Health::Healthy, Health::Reachable, Health::Down, Health::Unconfigured].map(|h| (h, IconPhase::Health));
+            for (health, phase) in states.into_iter().chain([(Health::Healthy, IconPhase::Request)]) {
+                let pixels = icon_pixels(health, phase, 32);
+                let at = |x: usize, y: usize| -> [u8; 4] { pixels[(y * 32 + x) * 4..][..4].try_into().unwrap() };
+                let tile = at(16, 1);
+                assert_eq!(tile[3], 255);
+                assert_eq!(at(0, 0)[3], 0, "the corners are cut off");
+                assert_eq!(at(10, 16), [255; 4], "the left half of the ring is filled");
+                assert_eq!(at(21, 16), tile, "the right half shows the tile");
+                tiles.insert(tile);
+            }
+            assert_eq!(tiles.len(), 5);
         }
 
         #[test]
@@ -295,7 +324,7 @@ mod imp {
         let _ = Command::new("xdg-open").arg(url).spawn();
     }
 
-    fn copy_to_clipboard(text: &str) {
+    fn copy_to_clipboard(text: &str) -> bool {
         // Prefer a Wayland clipboard when available, then try the X11 tools.
         let tools: &[&[&str]] = if cfg!(target_os = "macos") {
             &[&["pbcopy"]]
@@ -304,7 +333,7 @@ mod imp {
         } else {
             &[&["wl-copy"], &["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]]
         };
-        copy_with_tools(text, tools);
+        copy_with_tools(text, tools)
     }
 
     fn copy_with_tools(text: &str, tools: &[&[&str]]) -> bool {
@@ -345,28 +374,40 @@ mod imp {
         }
     }
 
-    fn make_icon(health: Health, phase: IconPhase) -> Icon {
-        const SIZE: i32 = 32;
-        let (r, g, b) = match (phase, health) {
-            (IconPhase::Request, _) => (56, 152, 255), // blue for a pending connection
-            (IconPhase::Health, Health::Healthy) => (52, 199, 89),    // green
-            (IconPhase::Health, Health::Reachable) => (255, 204, 0),  // amber
-            (IconPhase::Health, Health::Down) => (255, 69, 58),       // red
-            (IconPhase::Health, Health::Unconfigured) => (142, 142, 147), // grey
+    /// The app icon: on a rounded tile, a white ring with its left half filled. The tile has the app's blue
+    /// while all is well; another color means something is wrong, or, flashing, that a connection waits for
+    /// an answer. The tooltip and the menu say what. The proportions are those of ui/src-tauri/icons/icon.png.
+    fn icon_pixels(health: Health, phase: IconPhase, size: u32) -> Vec<u8> {
+        let tile: [f32; 3] = match (phase, health) {
+            (IconPhase::Request, _) => [52.0, 199.0, 89.0], // green
+            (IconPhase::Health, Health::Healthy) => [47.0, 111.0, 219.0], // the app's blue
+            (IconPhase::Health, Health::Reachable) => [255.0, 204.0, 0.0], // amber
+            (IconPhase::Health, Health::Down) => [255.0, 69.0, 58.0], // red
+            (IconPhase::Health, Health::Unconfigured) => [142.0, 142.0, 147.0], // grey
         };
-        let c = (SIZE as f32 - 1.0) / 2.0;
-        let radius = SIZE as f32 / 2.0 - 1.0;
-        let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let dx = x as f32 - c;
-                let dy = y as f32 - c;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let alpha = ((radius - dist) + 0.5).clamp(0.0, 1.0);
-                rgba.extend_from_slice(&[r, g, b, (alpha * 255.0) as u8]);
+        let side = size as f32;
+        let (corner, ring, inside) = (0.219 * side, 0.345 * side, 0.293 * side);
+        // How much of a pixel lies inside a shape whose edge is `distance` away (negative: inside).
+        let cover = |distance: f32| (0.5 - distance).clamp(0.0, 1.0);
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let (dx, dy) = (x as f32 + 0.5 - side / 2.0, y as f32 + 0.5 - side / 2.0);
+                let (qx, qy) = (dx.abs() - side / 2.0 + corner, dy.abs() - side / 2.0 + corner);
+                let edge = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
+                let from_center = dx.hypot(dy);
+                let white = cover(from_center - ring) * (1.0 - cover(from_center - inside) * cover(-dx));
+                rgba.extend(tile.map(|c| (c + (255.0 - c) * white).round() as u8));
+                rgba.push((cover(edge) * 255.0).round() as u8);
             }
         }
-        Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).expect("valid RGBA")
+        rgba
+    }
+
+    fn make_icon(health: Health, phase: IconPhase) -> Icon {
+        const SIZE: u32 = 32;
+        // Two pixels per point: macOS draws it 16 points high, like the icons next to it.
+        Icon::from_rgba_with_scale(icon_pixels(health, phase, SIZE), SIZE, SIZE, 2.0).expect("valid RGBA")
     }
 
     fn status_text(parsed: &Option<Parsed>, health: Health) -> String {
@@ -381,13 +422,18 @@ mod imp {
         }
     }
 
-    fn title(health: Health) -> &'static str {
-        match health {
-            Health::Healthy => "rech ✓",
-            Health::Reachable => "rech ~",
-            Health::Down => "rech ✗",
-            Health::Unconfigured => "rech ?",
+    /// The text next to the icon. None on macOS: room in the menu bar is scarce, and the icon is enough.
+    fn title(health: Health, pending: usize) -> Option<String> {
+        if cfg!(target_os = "macos") {
+            return None;
         }
+        Some(match (pending, health) {
+            (0, Health::Healthy) => "rech ✓".into(),
+            (0, Health::Reachable) => "rech ~".into(),
+            (0, Health::Down) => "rech ✗".into(),
+            (0, Health::Unconfigured) => "rech ?".into(),
+            (n, _) => format!("rech ({n})"),
+        })
     }
 
     pub fn run() -> ! {
@@ -425,10 +471,13 @@ mod imp {
         );
 
         let mut requests = Requests::new();
+        let mut quick = QuickShare::new();
         let menu = Menu::new();
         let _ = menu.append_items(&[
             &status_item,
+            &quick.menu,
             &requests.menu,
+            &quick.settings,
             &PredefinedMenuItem::separator(),
             &open_item,
             &restart_item,
@@ -466,7 +515,8 @@ mod imp {
             if Instant::now() >= next_poll {
                 current = read_rechrome_url().and_then(|u| parse_url(&u));
                 let health = current.as_ref().map(probe).unwrap_or(Health::Unconfigured);
-                let count = requests.refresh();
+                quick.refresh(copy_to_clipboard);
+                let count = requests.refresh(quick.requests());
                 phase = phase.next(count);
                 let status = status_text(&current, health);
                 status_item.set_text(&status);
@@ -474,12 +524,12 @@ mod imp {
                 if last_frame.as_ref() != Some(&frame) {
                     if let Some(t) = tray.as_ref() {
                         let _ = t.set_icon(Some(make_icon(health, phase)));
-                        let (tooltip, label) = match count {
-                            0 => (status, title(health).to_string()),
-                            1 => (format!("1 pending connection request — {status}"), "rech (1)".into()),
-                            n => (format!("{n} pending connection requests — {status}"), format!("rech ({n})")),
+                        let tooltip = match count {
+                            0 => status,
+                            1 => format!("1 pending connection request — {status}"),
+                            n => format!("{n} pending connection requests — {status}"),
                         };
-                        let _ = t.set_title(Some(label));
+                        t.set_title(title(health, count));
                         let _ = t.set_tooltip(Some(tooltip));
                     }
                     last_frame = Some(frame);
@@ -504,7 +554,8 @@ mod imp {
                         copy_to_clipboard(&p.raw);
                     }
                 } else {
-                    requests.handle(&ev.id);
+                    quick.handle(&ev.id);
+                    requests.handle(&ev.id, &mut quick);
                 }
             }
         })

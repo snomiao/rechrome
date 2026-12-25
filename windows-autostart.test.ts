@@ -15,6 +15,9 @@ test("logon command preserves custom home and quoted shim paths", () => {
   expect(script).toContain("home''s");
   expect(script).toContain(`& '${bin}' resurrect`);
   expect(script).toContain("$env:PATH='C:\\Program Files\\node'");
+  expect(script).not.toContain("UPDATES_ENV");
+  // A PATH that may be an env file's says so in the script too; other variables are not in it.
+  expect(pm2LogonScript(bin, { PATH: "C:\\x", UPDATES_ENV: "-npm_config_registry ?Path" })).toStartWith("$env:UPDATES_ENV='?Path'; ");
 });
 test("installs once, verifies and reuses existing wiring", () => {
   let command = "";

@@ -1,0 +1,324 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { createServer, type Server, type Socket } from "net";
+import { tmpdir } from "os";
+import { join } from "path";
+import {
+  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, idleSessions, isRechSession, keepLastTab,
+  parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, type CloseTabsOptions,
+} from "./session-tabs.ts";
+import { liveRechSessions, sessionTtlMs } from "./serve.ts";
+
+// ---------- a stand-in for the pages a cliDaemon's run-code sees ----------
+
+type Tab = { url: string; visible?: boolean; close?: "ok" | "hang" | "throw"; evaluated?: number };
+class MockPage {
+  closed = false;
+  constructor(readonly browser: MockBrowser, readonly tab: Tab) {}
+  context() { return { pages: () => this.browser.pages.filter(p => !p.closed) }; }
+  isClosed() { return this.closed; }
+  url() { return this.tab.url; }
+  async evaluate(fn: () => unknown) {
+    this.tab.evaluated = (this.tab.evaluated ?? 0) + 1;
+    expect(String(fn)).toContain("visibilityState");
+    return this.tab.visible ? "visible" : "hidden";
+  }
+  // The daemon's timers, 100x faster so the timeout paths run in milliseconds.
+  waitForTimeout(ms: number) { return new Promise<void>(r => setTimeout(r, ms / 100)); }
+  async goto(url: string) { this.tab.url = url; }
+  async close() {
+    if (this.tab.close === "hang") return new Promise<void>(() => {});
+    if (this.tab.close === "throw") throw new Error("Target closed");
+    this.closed = true;
+    this.browser.closedUrls.push(this.tab.url);
+  }
+}
+class MockBrowser {
+  pages: MockPage[];
+  closedUrls: string[] = [];
+  constructor(tabs: Tab[]) { this.pages = tabs.map(t => new MockPage(this, t)); }
+  open() { return this.pages.filter(p => !p.closed).map(p => p.tab.url); }
+}
+/** Run the run-code the way cliDaemon does: compile the function, call it with the current page. */
+async function runCode(code: string, page: MockPage): Promise<any> {
+  const fn = (0, eval)(`(${code})`);
+  return JSON.parse(JSON.stringify(await fn(page)));
+}
+
+describe("buildCloseTabsCode", () => {
+  test("closes every tab but the one it runs on, which the caller closes last", async () => {
+    const b = new MockBrowser([{ url: "https://a.test" }, { url: "https://b.test" }, { url: "https://c.test" }]);
+    const r = await runCode(buildCloseTabsCode(), b.pages[1]!);
+    expect(r).toEqual({ total: 3, closed: 2, failed: 0, visible: 0, current: "close" });
+    expect(b.open()).toEqual(["https://b.test"]);
+  });
+
+  test("an explicit close never asks what is on screen", async () => {
+    const tabs: Tab[] = [{ url: "https://a.test", visible: true }, { url: "https://b.test" }];
+    const b = new MockBrowser(tabs);
+    const r = await runCode(buildCloseTabsCode(), b.pages[1]!);
+    expect(r.closed).toBe(1);
+    expect(tabs.every(t => !t.evaluated)).toBe(true);
+  });
+
+  test("an idle reap leaves a tab the user is looking at", async () => {
+    const b = new MockBrowser([{ url: "https://seen.test", visible: true }, { url: "https://a.test" }, { url: "https://cur.test" }]);
+    const r = await runCode(buildCloseTabsCode({ skipVisible: true }), b.pages[2]!);
+    expect(r).toEqual({ total: 3, closed: 1, failed: 0, visible: 1, current: "close" });
+    expect(b.open()).toEqual(["https://seen.test", "https://cur.test"]);
+    const b2 = new MockBrowser([{ url: "https://a.test" }, { url: "https://cur.test", visible: true }]);
+    expect((await runCode(buildCloseTabsCode({ skipVisible: true }), b2.pages[1]!)).current).toBe("visible");
+  });
+
+  test("keepLast blanks the last tab instead of leaving none", async () => {
+    const b = new MockBrowser([{ url: "https://a.test" }, { url: "https://cur.test" }]);
+    const r = await runCode(buildCloseTabsCode({ keepLast: true }), b.pages[1]!);
+    expect(r).toEqual({ total: 2, closed: 1, failed: 0, visible: 0, current: "blank" });
+    expect(b.open()).toEqual(["about:blank"]);
+  });
+
+  test("keepLast closes the current tab too when another tab stays open anyway", async () => {
+    const b = new MockBrowser([{ url: "https://seen.test", visible: true }, { url: "https://cur.test" }]);
+    const r = await runCode(buildCloseTabsCode({ keepLast: true, skipVisible: true }), b.pages[1]!);
+    expect(r.current).toBe("close");
+    expect(r.visible).toBe(1);
+  });
+
+  test("a tab that hangs or throws on close is counted, and doesn't stall the run", async () => {
+    const b = new MockBrowser([{ url: "https://hang.test", close: "hang" }, { url: "https://err.test", close: "throw" }, { url: "https://a.test" }, { url: "https://cur.test" }]);
+    const started = Date.now();
+    const r = await runCode(buildCloseTabsCode(), b.pages[3]!);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(r).toEqual({ total: 4, closed: 1, failed: 2, visible: 0, current: "close" });
+  });
+
+  test("keepLast doesn't blank when a tab failed to close (it is still open)", async () => {
+    const b = new MockBrowser([{ url: "https://hang.test", close: "hang" }, { url: "https://cur.test" }]);
+    expect((await runCode(buildCloseTabsCode({ keepLast: true }), b.pages[1]!)).current).toBe("close");
+  });
+
+  test("the options are data, not code", () => {
+    const code = buildCloseTabsCode({ keepLast: true, skipVisible: false, ...({ evil: "\"});process.exit()//" } as CloseTabsOptions) });
+    expect(code).toContain('const opts = {"keepLast":true,"skipVisible":false};');
+    expect(code).not.toContain("process.exit");
+  });
+});
+
+describe("parseCloseTabsResult", () => {
+  const r = { total: 2, closed: 1, failed: 0, visible: 0, current: "close" };
+  test("reads the run-code reply in each shape the cliDaemon sends", () => {
+    expect(parseCloseTabsResult(JSON.stringify({ result: JSON.stringify(r) }))).toEqual(r as any);
+    expect(parseCloseTabsResult(JSON.stringify({ result: JSON.stringify(JSON.stringify(r)) }))).toEqual(r as any);
+    expect(parseCloseTabsResult(`### Result\n${JSON.stringify(r)}\n### Ran Playwright code`)).toEqual(r as any);
+  });
+  test("refuses what isn't a report", () => {
+    expect(parseCloseTabsResult("### Error\nError: boom")).toBeUndefined();
+    expect(parseCloseTabsResult(JSON.stringify({ result: "not json" }))).toBeUndefined();
+    expect(parseCloseTabsResult(JSON.stringify({ result: JSON.stringify({ total: -1, closed: "x", current: "rm -rf" }) })))
+      .toEqual({ total: 0, closed: 0, failed: 0, visible: 0, current: "close" });
+  });
+});
+
+// ---------- closeSessionTabs against a fake cliDaemon socket ----------
+
+let root = "";
+let daemonDir = "";
+const savedDaemonDir = process.env.PLAYWRIGHT_DAEMON_SESSION_DIR;
+const servers: Server[] = [];
+beforeAll(() => {
+  // Short: unix socket paths must fit macOS's 104 bytes.
+  root = mkdtempSync(join(tmpdir(), "rst-"));
+  daemonDir = join(root, "daemon");
+  mkdirSync(daemonDir);
+  // Never look at the real CLI's session files.
+  process.env.PLAYWRIGHT_DAEMON_SESSION_DIR = daemonDir;
+});
+afterAll(() => {
+  for (const s of servers) s.close();
+  if (savedDaemonDir === undefined) delete process.env.PLAYWRIGHT_DAEMON_SESSION_DIR;
+  else process.env.PLAYWRIGHT_DAEMON_SESSION_DIR = savedDaemonDir;
+  rmSync(root, { recursive: true, force: true });
+});
+
+type Seen = { args: string[]; cwd?: string; json?: boolean };
+/**
+ * A cliDaemon for one session: newline-delimited JSON over a unix socket. run-code runs the code
+ * against MockPages; tab-close closes the current one, and once no tab is left the daemon hangs
+ * up without answering, as the real one exits when its last tab goes.
+ */
+async function fakeDaemon(session: string, tabs: Tab[], opts: { hang?: boolean; error?: string } = {}) {
+  const browser = new MockBrowser(tabs);
+  const seen: Seen[] = [];
+  let current = browser.pages.at(-1)!;
+  const path = join(root, `0123456789abcdef-${session}.sock`);
+  const server = createServer((sock: Socket) => {
+    let buf = "";
+    sock.setEncoding("utf8");
+    sock.on("data", async d => {
+      buf += d;
+      const nl = buf.indexOf("\n");
+      if (nl < 0) return;
+      const msg = JSON.parse(buf.slice(0, nl));
+      seen.push({ args: msg.params.args._, cwd: msg.params.cwd, json: msg.params.json });
+      if (opts.hang) return;
+      const reply = (result: unknown) => sock.end(`${JSON.stringify({ id: msg.id, result })}\n`);
+      if (opts.error) return reply({ isError: true, text: opts.error });
+      const [cmd, code] = msg.params.args._;
+      if (cmd === "run-code") {
+        const result = await runCode(code, current);
+        return reply({ isError: false, text: JSON.stringify({ result: JSON.stringify(result) }) });
+      }
+      if (cmd === "tab-close") {
+        await current.close();
+        const left = browser.pages.filter(p => !p.closed);
+        if (!left.length) { server.close(); return sock.destroy(); }
+        current = left[0]!;
+        return reply({ isError: false, text: "### Result\n- 0: (current)" });
+      }
+      reply({ isError: true, text: `unknown ${cmd}` });
+    });
+  });
+  servers.push(server);
+  await new Promise<void>(r => server.listen(path, r));
+  return { browser, seen, path };
+}
+
+describe("closeSessionTabs", () => {
+  const target = (session: string) => ({ socketRoot: root, session, cwd: "/work" });
+
+  test("closes the others, then the current one with tab-close; the session ends", async () => {
+    const d = await fakeDaemon("a1b2c3d4-two", [{ url: "https://a.test" }, { url: "https://b.test" }]);
+    const r = await closeSessionTabs(target("a1b2c3d4-two"));
+    expect(r).toEqual({ total: 2, closed: 2, failed: 0, visible: 0, blanked: false, ended: true });
+    expect(d.seen.map(s => s.args[0])).toEqual(["run-code", "tab-close"]);
+    expect(d.seen[0]).toMatchObject({ cwd: "/work", json: true });
+    expect(d.browser.open()).toEqual([]);
+  });
+
+  test("keepLast keeps the one tab on about:blank and sends no tab-close", async () => {
+    const d = await fakeDaemon("a1b2c3d4-keep", [{ url: "https://a.test" }, { url: "https://b.test" }]);
+    const r = await closeSessionTabs({ ...target("a1b2c3d4-keep"), keepLast: true });
+    expect(r).toMatchObject({ total: 2, closed: 1, blanked: true, ended: false });
+    expect(d.seen.map(s => s.args[0])).toEqual(["run-code"]);
+    expect(d.browser.open()).toEqual(["about:blank"]);
+  });
+
+  test("a reap leaves the tab on screen and says so", async () => {
+    const d = await fakeDaemon("a1b2c3d4-seen", [{ url: "https://a.test" }, { url: "https://cur.test", visible: true }]);
+    const r = await closeSessionTabs({ ...target("a1b2c3d4-seen"), skipVisible: true });
+    expect(r).toMatchObject({ closed: 1, visible: 1, ended: false });
+    expect(d.seen.map(s => s.args[0])).toEqual(["run-code"]);
+    expect(describeCloseTabs(r)).toBe("closed 1 tab, left 1 tab the user is looking at");
+  });
+
+  test("only this session's socket: another session's (or a sub-session's) is never used", async () => {
+    const other = await fakeDaemon("a1b2c3d4-x-a1b2c3d4", [{ url: "https://other.test" }]);
+    const r = await closeSessionTabs(target("a1b2c3d4"));
+    expect(r).toEqual({ total: 0, closed: 0, failed: 0, visible: 0, blanked: false, ended: true });
+    expect(other.seen).toEqual([]);
+  });
+
+  test("no live browser: nothing to close, no error (also a stale socket file)", async () => {
+    expect((await closeSessionTabs(target("a1b2c3d4-none"))).ended).toBe(true);
+    writeFileSync(join(root, "0123456789abcdef-a1b2c3d4-stale.sock"), "");
+    expect((await closeSessionTabs(target("a1b2c3d4-stale"))).ended).toBe(true);
+  });
+
+  test("a session that doesn't answer is an error, within the timeout", async () => {
+    await fakeDaemon("a1b2c3d4-hung", [{ url: "https://a.test" }], { hang: true });
+    const started = Date.now();
+    await expect(closeSessionTabs({ ...target("a1b2c3d4-hung"), timeoutMs: 300 })).rejects.toThrow("timeout");
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  test("a run-code error is reported with its first line", async () => {
+    await fakeDaemon("a1b2c3d4-err", [{ url: "https://a.test" }], { error: "### Error\nError: page crashed\nmore" });
+    await expect(closeSessionTabs(target("a1b2c3d4-err"))).rejects.toThrow("could not close this session's tabs: ### Error");
+  });
+});
+
+// ---------- which sessions, and when ----------
+
+describe("session names and liveness", () => {
+  test("a socket's session, with or without the workspace hash", () => {
+    expect(sessionOfSocket("8896818306889f2c-a1b2c3d4-iso_login.sock")).toBe("a1b2c3d4-iso_login");
+    expect(sessionOfSocket("8896818306889f2c-a1b2c3d4.sock")).toBe("a1b2c3d4");
+    expect(sessionOfSocket("a1b2c3d4-x.sock")).toBe("a1b2c3d4-x");
+    expect(sessionOfSocket("a1b2c3d4-x.session")).toBeUndefined();
+  });
+  test("only names rech makes count", () => {
+    expect(isRechSession("a1b2c3d4")).toBe(true);
+    expect(isRechSession("a1b2c3d4-iso-0123456789abcdef")).toBe(true);
+    expect(isRechSession("a1b2c3d4-iso_login")).toBe(true);
+    expect(isRechSession("default")).toBe(false);          // someone's own playwright-cli
+    expect(isRechSession("my-session")).toBe(false);
+    expect(isRechSession("a1b2c3d4-../x")).toBe(false);
+    expect(sessionDisplayName("a1b2c3d4")).toBe("default");
+    expect(sessionDisplayName("a1b2c3d4-iso_login")).toBe("iso_login");
+  });
+  test("liveRechSessions reads sockets, and session files on Windows", () => {
+    const dir = mkdtempSync(join(root, "live-"));
+    for (const f of ["8896818306889f2c-a1b2c3d4.sock", "8896818306889f2c-a1b2c3d4-iso_x.sock", "8896818306889f2c-default.sock", "a1b2c3d4-old.sock", "notes.txt"])
+      writeFileSync(join(dir, f), "");
+    expect([...liveRechSessions(dir, { platform: "darwin" })].sort()).toEqual(["a1b2c3d4", "a1b2c3d4-iso_x", "a1b2c3d4-old"]);
+    const sessions = join(dir, "daemon", "8896818306889f2c");
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(join(sessions, "e5f6a7b8-pipe.session"), "{}");
+    writeFileSync(join(sessions, "default.session"), "{}");
+    const env = { PLAYWRIGHT_DAEMON_SESSION_DIR: join(dir, "daemon") };
+    expect(liveRechSessions(join(dir, "none"), { platform: "win32", env })).toEqual(new Set(["e5f6a7b8-pipe"]));
+    expect(liveRechSessions(join(dir, "none"), { platform: "linux", env })).toEqual(new Set());
+  });
+});
+
+describe("idle reaping", () => {
+  test("TTLs: bare --isolate after 15 minutes; everything else only when the daemon opts in", () => {
+    expect(sessionTtlMs("a1b2c3d4-iso-0123456789abcdef")).toBe(15 * 60_000);
+    expect(sessionTtlMs("a1b2c3d4-iso_login", { iso: 1, other: 0 })).toBe(0);
+    expect(sessionTtlMs("a1b2c3d4", { iso: 1, other: 0 })).toBe(0);
+    expect(sessionTtlMs("a1b2c3d4-work", { iso: 1, other: 86_400_000 })).toBe(86_400_000);
+  });
+  test("picks sessions past their TTL, oldest first, never a busy one or one with no TTL", () => {
+    const now = 1_000_000;
+    const activity = new Map([["a-iso-1", now - 5_000], ["a-iso-2", now - 9_000], ["a-iso-3", now - 1_000], ["a-busy-iso-4", now - 9_000], ["a-named", now - 99_000]]);
+    const ttl = (s: string) => (s.includes("iso") ? 2_000 : 0);
+    expect(idleSessions(activity, now, ttl, s => s.includes("busy"))).toEqual(["a-iso-2", "a-iso-1"]);
+  });
+  test("durations from the environment", () => {
+    expect(envDurationMs(undefined, 5)).toBe(5);
+    expect(envDurationMs("", 5)).toBe(5);
+    expect(envDurationMs("900000", 5)).toBe(900_000);
+    expect(envDurationMs("0", 5)).toBe(0);
+    expect(envDurationMs("off", 5)).toBe(0);
+    expect(envDurationMs("24h", 5)).toBe(86_400_000);
+    expect(envDurationMs("90s", 5)).toBe(90_000);
+    expect(envDurationMs("soon", 5)).toBe(5);
+    expect(parseDurationMs("15m")).toBe(900_000);
+    expect(parseDurationMs("2d")).toBe(172_800_000);
+    expect(parseDurationMs("0")).toBe(0);
+    expect(() => parseDurationMs("1 week")).toThrow("Durations look like");
+  });
+});
+
+describe("the last tab", () => {
+  test("RECH_CLOSE_TABS", () => {
+    expect(tabPolicy(undefined)).toBe("auto");
+    expect(tabPolicy("ALL")).toBe("all");
+    expect(tabPolicy("keep-last")).toBe("keep-last");
+    expect(tabPolicy("off")).toBe("off");
+    expect(tabPolicy("yes please")).toBe("auto");
+  });
+  test("auto: macOS closes it (Chrome runs on with no window); elsewhere it stays unless another session holds Chrome open", () => {
+    expect(keepLastTab({ policy: "auto", platform: "darwin", otherLiveOnSameBrowser: false })).toBe(false);
+    expect(keepLastTab({ policy: "auto", platform: "win32", otherLiveOnSameBrowser: false })).toBe(true);
+    expect(keepLastTab({ policy: "auto", platform: "linux", otherLiveOnSameBrowser: false })).toBe(true);
+    expect(keepLastTab({ policy: "auto", platform: "win32", otherLiveOnSameBrowser: true })).toBe(false);
+    expect(keepLastTab({ policy: "all", platform: "win32", otherLiveOnSameBrowser: false })).toBe(false);
+    expect(keepLastTab({ policy: "keep-last", platform: "darwin", otherLiveOnSameBrowser: true })).toBe(true);
+  });
+  test("what the CLI and the log say", () => {
+    expect(describeCloseTabs({ total: 3, closed: 3, failed: 0, visible: 0, blanked: false, ended: true })).toBe("closed 3 tabs");
+    expect(describeCloseTabs({ total: 2, closed: 1, failed: 0, visible: 0, blanked: true, ended: false })).toBe("closed 1 tab, kept the last one on about:blank");
+    expect(describeCloseTabs({ total: 2, closed: 0, failed: 2, visible: 0, blanked: false, ended: false })).toBe("closed 0 tabs, 2 tabs did not close");
+  });
+});
