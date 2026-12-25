@@ -145,6 +145,29 @@ mod imp {
         }
 
         #[test]
+        fn the_menu_bar_shows_only_the_icon_on_macos() {
+            for health in [Health::Healthy, Health::Reachable, Health::Down, Health::Unconfigured] {
+                assert_eq!(title(health).is_none(), cfg!(target_os = "macos"));
+            }
+        }
+
+        #[test]
+        fn the_icon_is_the_app_icon_and_its_color_tells_the_state() {
+            let mut tiles = std::collections::HashSet::new();
+            for health in [Health::Healthy, Health::Reachable, Health::Down, Health::Unconfigured] {
+                let pixels = icon_pixels(health, 32);
+                let at = |x: usize, y: usize| -> [u8; 4] { pixels[(y * 32 + x) * 4..][..4].try_into().unwrap() };
+                let tile = at(16, 1);
+                assert_eq!(tile[3], 255);
+                assert_eq!(at(0, 0)[3], 0, "the corners are cut off");
+                assert_eq!(at(10, 16), [255; 4], "the left half of the ring is filled");
+                assert_eq!(at(21, 16), tile, "the right half shows the tile");
+                tiles.insert(tile);
+            }
+            assert_eq!(tiles.len(), 4);
+        }
+
+        #[test]
         fn prefixed_urls_keep_path_without_credentials_or_query() {
             let p = parse_url("http://secret@localhost:13776/rechrome?profile=qa").unwrap();
             assert_eq!(p.prefix, "/rechrome/");
@@ -314,27 +337,39 @@ mod imp {
         false
     }
 
-    fn make_icon(health: Health) -> Icon {
-        const SIZE: i32 = 32;
-        let (r, g, b) = match health {
-            Health::Healthy => (52, 199, 89),    // green
-            Health::Reachable => (255, 204, 0),  // amber
-            Health::Down => (255, 69, 58),       // red
-            Health::Unconfigured => (142, 142, 147), // grey
+    /// The app icon: on a rounded tile, a white ring with its left half filled. The tile has the app's blue
+    /// while all is well; another color means something is wrong, and the tooltip and the menu say what.
+    /// The proportions are those of ui/src-tauri/icons/icon.png.
+    fn icon_pixels(health: Health, size: u32) -> Vec<u8> {
+        let tile: [f32; 3] = match health {
+            Health::Healthy => [47.0, 111.0, 219.0],  // the app's blue
+            Health::Reachable => [255.0, 204.0, 0.0], // amber
+            Health::Down => [255.0, 69.0, 58.0],      // red
+            Health::Unconfigured => [142.0, 142.0, 147.0], // grey
         };
-        let c = (SIZE as f32 - 1.0) / 2.0;
-        let radius = SIZE as f32 / 2.0 - 1.0;
-        let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let dx = x as f32 - c;
-                let dy = y as f32 - c;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let alpha = ((radius - dist) + 0.5).clamp(0.0, 1.0);
-                rgba.extend_from_slice(&[r, g, b, (alpha * 255.0) as u8]);
+        let side = size as f32;
+        let (corner, ring, inside) = (0.219 * side, 0.345 * side, 0.293 * side);
+        // How much of a pixel lies inside a shape whose edge is `distance` away (negative: inside).
+        let cover = |distance: f32| (0.5 - distance).clamp(0.0, 1.0);
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let (dx, dy) = (x as f32 + 0.5 - side / 2.0, y as f32 + 0.5 - side / 2.0);
+                let (qx, qy) = (dx.abs() - side / 2.0 + corner, dy.abs() - side / 2.0 + corner);
+                let edge = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
+                let from_center = dx.hypot(dy);
+                let white = cover(from_center - ring) * (1.0 - cover(from_center - inside) * cover(-dx));
+                rgba.extend(tile.map(|c| (c + (255.0 - c) * white).round() as u8));
+                rgba.push((cover(edge) * 255.0).round() as u8);
             }
         }
-        Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).expect("valid RGBA")
+        rgba
+    }
+
+    fn make_icon(health: Health) -> Icon {
+        const SIZE: u32 = 32;
+        // Two pixels per point: macOS draws it 16 points high, like the icons next to it.
+        Icon::from_rgba_with_scale(icon_pixels(health, SIZE), SIZE, SIZE, 2.0).expect("valid RGBA")
     }
 
     fn status_text(parsed: &Option<Parsed>, health: Health) -> String {
@@ -349,13 +384,17 @@ mod imp {
         }
     }
 
-    fn title(health: Health) -> &'static str {
-        match health {
+    /// The text next to the icon. None on macOS: room in the menu bar is scarce, and the icon is enough.
+    fn title(health: Health) -> Option<&'static str> {
+        if cfg!(target_os = "macos") {
+            return None;
+        }
+        Some(match health {
             Health::Healthy => "rech ✓",
             Health::Reachable => "rech ~",
             Health::Down => "rech ✗",
             Health::Unconfigured => "rech ?",
-        }
+        })
     }
 
     pub fn run() -> ! {
@@ -422,7 +461,7 @@ mod imp {
             if Some(health) != *last_health {
                 if let Some(t) = tray.as_ref() {
                     let _ = t.set_icon(Some(make_icon(health)));
-                    let _ = t.set_title(Some(title(health)));
+                    t.set_title(title(health));
                     let _ = t.set_tooltip(Some(status_text(&parsed, health)));
                 }
                 *last_health = Some(health);
@@ -441,13 +480,14 @@ mod imp {
                         Some(p) => probe(p),
                     };
                     status_item.set_text(status_text(&parsed, health));
-                    match TrayIconBuilder::new()
+                    let mut builder = TrayIconBuilder::new()
                         .with_menu(Box::new(menu.clone()))
                         .with_tooltip(status_text(&parsed, health))
-                        .with_title(title(health))
-                        .with_icon(make_icon(health))
-                        .build()
-                    {
+                        .with_icon(make_icon(health));
+                    if let Some(title) = title(health) {
+                        builder = builder.with_title(title);
+                    }
+                    match builder.build() {
                         Ok(t) => tray = Some(t),
                         Err(e) => {
                             // No window server (e.g. headless macOS/Windows) —

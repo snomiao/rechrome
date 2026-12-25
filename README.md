@@ -457,7 +457,7 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 **Platform & daemon commands:**
 
 - `rech serve` runs the daemon in the foreground; `rech serve daemon` registers/starts it under `oxmgr` (or `pm2` fallback) while keeping any client `RECHROME_URL`.
-- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
+- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. It is blue while all is well, amber when the daemon answers but rejects the key, red when it is not running, and grey before setup; its tooltip and menu say so in words. On macOS the menu bar shows the icon only. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
 - **macOS Full Disk Access**: launchd/oxmgr daemons need Full Disk Access for their `bun` binary to read `~/Library/Application Support/Google/Chrome` (or keep `rech serve` under a Terminal session). See [Keeping `rech serve` running on macOS](docs/macos-daemon.md) and [oxmgr env leak troubleshooting](docs/oxmgr-env-leak.md).
 - **Windows interactive desktop**: Chrome's extension bridge must share Chrome's interactive Windows session, not session 0. See [Windows desktop sessions](docs/windows-sessions.md).
 - **AI coding agent skills**: agents automating setup can use [rechrome setup skill](skills/rechrome-setup/SKILL.md) (macOS) or [Windows desktop UI skill](skills/windows-desktop-ui/SKILL.md). `rech setup` auto-detects Codex and Claude Code hints; override with `RECH_SETUP_AGENT=codex|claude|none`.
