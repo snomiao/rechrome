@@ -410,6 +410,8 @@ rech drop e17 ./a.png --force              # drop on the target itself even if t
 
 Files a page downloads land on the **client** in `<project>/.rechrome/output/`. The host stages each file privately and deletes it 30 seconds after it was fetched (unfetched downloads expire after **10 minutes**). Downloads are logged on the host with filename, size, and SHA-256. Keep a host copy per listener with `rech listener set <listener> --keep-downloads`. Downloads finishing after a command returns are handed over by the next command on that tab.
 
+**Not in your own Chrome yet**: in a session that goes through the extension, a file that a page downloads stays in Chrome's download folder on the host, and rech doesn't hear about it ([#200](https://github.com/snomiao/rechrome/issues/200)).
+
 ### Recording the tab: `rech record`
 
 Save a video of the active tab (works on background tabs, no click or permission prompt, no audio) to `<project>/.rechrome/output/`:
