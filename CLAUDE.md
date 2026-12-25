@@ -50,6 +50,8 @@ predictability contract: a human can tell which browser they're driving from whe
     it can't attach any more, makes another tab, and the page stays. `/json/new` names no opener, so a
     headless test has to add it (`namesTheTabInFront` in `session-tabs.browser.test.ts`).
   - Chrome leaves the debugger on a tab when it stops the worker: the next one detaches it first (`detachFormerWorker`).
+  - Playwright's `Target.setAutoAttach` pauses new workers of a page. The connect page's worker is the extension itself, and
+    paused it hangs for every client until someone reloads it: the extension leaves service workers out (`NO_SERVICE_WORKERS`).
   - An unpacked extension runs its old worker until it is reloaded, but reads its pages from disk at once:
     keep new logic in the worker, never make `connect.tsx` need a new one.
   - `chrome.tabs.remove` leaves a page with unsaved input open and brings it to the front: discard first. Two

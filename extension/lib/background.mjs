@@ -58,6 +58,7 @@ const ALLOWED_CHROME_COMMANDS = /* @__PURE__ */ new Set([
   "chrome.tabs.create",
   "chrome.tabs.remove"
 ]);
+const NO_SERVICE_WORKERS = [{ type: "service_worker", exclude: true }, { type: "browser", exclude: true }, { type: "tab", exclude: true }, {}];
 class ProtocolV2Handler {
   constructor(context) {
     __publicField(this, "_context");
@@ -66,6 +67,8 @@ class ProtocolV2Handler {
   async handleCommand(message) {
     if (ALLOWED_CHROME_COMMANDS.has(message.method)) {
       const args = message.params ?? [];
+      if (message.method === "chrome.debugger.sendCommand" && args[1] === "Target.setAutoAttach" && args[2] && !args[2].filter)
+        args[2] = { ...args[2], filter: NO_SERVICE_WORKERS };
       if (message.method === "chrome.tabs.remove")
         this._context.notifyTabsRemoving(args[0]);
       const result = await invokeChromeMethod(message.method, args);
