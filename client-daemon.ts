@@ -7,7 +7,7 @@ import { join } from "path";
 import { roomOf } from "./secret.ts";
 import { WebrtcClient } from "./webrtc.ts";
 import { PROTOCOL, peerVersionOf, type PeerVersion } from "./peer-version.ts";
-import { ownOptions } from "./own-env.mjs";
+import { ownOptions } from "./daemon-manager.ts";
 
 export const CLIENT_DAEMON_DIR = join(homedir(), ".rechrome");
 export const CLIENT_DAEMON_SOCK = join(CLIENT_DAEMON_DIR, "client-daemon.sock");

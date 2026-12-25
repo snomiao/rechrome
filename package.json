@@ -45,7 +45,6 @@
     "rechrome-cli.mjs",
     "updates.mjs",
     "updates.d.mts",
-    "own-env.mjs",
     "cli-help.txt",
     "serve.js",
     "serve.ts",

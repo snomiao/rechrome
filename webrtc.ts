@@ -16,7 +16,7 @@ import { randomBytes } from "crypto";
 import { roomAuthOf, roomOf } from "./secret.ts";
 import { MAX_CHUNK, randomHex, transcriptHash } from "./e2e.ts";
 import { SealedChannel, SignalSocket, signalSocketUrl } from "./rtc-channel.ts";
-import { installEnv, ownOptions } from "./own-env.mjs";
+import { installEnv, ownOptions } from "./daemon-manager.ts";
 import { PROTOCOL, UPGRADE_REQUIRED, peerVersionOf, type PeerVersion } from "./peer-version.ts";
 
 export { SIGNAL_PROTO, signalSocketUrl } from "./rtc-channel.ts";
