@@ -88,7 +88,7 @@ A global install keeps itself up to date in the background; [Updates](#updates) 
 rech setup                 # or: rech setup you@example.com (same as --profile)
 ```
 
-Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. It then reads the extension token from the profile, checks the connection, and saves `RECHROME_URL`.
+Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. It then reads the extension token from the profile, checks the connection, and saves `RECHROME_URL`. After an update, run it again: it brings the extension's files in `~/.rechrome/extension` up to date and says when to reload the extension in Chrome.
 
 Check that everything is ready:
 
