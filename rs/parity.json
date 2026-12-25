@@ -2315,6 +2315,78 @@
       ]
     },
     {
+      "name": "answer: a download fails with 502 for good: a snapshot failed",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":502,\"raw\":\"no file here\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download fails with 502 for good: the click is done",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":502,\"raw\":\"no file here\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download fails with 503, then comes",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":503,\"raw\":\"no file here\"},{\"status\":200,\"raw\":\"yml\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download is gone (404): the click is done",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":404,\"raw\":\"no file here\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download is gone (404), of a command that failed",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":3,\"stdout\":\"\",\"stderr\":\"no\\n\",\"files\":[\"page.yml\"]}}]},\"files\":{\"page.yml\":{\"status\":404,\"raw\":\"no file here\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "answer: a download that breaks off twice: a file that was asked for",
       "args": [
         "eval",
@@ -5045,6 +5117,42 @@
       "after": [
         "ls -A .rechrome/output 2>&1 || true",
         "cat .rechrome/output/shot.png 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r5: a directory where a click's snapshot goes: the click is done, the next file is saved",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":200,\"raw\":\"yml\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "setup": [
+        "mkdir -p .rechrome/output/page.yml"
+      ],
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r5: .rechrome is a file: the click is done",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "files": {
+        ".rechrome": "not a directory\n"
+      },
+      "after": [
+        "cat .rechrome",
         "cat <ROOT>/requests.log 2>/dev/null || true"
       ]
     },

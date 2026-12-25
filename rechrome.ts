@@ -2688,37 +2688,31 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
 
   if (files?.length) {
     // Saved files belong to the project: <project>/.rechrome/output. The folder also holds
-    // .env.local (secrets), so it is git-ignored as a whole when first created. Where this
-    // machine cannot save them (a file in the way, a directory where a file goes, a full
-    // disk), say so and stop.
-    const cannotSave = (what: string, e: unknown): never => {
-      console.error(`[rech] cannot save ${what}: ${(e as NodeJS.ErrnoException)?.code ?? String(e)}`);
-      process.exit(1);
-    };
+    // .env.local (secrets), so it is git-ignored as a whole when first created.
+    // What the command did in the browser is done: say which files are missing, and go on.
+    let lost = false;
+    const miss = (line: string) => { console.error(`[rech] ${line}`); lost = true; };
+    // This machine cannot save it: a file in the way, a directory where a file goes, a full disk.
+    const cannotSave = (what: string, e: unknown) => miss(`cannot save ${what}: ${(e as NodeJS.ErrnoException)?.code ?? String(e)}`);
     const dlDir = join(identity.dataDir, "output");
+    let hasFolder = false;
     try {
       await ensureProjectDir(identity.dataDir);
       mkdirSync(dlDir, { recursive: true });
+      hasFolder = true;
     } catch (e) { cannotSave(`the downloads into ${dlDir}`, e); }
-    let lost = false;
-    for (const name of files) {
+    for (const name of hasFolder ? files : []) {
       const service = serviceUrl(url, `files/${name}`);
       const get = async () => {
-        const fileRes = await fetch(service, { headers: { Authorization: `Bearer ${parseUrl(url).key}` } });
-        return fileRes.ok ? await fileRes.arrayBuffer() : undefined;
+        const res = await fetch(service, { headers: { Authorization: `Bearer ${parseUrl(url).key}` } });
+        return { status: res.status, body: res.ok ? await res.arrayBuffer() : undefined };
       };
-      let body: ArrayBuffer | undefined;
-      try {
-        body = await get().catch(() => Bun.sleep(300).then(get));
-      } catch {
-        // What the command did in the browser is done: say what is missing, and go on.
-        console.error(`[rech] could not download ${name}: the connection to the daemon broke off`);
-        lost = true;
-        continue;
-      }
-      if (!body) continue;
+      const first = await get().catch(() => undefined);
+      const got = first && first.status < 500 ? first : await Bun.sleep(300).then(get).catch(() => undefined);
+      if (!got) { miss(`could not download ${name}: the connection to the daemon broke off`); continue; }
+      if (!got.body) { miss(`could not download ${name}: the daemon answered HTTP ${got.status}`); continue; }
       const dest = join(dlDir, basename(name));
-      try { await Bun.write(dest, body); } catch (e) { cannotSave(dest, e); }
+      try { await Bun.write(dest, got.body); } catch (e) { cannotSave(dest, e); continue; }
       console.error(`[rech] downloaded: ${dest}`);
     }
     if (lost && !status && wantsFile(args)) process.exit(1);

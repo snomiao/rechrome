@@ -151,9 +151,10 @@ async function startDaemon(name: string) {
   });
   for (let i = 0; i < 100 && !(await fetch(`${base}/ping`, { headers }).then(r => r.ok).catch(() => false)); i++) await Bun.sleep(100);
   const run = async (...args: string[]) => (await fetch(`${base}/run`, { method: "POST", headers, body: JSON.stringify({ identity: { key: "/worktree", profile: "qa" }, args, env: { PLAYWRIGHT_MCP_PROFILE_DIRECTORY: "qa", PLAYWRIGHT_MCP_EXTENSION_ID: "a".repeat(32), PLAYWRIGHT_MCP_EXTENSION_TOKEN: "test-token" } }) })).json() as Promise<{ status: number; stdout: string; stderr: string; files: string[]; existingSession?: boolean }>;
+  const fetchFile = (file: string) => fetch(`${base}/files/${file}`, { headers });
   return {
-    run, proc,
-    get: async (file: string) => (await fetch(`${base}/files/${file}`, { headers })).text(),
+    run, proc, fetchFile,
+    get: async (file: string) => (await fetchFile(file)).text(),
     startsOfCli: () => { const text = readFileSync(started, "utf8"); writeFileSync(started, ""); return text; },
     /** Opens a stand-in for the browser of `rech -s=<name>`, known to this daemon. */
     async open(name: string) {
@@ -212,6 +213,25 @@ test("a daemon answers for an open session without starting the CLI: result, fai
   expect(wrong.status).toBe(1);
   expect(wrong.stderr + wrong.stdout).toContain("--bogus");
   expect(daemon.startsOfCli()).toBe(`click e1 --bogus -s=${name}\n`);
+}, 60_000);
+
+test("a page's download is still there for a second try, when the first one broke off", async () => {
+  await using daemon = await startDaemon("g");
+  const lane = await daemon.open("x"), body = "download\n".repeat(3_000_000);
+  lane.answer = ({ args, cwd }) => {
+    if (args._[0] !== "click") return NO_PASSWORDS;
+    mkdirSync(join(cwd, ".playwright-cli"), { recursive: true });
+    writeFileSync(join(cwd, ".playwright-cli", "big.bin"), body);
+    return text('### Result\nclicked\n### Events\n- Downloaded file big.bin to ".playwright-cli/big.bin"');
+  };
+  const { files } = await daemon.run("-s=x", "click", "e1");
+  expect(files).toEqual([".playwright-cli/big.bin"]);
+  const partly = (await daemon.fetchFile(files[0]!)).body!.getReader();
+  expect((await partly.read()).value!.length).toBeLessThan(body.length);
+  await partly.cancel();
+  await Bun.sleep(300);
+  // Also after a whole one: the daemon can't see what became of the last part.
+  for (const _ of [1, 2]) expect((await daemon.get(files[0]!)) === body).toBe(true);
 }, 60_000);
 
 test("a snapshot file comes at once while other sessions work, unless one of them may have written it", async () => {

@@ -158,10 +158,16 @@ const CLI_TEXT_ARTIFACT = /(^|\/)\.playwright-cli(-multi-tab)?\/[^/]+\.(?:ya?ml|
 // Artifacts that could not be checked AND could not be deleted: never served.
 const deniedFiles = new Set<string>();
 // Browser downloads go to the client: a download waits here (real path → cleanup timer) until the
-// client fetches it once, then the host copy is deleted. A listener with keepDownloads: true
+// client fetches it, then the host copy is deleted. A listener with keepDownloads: true
 // keeps them on the host instead (opt-in).
 const pendingDownloads = new Map<string, ReturnType<typeof setTimeout>>();
 const DOWNLOAD_PICKUP_MS = 10 * 60_000;
+/** Once it was fetched. Not at once: a client whose connection broke off before the end asks again. */
+const DOWNLOAD_FETCHED_MS = 30_000;
+const deleteDownloadIn = (real: string, ms: number): void => {
+  clearTimeout(pendingDownloads.get(real));
+  pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch { /* already gone */ } }, ms));
+};
 // Per-request idle limit for POSTs (Bun's default is 10 s): past the client's 70 s plus the longest timed recording.
 export const RUN_IDLE_SECONDS = 70 + RECORD_MAX_SECONDS + 20;
 // rech record start/stop: the recording in progress (or finished by --max-seconds and not yet
@@ -186,9 +192,7 @@ function deliverRecording(entry: RecordingEntry, s: RecordingSummary, filename: 
   if (out !== s.out) renameSync(s.out, out);
   log(`record: ${JSON.stringify({ listener: entry.listener, name: relative(entry.dir, out), frames: s.frames, captured: s.captured, fps: s.fps, format: s.format, size: statSync(out).size, kept: entry.keep, ...(s.error ? { ended: s.error.split("\n")[0] } : {}) })}`);
   if (!entry.keep) {
-    const real = realpathSync(out);
-    clearTimeout(pendingDownloads.get(real));
-    pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch {} }, DOWNLOAD_PICKUP_MS));
+    deleteDownloadIn(realpathSync(out), DOWNLOAD_PICKUP_MS);
   }
   const note = (filename && wanted !== filename ? ` — saved as ${s.format}, not ${filename}${s.format === "mjpeg" ? " (no ffmpeg on the host)" : ""}` : "")
     + (s.error ? ` — capture ended early: ${s.error.split("\n")[0]}` : "");
@@ -1206,7 +1210,7 @@ export async function serve() {
   };
   // A file is still on its way when its request has been handled.
   const isSending = () => webrtc.answering > 0 || [...servers.values()].some(server => server.pendingRequests > 0);
-  const isQuiet = (): boolean => !use.requests && !isSending() && !recordings.size && !ending.size && !audioHandler.isInUse(liveSessions())
+  const isQuiet = (): boolean => !use.requests && !isSending() && !pendingDownloads.size && !recordings.size && !ending.size && !audioHandler.isInUse(liveSessions())
     // A program that sends one command after the other pauses between them. One on another computer gets an error during
     // the restart, where a local one waits.
     && Date.now() - use.local > 5_000 && Date.now() - use.remote > 120_000;
@@ -1371,17 +1375,12 @@ export async function serve() {
         const real = realpathSync(resolved);
         if (!isUnderDir(realpathSync(workDir), real) || !readable(relative(realpathSync(workDir), real).replaceAll("\\", "/"))) return new Response("Forbidden", { status: 403 });
         if (deniedFiles.has(real)) return new Response("Forbidden", { status: 403 });
-        const pickup = pendingDownloads.get(real);
-        if (pickup) {
-          // Handed over once, then gone from the host.
-          clearTimeout(pickup);
-          pendingDownloads.delete(real);
-          // Streamed, then deleted once fully sent (or when the client hangs up).
-          const done = () => { try { unlinkSync(real); } catch { /* already gone */ } };
+        if (pendingDownloads.has(real)) {
+          deleteDownloadIn(real, DOWNLOAD_PICKUP_MS);
           const reader = file(real).stream().getReader();
           return new Response(new ReadableStream({
-            async pull(c) { const { done: end, value } = await reader.read(); if (end) { c.close(); done(); } else c.enqueue(value); },
-            cancel() { void reader.cancel(); done(); },
+            async pull(c) { const { done, value } = await reader.read(); if (done) { c.close(); deleteDownloadIn(real, DOWNLOAD_FETCHED_MS); } else c.enqueue(value); },
+            cancel() { void reader.cancel(); },
           }));
         }
         if (TEXT_OUTPUT.test(real)) {
@@ -2123,9 +2122,7 @@ export async function serve() {
         const keep = listener.keepDownloads === true;
         log(`download: ${JSON.stringify({ listener: listener.name, name: name.slice(0, 256), size, sha256: hash.digest("hex"), kept: keep })}`);
         if (keep) continue;
-        clearTimeout(pendingDownloads.get(real));
-        // Never fetched (the client went away): delete it anyway.
-        pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch {} }, DOWNLOAD_PICKUP_MS));
+        deleteDownloadIn(real, DOWNLOAD_PICKUP_MS); // also when it is never fetched
       }
 
       // A file the command was told to write (`snapshot --filename=x.yml`) is its own artifact too.

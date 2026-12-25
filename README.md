@@ -406,7 +406,7 @@ rech drop e17 ./a.png --force              # drop on the target itself even if t
 
 ### Downloading files
 
-Files a page downloads land on the **client** in `<project>/.rechrome/output/`. The host stages each file privately, serves it once, and deletes it (unfetched downloads expire after **10 minutes**). Downloads are logged on the host with filename, size, and SHA-256. Keep a host copy per listener with `rech listener set <listener> --keep-downloads`. Downloads finishing after a command returns are handed over by the next command on that tab.
+Files a page downloads land on the **client** in `<project>/.rechrome/output/`. The host stages each file privately and deletes it 30 seconds after it was fetched (unfetched downloads expire after **10 minutes**). Downloads are logged on the host with filename, size, and SHA-256. Keep a host copy per listener with `rech listener set <listener> --keep-downloads`. Downloads finishing after a command returns are handed over by the next command on that tab.
 
 ### Recording the tab: `rech record`
 

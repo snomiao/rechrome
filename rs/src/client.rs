@@ -555,7 +555,9 @@ impl Client {
     }
 
     /// `files?.length` and the loop over files: into
-    /// <project>/.rechrome/output. True when one did not arrive.
+    /// <project>/.rechrome/output. True when one did not arrive or could not
+    /// be saved. What the command did in the browser is done, so it says what
+    /// is missing and goes on.
     fn download(&mut self, files: &Value, identity: &Identity) -> Step<bool> {
         let has_length = match files {
             Value::Str(s) => !js_units(s).is_empty(),
@@ -568,7 +570,8 @@ impl Client {
         }
         let dl_dir = join(&identity.data_dir, "output");
         if let Err(e) = ensure_project_dir(&identity.data_dir).and_then(|()| std::fs::create_dir_all(&dl_dir)) {
-            return Err(self.cannot_save(&format!("the downloads into {dl_dir}"), &e));
+            self.cannot_save(&format!("the downloads into {dl_dir}"), &e)?;
+            return Ok(true);
         }
         // for…of: a string's code points, an array's items; an object is
         // not iterable.
@@ -599,19 +602,19 @@ impl Client {
             };
             let Some((service, target)) = self.url.service_url(&format!("files/{name_text}")) else { return Err(self.decline()) };
             let mut got = self.get_following(service.clone(), target.clone());
-            if got.broke_off() {
+            if got.broke_off() || matches!(got, Got::Answer(500.., ..)) {
                 std::thread::sleep(Duration::from_millis(300));
                 got = self.get_following(service, target);
             }
             if got.broke_off() {
-                // What the command did in the browser is done: say what is
-                // missing, and go on.
                 self.error_line(&format!("[rech] could not download {name_text}: the connection to the daemon broke off"));
                 lost = true;
                 continue;
             }
             let Got::Answer(status, headers, body) = got else { return Err(self.decline()) };
             if !(200..300).contains(&status) {
+                self.error_line(&format!("[rech] could not download {name_text}: the daemon answered HTTP {status}"));
+                lost = true;
                 continue;
             }
             // basename() throws for a value that is not a string; Bun.write
@@ -625,7 +628,9 @@ impl Client {
             let Some(body) = http::decode_body(&headers, &body) else { return Err(self.decline()) };
             let dest = join(&dl_dir, base);
             if let Err(e) = write_new(Path::new(&dest), &body, 0o664) {
-                return Err(self.cannot_save(&dest, &e));
+                self.cannot_save(&dest, &e)?;
+                lost = true;
+                continue;
             }
             self.error_line(&format!("[rech] downloaded: {dest}"));
         }
@@ -634,11 +639,11 @@ impl Client {
 
     /// A download this machine cannot save (a file in the way, a directory
     /// where the file goes, a full disk): rechrome.ts names the failure's
-    /// code and exits 1.
-    fn cannot_save(&mut self, what: &str, e: &std::io::Error) -> Stop {
-        let Some(code) = errno_code(e) else { return self.decline() };
+    /// code.
+    fn cannot_save(&mut self, what: &str, e: &std::io::Error) -> Step<()> {
+        let Some(code) = errno_code(e) else { return Err(self.decline()) };
         self.error_line(&format!("[rech] cannot save {what}: {code}"));
-        Stop::Exit(1)
+        Ok(())
     }
 
     /// A GET as fetch() makes it, redirects followed within the daemon's
