@@ -444,7 +444,8 @@ test("with an extension that closes tabs itself: what close says, and why sessio
   await h.rech("-s=done", "open", "https://a.test");
   const done = h.lastSession();
   await h.rech("-s=done", "close");
-  await h.until("the log says it was a command", () => h.daemonLog().includes(`session ${done} ended: command: its last tab was closed by command`));
+  // The command may also come before the session notices that its last tab is gone.
+  await h.until("the log says it was a command", () => new RegExp(`session ${done} ended: command: (its last tab was )?closed by command`).test(h.daemonLog()));
 
   // --- a tab stays behind: exit 3, on stderr too, and in the JSON --------------------------------
   await h.rech("-s=stuck", "open", "https://stuck.test");
@@ -518,7 +519,7 @@ test("a session the daemon ends itself: the next command hears the real reason (
   await h.rech("-s=idle", "open", "https://a.test");
   await h.rech("-s=idle", "close");
   await h.until("the second end", () => h.daemonLog().split(`session ${idle} ended`).length === 3);
-  expect(h.daemonLog().split(`session ${idle} ended`)[2]).toStartWith(": command: its last tab was closed by command");
+  expect(h.daemonLog().split(`session ${idle} ended`)[2]).toMatch(/^: command: (its last tab was )?closed by command/);
 }, 60_000);
 
 test("a session's process that is stopped before it can say why was not killed or crashed (#184)", async () => {
