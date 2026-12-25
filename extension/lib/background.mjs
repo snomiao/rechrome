@@ -286,6 +286,8 @@ class RelayConnection {
         const tab = args[0];
         if (tab.groupId > -1 && this.isOurGroup && !this.isOurGroup(tab.groupId))
           return void 0;
+        if ((tab.pendingUrl || tab.url || "").startsWith(chrome.runtime.getURL("")))
+          return void 0;
         return tab.openerTabId;
       }
       case "chrome.tabs.onRemoved":
@@ -849,6 +851,8 @@ async function blankTab(tabId, attached) {
     await within(chrome.tabs.update(tabId, { url: "about:blank" }).catch(() => void 0), 2e3);
   });
 }
+const detachFormerWorker = (tabId) => within(chrome.debugger.detach({ tabId }).catch(() => {
+}), 1e3);
 class OwnedTabs {
   // `_isConnected` says whether a client has a tab, or is about to get it, and `_isComingBack` whether a lost session
   // is just connecting.
@@ -916,6 +920,7 @@ class OwnedTabs {
       const tab = await getTab(record.tabId);
       if (!tab)
         continue;
+      await detachFormerWorker(record.tabId);
       if (tab.groupId !== record.groupId) {
         this._kept.add(record.tabId);
         continue;

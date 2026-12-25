@@ -45,6 +45,11 @@ predictability contract: a human can tell which browser they're driving from whe
     was acting. Anything else in the group is the user's and is never closed. Chrome puts a popup straight
     into its opener's group, and `openerTabId` names the tab in front, not the page that opened it, so only
     `webNavigation.onCreatedNavigationTarget` tells.
+  - Chrome also names the tab in front as the opener of the connect page that the relay starts from the command line. The
+    extension must never give one of its own pages to the session in front (`_tabIdForEventArgs`): the client that opened
+    it can't attach any more, makes another tab, and the page stays. `/json/new` names no opener, so a
+    headless test has to add it (`namesTheTabInFront` in `session-tabs.browser.test.ts`).
+  - Chrome leaves the debugger on a tab when it stops the worker: the next one detaches it first (`detachFormerWorker`).
   - An unpacked extension runs its old worker until it is reloaded, but reads its pages from disk at once:
     keep new logic in the worker, never make `connect.tsx` need a new one.
   - `chrome.tabs.remove` leaves a page with unsaved input open and brings it to the front: discard first. Two
