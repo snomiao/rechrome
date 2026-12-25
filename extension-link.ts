@@ -12,6 +12,8 @@
 //   which starts the extension, and asks again.
 // - A profile without a window may have pinned tabs to bring back, which only Chrome's own start does. So the extension
 //   opens a first window only when it is told that it may (chromeProfile.ts in the fork looks into Chrome's files).
+// - After a crash, a window that Chrome opens itself offers to restore the user's tabs, so a relay starts Chrome for one
+//   first. Sessions come back all at once then, and each such start opens another window: only one of them may do it.
 // - The key is made from the profile's token, so a new token ends the link, and nothing secret is stored here. Both
 //   sides prove that they have it before the other listens, and the daemon signs each request: on macOS, another program
 //   can sit at the same port while the daemon is away, and stay in between when it is back.
@@ -40,6 +42,8 @@ const TICKET_MS = 2 * 60_000;
 const ANSWER_MS = 15_000;
 const PROOF_MS = 5_000;
 const RELOAD_MS = 30_000;
+/** How long a window that Chrome was started for may take. By then, the relays that wait for it have given up. */
+const START_MS = 20_000;
 /**
  * How long to wait for a known link that is not up. The relay asks a `first` time, starts Chrome if there was no link,
  * and asks again (`started`): if only the extension's worker had stopped, an alarm brings it back within 8 s. Others ask
@@ -86,6 +90,8 @@ export class ExtensionLinks {
   private _answers = new Map<number, { ws: Socket; done: (answer: Answer) => void }>();
   private _waiting = new Set<() => void>();
   private _reloads = new Map<string, Promise<unknown>>();
+  /** When a session was last told to start Chrome for a window of the user's, by the profile's folder. */
+  private _starts = new Map<string, number>();
   private _nextId = 1;
   private _running = 0;
 
@@ -231,11 +237,15 @@ export class ExtensionLinks {
           const ticket = this._tickets.get(req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "");
           if (!ticket || ticket.until < Date.now()) return new Response(null, { status: 403 });
           server.timeout(req, 60);
-          const { url, folder, started, firstWindow } = await req.json().catch(() => ({})) as { [name: string]: unknown };
-          const result = typeof url !== "string" ? "failed" : await this._open(ticket.id, url, {
-            folder: typeof folder === "string" ? folder : undefined, firstWindow: firstWindow === true, how: started === true ? "started" : "first",
+          const asked = await req.json().catch(() => ({})) as { [name: string]: unknown };
+          const folder = typeof asked.folder === "string" ? asked.folder : undefined;
+          const result = typeof asked.url !== "string" ? "failed" : await this._open(ticket.id, asked.url, {
+            folder, firstWindow: asked.firstWindow === true, how: asked.started === true ? "started" : "first",
           });
-          return Response.json({ opened: result === "opened", closed: result === "closed", windowless: result === "windowless" });
+          return Response.json({
+            opened: result === "opened", closed: result === "closed", windowless: result === "windowless",
+            ...(asked.usersWindow === true && folder ? { start: result !== "opened" && this._mayStart(folder) } : {}),
+          });
         }
         return new Response(null, { status: 404 });
       },
@@ -291,6 +301,13 @@ export class ExtensionLinks {
     this._o.log(`extension link: ${id.slice(0, 8)} is gone`);
   }
 
+  /** Whether the session that asks is the one to start Chrome for a window of the user's. */
+  private _mayStart(folder: string): boolean {
+    if (Date.now() - (this._starts.get(folder) ?? 0) < START_MS) return false;
+    this._starts.set(folder, Date.now());
+    return true;
+  }
+
   private async _comesUp(id: string, waitMs: number): Promise<void> {
     await new Promise<void>(resolve => {
       const done = () => { clearTimeout(timer); this._waiting.delete(check); resolve(); };
@@ -330,6 +347,9 @@ export class ExtensionLinks {
     if (!ws) return "failed";
     const { error, result } = await this._call(ws, "open", { url: address.href, firstWindow });
     if (error) this._o.log(`extension link: ${id.slice(0, 8)} could not open a session (${String(error).split("\n")[0]!.slice(0, 200)}); opening the connect page instead`);
-    return error ? "failed" : result?.windowless ? "windowless" : "opened";
+    if (error) return "failed";
+    if (result?.windowless) return "windowless";
+    if (folder) this._starts.delete(folder);
+    return "opened";
   }
 }

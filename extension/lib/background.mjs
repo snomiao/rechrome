@@ -1100,8 +1100,11 @@ class OwnedTabs {
     }));
     tabs.sort((a, b) => Number(a.active) - Number(b.active));
     for (const [i, { id }] of tabs.entries()) {
-      const left = tabs.slice(i).map((tab) => [tab.id, "closed"]);
-      outcomes.set(id, await this._closeOne(id, tabIds, options, beforeTheLast && (() => beforeTheLast(new Map([...outcomes, ...left])))));
+      outcomes.set(id, await this._closeOne(id, tabIds, options, beforeTheLast && (async () => {
+        const left = tabs.slice(i).map((tab) => [tab.id, "closed"]);
+        const before = [...outcomes].map(([tabId, outcome]) => [tabId, outcome === "failed" ? "closed" : outcome]);
+        await beforeTheLast(new Map([...before, ...left]));
+      })));
     }
     for (const [id, outcome] of outcomes) {
       if (outcome === "failed" && !await getTab$1(id))
@@ -1110,7 +1113,7 @@ class OwnedTabs {
     return outcomes;
   }
   async _closeOne(id, all, options, beforeTheLast) {
-    var _a, _b, _c;
+    var _a, _b;
     if (options.skipVisible && await this._isVisible(currentId(id)))
       return "visible";
     const reason = await ((_a = options.ask) == null ? void 0 : _a.call(options, id));
@@ -1122,7 +1125,11 @@ class OwnedTabs {
     if (!tab)
       return "closed";
     const tabId = tab.id;
-    const stays = this._kept.has(tabId) || this._going.has(tabId) ? "theirs" : (_c = options.check) == null ? void 0 : _c.call(options, tab);
+    const reasonToStay = (current) => {
+      var _a2;
+      return this._kept.has(current.id) ? "theirs" : (_a2 = options.check) == null ? void 0 : _a2.call(options, current);
+    };
+    const stays = this._going.has(tabId) ? "theirs" : reasonToStay(tab);
     if (stays)
       return stays;
     this._going.add(tabId);
@@ -1137,8 +1144,15 @@ class OwnedTabs {
         this._save();
         return "blanked";
       }
-      if (beforeTheLast && !(await chrome.tabs.query({})).some((other) => other.id !== tabId && !this._going.has(other.id)))
+      if (beforeTheLast && !(await chrome.tabs.query({})).some((other) => other.id !== tabId && !this._going.has(other.id))) {
         await beforeTheLast();
+        if (options.skipVisible && await this._isVisible(currentId(tabId)))
+          return "visible";
+        const current = await getTab$1(tabId);
+        const staysNow = current && reasonToStay(current);
+        if (staysNow)
+          return staysNow;
+      }
       if (!await closeTab(tabId, options.attached(tabId)))
         return "failed";
       this._forget(tabId);
@@ -1158,7 +1172,7 @@ class OwnedTabs {
   }
   _isNobodys(tab, closingGroups) {
     const tabId = tab.id;
-    if (tab.pinned || this._kept.has(tabId) || this._going.has(tabId) || this._isConnected(tabId))
+    if (tab.pinned || this._kept.has(tabId) || this._isConnected(tabId))
       return false;
     const record = this._tabs.get(tabId);
     if (record)
@@ -1312,8 +1326,9 @@ class OwnedTabs {
     await this.ready;
     const closingGroups = new Set((await chrome.tabGroups.query(CLOSING_GROUP)).map((group) => group.id));
     const isNobodys = (tab) => this._isNobodys(tab, closingGroups);
-    const look = (tabId) => within(this._leftover(tabId, isNobodys, behind), 5e3);
-    const candidates = (await chrome.tabs.query({})).filter((tab) => tab.id !== void 0 && tab.id !== askingTabId && isNobodys(tab));
+    const isLeft = (tab) => !this._going.has(tab.id) && isNobodys(tab);
+    const look = (tabId) => within(this._leftover(tabId, isLeft, behind), 5e3);
+    const candidates = (await chrome.tabs.query({})).filter((tab) => tab.id !== void 0 && tab.id !== askingTabId && isLeft(tab));
     const usedAtStart = new Map(candidates.map((tab) => [tab.id, lastUsed(tab)]));
     const tabs = [];
     for (let i = 0; i < candidates.length; i += 8)
@@ -1342,10 +1357,10 @@ class OwnedTabs {
     }, beforeTheLast && ((outcomes) => beforeTheLast(resultOf(outcomes)))));
   }
   // What leftovers() says about a tab. Null if rech didn't open it, or if it is somebody's.
-  async _leftover(id, isNobodys, behind) {
+  async _leftover(id, isLeft, behind) {
     var _a;
     const tab = await getTab$1(id);
-    if (!tab || !isNobodys(tab))
+    if (!tab || !isLeft(tab))
       return null;
     const tabId = tab.id;
     const record = this._tabs.get(tabId);
@@ -1770,9 +1785,14 @@ class PlaywrightExtension {
     __publicField(this, "_tokenChanges", 0);
     // rechrome: the connections of `rech session leftovers`.
     __publicField(this, "_listing", /* @__PURE__ */ new Set());
+    // rechrome: connect pages that have not said yet what they are here for, and when they opened.
+    __publicField(this, "_loading", /* @__PURE__ */ new Map());
     chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
     chrome.tabs.onCreated.addListener((tab) => {
-      if (asksNothing(tab.pendingUrl || tab.url))
+      const url = tab.pendingUrl || tab.url;
+      if (url == null ? void 0 : url.startsWith(chrome.runtime.getURL("connect.html")))
+        this._loading.set(tab.id, Date.now());
+      if (asksNothing(url))
         void this._frontTabs.giveBack(tab.id);
     });
     let emptied;
@@ -1794,7 +1814,7 @@ class PlaywrightExtension {
         (async () => {
           if (message.recoveryAttempt) await this._retireSupersededPages(sender);
           await this._pendingConnections.create(sender.tab.id, message.mcpRelayUrl, message.protocolVersion);
-        })().then(
+        })().finally(() => this._loading.delete(sender.tab.id)).then(
           () => sendResponse({ success: true }),
           (error) => sendResponse({ success: false, error: error.message })
         );
@@ -1970,7 +1990,8 @@ class PlaywrightExtension {
   // rechrome: why the extension can't reload now. A client that the daemon doesn't name, such as one of plain Playwright
   // or of another daemon, would lose its connection for good.
   _inTheWay(sessions) {
-    if (this._connecting.size || this._comingBack.size || this._pendingConnections.isWaiting)
+    const isLoading = [...this._loading.values()].some((openedAt) => Date.now() - openedAt < 3e4);
+    if (isLoading || this._connecting.size || this._comingBack.size || this._pendingConnections.isWaiting)
       return "A session is just starting";
     const isKnown = (group) => !!group.owner && sessions.includes(group.owner.session.session);
     return [...this._activeGroups].every(isKnown) && !this._listing.size ? void 0 : "Another client is connected";

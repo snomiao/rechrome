@@ -1,5 +1,5 @@
 // The daemon's end of the standing link, against a stand-in for the extension (daemonLink.ts in the fork).
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -72,7 +72,7 @@ function connect(link: Link, o: { origin?: string; sign?: (nonces: string[]) => 
 }
 
 const NO = { opened: false, closed: false, windowless: false }, OPENED = { ...NO, opened: true }, CLOSED = { ...NO, closed: true }, WINDOWLESS = { ...NO, windowless: true };
-const ask = async (opener: string, ticket: string, url = "chrome-extension://x/connect.html?mcpRelayUrl=1", { host, ...more }: { started?: boolean; firstWindow?: boolean; folder?: string; host?: string } = {}) => {
+const ask = async (opener: string, ticket: string, url = "chrome-extension://x/connect.html?mcpRelayUrl=1", { host, ...more }: { started?: boolean; firstWindow?: boolean; usersWindow?: boolean; folder?: string; host?: string } = {}) => {
   const res = await fetch(opener, { method: "POST", headers: { authorization: `Bearer ${ticket}`, ...(host ? { host } : {}) }, body: JSON.stringify({ url, ...more }) });
   return res.ok ? await res.json() : res.status;
 };
@@ -286,6 +286,26 @@ test("a profile without a window: the session's process hears of it, and says wh
   expect(extension.opened).toEqual([]);
   expect(await ask(opener, ticket, undefined, { firstWindow: true })).toEqual(OPENED);
   expect(extension.opened).toHaveLength(1);
+});
+
+test("of the sessions that come back at once after a crash, one starts Chrome for the user's window", async () => {
+  const { session } = startLinks(), { opener, ticket, link } = session(), profile = makeProfile(), { folder } = profile;
+  const askForIt = () => ask(opener, ticket, undefined, { folder, usersWindow: true });
+  expect(await Promise.all([askForIt(), askForIt(), askForIt()])).toEqual([true, false, false].map(start => ({ ...NO, start })));
+  expect(await ask(opener, ticket, undefined, { folder })).toEqual(NO);
+  expect(await ask(opener, ticket, undefined, { folder: `${folder}-2`, usersWindow: true })).toEqual({ ...NO, start: true });
+  try {
+    setSystemTime(Date.now() + 21_000); // the window has not come, and the others have given up
+    expect((await askForIt()).start).toBe(true);
+    expect((await askForIt()).start).toBe(false);
+  } finally { setSystemTime(); }
+  // Now it is there. Chrome may crash again any time.
+  let windowless = false;
+  const extension = connect(link, { profile, onOpen: () => ({ windowless }) });
+  await extension.up;
+  expect(await askForIt()).toEqual({ ...OPENED, start: false });
+  windowless = true;
+  expect(await askForIt()).toEqual({ ...WINDOWLESS, start: true });
 });
 
 test("after a restart the same link works, and a session waits for it to come back", async () => {

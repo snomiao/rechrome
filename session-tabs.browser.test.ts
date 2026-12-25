@@ -429,7 +429,14 @@ test.skipIf(!enabled)("after a restart of Chrome, the link is back, and its sess
   await until("the tabs that Chrome brings back", async () => (await browser.pages()).filter(u => u.startsWith(h.url("/"))).length === 3);
   await h.linked(2);
   const list = JSON.parse(await h.rech("session", "leftovers", "--profile", "qa", "--json"));
-  expect(list.tabs.map((t: { url: string }) => t.url).sort()).toEqual([h.url("/first"), h.url("/linked")]);
+  const left = [h.url("/first"), h.url("/linked")];
+  expect(list.tabs.map((t: { url: string }) => t.url).sort()).toEqual(left);
+  // Chrome would unload the profile with its last tab, and the extension with it. So that one goes after the answer.
+  await browser.ask(`chrome.tabs.query({}).then(tabs => chrome.tabs.remove(tabs.filter(tab => !${JSON.stringify(left)}.includes(tab.url)).map(tab => tab.id)))`);
+  await until("nothing else is open", async () => JSON.stringify(await browser.pages()) === JSON.stringify(left));
+  const picked = list.tabs.map((t: { id: number }) => t.id).join(",");
+  expect((await h.run("session", "leftovers", picked, "--close", "--profile", "qa")).code).toBe(0);
+  await until("they are gone", async () => !(await browser.pages()).length);
   expect(h.launches()).toBe(h.started);
 }, 240_000);
 

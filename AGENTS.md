@@ -96,8 +96,11 @@ predictability contract: a human can tell which browser they're driving from whe
   - After a crash, a profile may be loaded and have no window: with several, Chrome first only asks who is using it. If
     the extension opened the first one, Chrome would take that as the user's answer, and the tabs from before the crash
     would be gone. In the connect page's window, the offer would close with the session. So the relay starts Chrome as
-    from its icon, and the session's tab opens behind the user's. `exit_type` says "Crashed" for every profile that is
-    loaded: only the notes in `sessions.event_log` tell whether the offer is still to come.
+    from its icon, and the session's tab opens behind the user's. Each such start opens another window, and sessions
+    come back all at once: so the relay asks for it (`usersWindow`), and the daemon lets one of them do it (`start`).
+    `exit_type` says "Crashed" for every profile that is loaded: only the notes in `sessions.event_log` tell whether the
+    offer is still to come. Chrome puts a new `Preferences` in the old one's place at any time, so its content and its
+    time have to come from one open file.
   - The first window that opens in a profile brings back the user's tabs from last time, if they chose that in Chrome's
     settings. It has to: otherwise they'd be gone. Chrome adds them to rech's window and leaves rech's tab in front, so
     the extension puts theirs in front (`giveWay` in `frontTabs.ts`). Except on macOS, Chrome also raises that window.
