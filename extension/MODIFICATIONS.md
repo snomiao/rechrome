@@ -9,6 +9,8 @@ Modified by rechrome contributors:
   of a lost session (storage, alarms, idle, scripting, webNavigation).
 - `src/ownedTabs.ts` (added): the list of tabs a rech session opened; closes them after
   a grace period when the session is lost, and gives them back when it returns.
+- `src/frontTabs.ts` (added): which tab the user has in front, so that they keep it when a
+  session works in the background.
 - `src/background.ts`, `src/connectedTabGroup.ts`, `src/pendingConnection.ts`,
   `src/relayConnection.ts`: concurrent clients, client tab groups, shorter titles,
   recovery from stalled relay connections, whose tab is whose, and why a connection ends.
