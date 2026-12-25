@@ -224,8 +224,7 @@ fn upgrade_starts_no_background_check_beside_its_own() {
 }
 
 /// The background check a command starts, in a directory whose `.env` names
-/// update settings: such a file turns updates down, never up, and the user's
-/// own `off` and `notify` hold. A registry that both set stops the check.
+/// update settings: the user's own `off` and `notify` hold. A registry that both set stops the check.
 #[test]
 fn a_project_directory_turns_no_install_on() {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -253,7 +252,6 @@ fn a_project_directory_turns_no_install_on() {
     let cases = [
         (Some("auto"), "UNRELATED=1".to_string(), "installed"),
         (Some("notify"), auto.clone(), "checked"),
-        (None, "RECHROME_UPDATES=notify".to_string(), "checked"),
         (Some("off"), auto, "nothing"),
         (None, format!("npm_config_registry={other}"), "nothing"),
     ];

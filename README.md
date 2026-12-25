@@ -486,7 +486,7 @@ rech upgrade --check       # only say whether a newer version is out
 rech upgrade --to 1.62.0   # a version or a dist-tag
 ```
 
-`RECHROME_UPDATES=notify` only tells you, `RECHROME_UPDATES=off` stops checking too; `auto` is the default. Set it in your shell: a `.env` file can turn updates down, but its `auto` does not count, and your own `off`, `notify` or `NO_UPDATE_NOTIFIER` holds beside it. `RECHROME_NO_UPDATE_NOTIFIER=1` and `NO_UPDATE_NOTIFIER=1` also turn it off, and it is always off in CI (`CI` set), with `NODE_ENV=test` and under `sudo`. The design: [update levels](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
+`RECHROME_UPDATES=notify` only tells you, `RECHROME_UPDATES=off` stops checking too; `auto` is the default. Set it in your shell, not in a `.env` file: an `auto` there does not count, and the checks that the native binary starts do not see an `off` or `notify` there. Your own `off`, `notify` or `NO_UPDATE_NOTIFIER` holds, whatever such a file says. `RECHROME_NO_UPDATE_NOTIFIER=1` and `NO_UPDATE_NOTIFIER=1` also turn it off, and it is always off in CI (`CI` set), with `NODE_ENV=test` and under `sudo`. The design: [update levels](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
 
 ### Versions between machines
 

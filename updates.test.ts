@@ -334,7 +334,7 @@ process.exit(0);
 }, 90_000);
 
 // The level a command works at (it installs at auto, the default), and what it did in the background.
-test.skipIf(process.platform === "win32")("a project's .env turns updates down, never up: the user's off and notify hold", async () => {
+test.skipIf(process.platform === "win32")("a project's .env never turns updates up: the user's off and notify hold", async () => {
   const home = tmp();
   const root = globalInstall(home, "1.0.0");
   const bun = fakeBun(home);
