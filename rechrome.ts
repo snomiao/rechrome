@@ -64,12 +64,19 @@ export const LOG_DIR = join(RECH_DIR, "logs");
 export const LEGACY_RECH_DIR = join(import.meta.dir, ".rech");
 const TOKENS_FILE = join(RECH_DIR, "profiles.yaml");
 
-/** There while the daemon restarts itself (serve.ts restartWhenQuiet): commands then wait for it instead of failing. */
+/**
+ * There while the daemon restarts itself (serve.ts restartWhenQuiet): commands then wait for it instead of failing. In
+ * it, the daemon tells the next one what it knows.
+ */
 const RESTART_NOTE = join(RECH_DIR, "restarting");
 /** Longer than a start takes on a busy computer. After that, somebody has to look at the daemon. */
 const RESTART_MS = 45_000;
-export function noteRestart(on: boolean): void {
-  try { if (on) writeFileSync(RESTART_NOTE, `${new Date().toISOString()}\n`); else unlinkSync(RESTART_NOTE); } catch { /* there is none */ }
+export const noteRestart = (known: object): void => writeFileSync(RESTART_NOTE, JSON.stringify(known), { mode: 0o600 });
+export function restartNote(): unknown {
+  try { return JSON.parse(readFileSync(RESTART_NOTE, "utf8")); } catch { /* there is none */ }
+}
+export function endRestart(): void {
+  try { unlinkSync(RESTART_NOTE); } catch { /* there is none */ }
 }
 /** Before a request to a daemon at `host`: waits while this machine's daemon restarts. Returns whether it did. */
 export async function waitForRestart(host: string): Promise<boolean> {

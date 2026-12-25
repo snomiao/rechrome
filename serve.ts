@@ -40,6 +40,8 @@ import {
   rechromeVersion,
   openExtensionPage,
   noteRestart,
+  restartNote,
+  endRestart,
   supervisorRestart,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
@@ -144,6 +146,8 @@ const recentSessions = new Map<string, number>();
 // Values typed by `fill-secret`, masked in every output, log line and served text file for a
 // while afterwards: snapshots echo input values (passwords included). See fill-secret.ts.
 const secretMasker = new SecretMasker();
+/** Where a secret was typed or read: the page can still show it, and only this daemon knows to mask it. */
+const secretSessions = new Set<string>();
 const TEXT_OUTPUT = /\.(?:ya?ml|json|md|txt|log)$/i;
 // /run commands in flight, with the (real) output dir each writes to once known. A snapshot file
 // exists on disk before its command has checked it for password values, so a text download waits
@@ -933,7 +937,10 @@ export async function serve() {
   // Admin access (admin.ts, ~/.rechrome/admin.json): the hosted settings page's own tokens,
   // sockets and rooms. Reloaded with the shares below.
   let admin: AdminConfig = emptyAdmin();
-  const sessionOwners = new Map<string, { owner: string; label: string; profile?: string; name: string; lastUsed: number; version?: string }>();
+  type SessionOwner = { owner: string; label: string; profile?: string; name: string; lastUsed: number; version?: string };
+  const sessionOwners = new Map<string, SessionOwner>();
+  type KnownSession = [session: string, known: { owner?: SessionOwner; lastUse?: number; browser?: string }];
+  const knownSessions = (): KnownSession[] => [...liveSessions()].map(s => [s, { owner: sessionOwners.get(s), lastUse: sessionActivity.get(s), browser: sessionBrowser.get(s) }]);
   const inputRoot = join(RECH_DIR, "browser-inputs");
   const inputSessionLive = async (session: string) => {
     const paths = new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)]);
@@ -1073,6 +1080,7 @@ export async function serve() {
       watch = await watchSession({ socketRoot: tmpSocketRoot(), session }, end => {
         watches.delete(session);
         endedSessions.delete(session);
+        secretSessions.delete(session);
         const why = endingWhy.get(session);
         const by = end.cause === "process-gone" ? stopping.get(session) : undefined;
         if (by) end = { cause: by.tabsLeft ? end.cause : "command", detail: by.detail };
@@ -1123,12 +1131,16 @@ export async function serve() {
     ending.set(session, run);
     return run.finally(() => { if (ending.get(session) === run) ending.delete(session); });
   };
-  // Sessions a previous daemon left running: listed (`rech session ls`) and reaped like any other.
+  // Sessions a previous daemon left running: listed (`rech session ls`) and reaped like any other. One that restarted
+  // itself said whose they are.
   {
-    const now = Date.now();
+    const now = Date.now(), known = new Map((restartNote() as { sessions?: KnownSession[] } | undefined)?.sessions ?? []);
     const found = [...liveSessions()].filter(s => !sessionActivity.has(s));
     for (const s of found) {
-      sessionActivity.set(s, now);
+      const { owner, lastUse, browser } = known.get(s) ?? {};
+      sessionActivity.set(s, lastUse ?? now);
+      if (owner) sessionOwners.set(s, owner);
+      if (browser !== undefined) sessionBrowser.set(s, browser);
       void watchOver(s);
       // Opened before the daemon was set to "off": if it gets lost, its extension still means to close its tabs.
       if (TAB_POLICY === "off") void keepSessionTabs({ socketRoot: tmpSocketRoot(), session: s, cwd: workDir }).catch(() => {});
@@ -1220,12 +1232,18 @@ export async function serve() {
       if (req.method !== "GET" || !/\/(ping|api\/[^/]+)$/.test(new URL(req.url).pathname)) use[transport === "loopback" ? "local" : "remote"] = Date.now();
     }
   };
-  // A file is still on its way when its request has been handled.
-  const isSending = () => webrtc.answering > 0 || [...servers.values()].some(server => server.pendingRequests > 0);
-  const isQuiet = (): boolean => !use.requests && !isSending() && !pendingDownloads.size && !recordings.size && !ending.size && !audioHandler.isInUse(liveSessions())
+  const isQuiet = (): boolean => {
+    const now = Date.now(), live = liveSessions();
+    const isInUse = use.requests > 0 || recordings.size > 0 || ending.size > 0 || audioHandler.isInUse(live)
+      || webrtc.answering > 0 || [...servers.values()].some(server => server.pendingRequests > 0); // a file is still on its way
+    // The next daemon would not know: files to delete or never to serve, secrets that a page can still show, and what an
+    // `open` or `close` has to do about a lost session before the extension closes its tabs.
+    const wouldForget = pendingDownloads.size > 0 || [...deniedFiles].some(existsSync) || [...secretSessions].some(s => live.has(s))
+      || [...endedSessions.values()].some(end => wasLost(end) && now < end.at + (end.graceMs ?? 0));
     // A program that sends one command after the other pauses between them. One on another computer gets an error during
     // the restart, where a local one waits.
-    && Date.now() - use.local > 5_000 && Date.now() - use.remote > 120_000;
+    return !isInUse && !wouldForget && now - use.local > 5_000 && now - use.remote > 120_000;
+  };
   const handle = async (req: Request, initialListener: Listener, remoteAddr: () => string, socketAddr?: () => string | undefined): Promise<Response> => {
       let listener = initialListener;
       const reqUrl = new URL(req.url);
@@ -1620,6 +1638,7 @@ export async function serve() {
           const { ref, allowDomains, submit, totp } = parseFillSecretWire(filteredArgs);
           if (!secret) throw new Error("fill-secret: the request carried no secret (this client is older than the daemon?)");
           secretMasker.add(secret, totp ? undefined : Infinity);
+          secretSessions.add(namespacedSession);
           const reply = await fillSecretOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, ref, value: secret, allowDomains, submit });
           // Drop the echoed run-code body (it embeds the value, masked or not, and is noise).
           const text = secretMasker.mask(reply.text).replace(/### Ran Playwright code\n```js\n[\s\S]*?\n```\n?/, "").trim();
@@ -1641,6 +1660,7 @@ export async function serve() {
           const { host, value } = await readSecretOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, ref, allowDomains });
           if (!value) throw new Error(`read-secret: ${ref} on ${host} is empty`);
           secretMasker.add(value, Infinity);
+          secretSessions.add(namespacedSession);
           rec.host = host;
           log(`exit: 0 | read-secret ${ref} on ${host} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
@@ -1658,6 +1678,7 @@ export async function serve() {
           const { host, value } = await readStorageOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, area, key, path, allowDomains, gotoUrl });
           if (!value) throw new Error(`read-storage: ${area} ${key} on ${host} is empty`);
           secretMasker.add(value, Infinity);
+          secretSessions.add(namespacedSession);
           rec.host = host;
           log(`exit: 0 | read-storage ${area} ${key}${path.length ? " " + path.join(".") : ""} on ${host} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
@@ -1675,6 +1696,7 @@ export async function serve() {
           const { domain: dom, value } = await readCookieOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, name, domain, allowDomains });
           if (!value) throw new Error(`read-cookie: ${name} for ${dom} is empty`);
           secretMasker.add(value, Infinity);
+          secretSessions.add(namespacedSession);
           rec.host = dom;
           log(`exit: 0 | read-cookie ${name} for ${dom} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
@@ -2522,7 +2544,7 @@ export async function serve() {
     if (rooms.length || webrtc.size) log(`webrtc: listening for ${creds.length} share credential(s) in ${rooms.length} room(s)`);
   };
   await reload(true);
-  noteRestart(false); // commands on this machine may have been waiting for it
+  endRestart(); // commands on this machine may have been waiting for it
   await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
   await reloadAdmin().catch(error => log(`admin.json rejected: ${error}`));
   let adminError = "";
@@ -2570,13 +2592,13 @@ export async function serve() {
     running: ownVersion, installed: () => versionAt(root), isQuiet, log, everyMs: Number(process.env.RECH_RESTART_POLL_MS) || 10_000,
     trial: async version => (supervisor = await supervisorRestart(startPpid)) ? trialStart(process.argv, version) : "it doesn't know what started it, so restart it yourself",
     restart: async version => {
-      noteRestart(true);
+      noteRestart({ sessions: knownSessions() });
       await Bun.sleep(1000); // for commands that have just looked for the note
-      if (!isQuiet()) { noteRestart(false); return; }
+      if (!isQuiet()) { endRestart(); return; }
       log(`restarting to run rechrome ${version} (this is ${ownVersion}): ${supervisor!.command}`);
       supervisor!.run();
       await Bun.sleep(40_000); // it has ended by then
-      noteRestart(false);
+      endRestart();
       return `${supervisor!.command} did not restart it`;
     },
   });

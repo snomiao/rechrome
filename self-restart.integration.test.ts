@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, realpathSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { restartWhenQuiet } from "./serve.ts";
@@ -96,9 +97,8 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   await writeFile(join(root, "serve.ts"), working);
   await install("1.62.0");
   let isBusy = true;
-  const others = (async () => {
-    for (; isBusy; await Bun.sleep(300)) await fetch(`http://127.0.0.1:${port}/run`, { method: "POST", headers: { authorization: `Bearer ${"k".repeat(24)}` }, body: JSON.stringify({ args: ["tab-list"], identity: { key: "/other" }, env: {} }) });
-  })();
+  const other = async (args: string[], more = {}) => (await fetch(`http://127.0.0.1:${port}/run`, { method: "POST", headers: { authorization: `Bearer ${"k".repeat(24)}` }, body: JSON.stringify({ args, identity: { key: "/other", label: "the other one" }, env: {}, ...more }) })).json();
+  const others = (async () => { for (; isBusy; await Bun.sleep(300)) await other(["tab-list"]); })();
   await until("the daemon has tried it", () => existsSync(join(home, "trial.json")));
   await Bun.sleep(2000);
   // Nobody is told to restart a daemon that does it by itself.
@@ -107,7 +107,15 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   expect((await rech("status")).stdout).toContain("version:  the daemon runs rechrome 1.60.0 and starts 1.62.0, which is installed, as soon as nobody uses it; this rech is 1.62.0");
   expect(await ping()).toMatchObject({ version: "1.60.0", restarts: "1.62.0" });
   expect(restarts).toBe(0);
-  // A file that is still on its way holds it back too.
+  // Without a command, it is still held back by a secret that was typed in a session, which only this daemon knows to
+  // mask, and by a file on its way.
+  await other(["-s=login", "tab-list"]);
+  const socket = join(home, "socks", "cli", (await readdir(join(home, "socks", "cli"))).find(name => name.endsWith("-login.sock"))!);
+  await rm(socket);
+  const session = createServer(client => client.on("data", asked => client.write(`${JSON.stringify(String(asked).includes('"run"') ? { result: { text: "filled" } } : { error: "?" })}\n`)));
+  await new Promise<void>(done => session.listen(socket, done));
+  cleanups.push(() => session.close());
+  expect(await other(["-s=login", "fill-secret", "e1"], { secret: "correct horse" })).toMatchObject({ status: 0, stdout: "filled\n" });
   const size = 64 * 1024 * 1024;
   await writeFile(join(home, ".rechrome", "output", "big.bin"), new Uint8Array(size));
   const file = (await fetch(`http://127.0.0.1:${port}/files/big.bin`, { headers: { authorization: `Bearer ${"k".repeat(24)}` } })).body!.getReader();
@@ -118,7 +126,15 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   expect(await said()).not.toContain("restarting to run");
   for (let part = await file.read(); !part.done; part = await file.read()) received += part.value.length;
   expect(received).toBe(size);
+  await Bun.sleep(7000);
+  expect(await said()).not.toContain("restarting to run");
+  session.close();
+  await rm(socket, { force: true });
   await until("the daemon says it restarts", async () => (await said()).includes("restarting to run rechrome 1.62.0 (this is 1.60.0)"));
+  // The next one knows whose the sessions are.
+  const { stdout: sessions } = await rech("session", "ls");
+  expect(sessions).toContain("the other one");
+  expect(sessions).not.toContain("before a restart");
   expect(await rech("tab-list")).toMatchObject({ code: 0, stdout: "ran tab-list\n" });
   expect(await ping()).toMatchObject({ version: "1.62.0" });
   expect(restarts).toBe(1);
