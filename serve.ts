@@ -1681,12 +1681,13 @@ export async function serve() {
             windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
             env: playwrightCliEnv(),
           });
-          const [listStatus, listOut] = await Promise.race([
-            Promise.all([listProc.exited, new Response(listProc.stdout).text()]),
-            new Promise<[number, string]>((resolve) =>
-              setTimeout(() => { listProc.kill(); resolve([1, ""]); }, 5000)
-            ),
-          ]);
+          const listed = Promise.all([listProc.exited, new Response(listProc.stdout).text()]);
+          const within = (ms: number) => Promise.race([listed, Bun.sleep(ms).then(() => undefined)]);
+          // On a busy computer the CLI may take longer than this just to start. When the session itself
+          // answers, it is live: opening it anew would start Chrome again, in front of the user.
+          const answer = await within(5000) ?? (await sessionAnswers(namespacedSession) ? await within(20_000) : undefined);
+          if (!answer) listProc.kill();
+          const [listStatus, listOut] = answer ?? [1, ""];
           if (listStatus === 0 && listOut.trim()) {
             if (isOpenNoUrl) {
               log(`session ${namespacedSession} already has tabs, returning tab-list hint`);

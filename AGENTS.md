@@ -66,8 +66,10 @@ predictability contract: a human can tell which browser they're driving from whe
   bring up the connect page's tab. Who gets `--fg` by default is decided in the client (`comesToFront`): a person at a
   terminal of this computer, never a program. What Chrome itself puts in front (the connect page, a tab a page opens)
   the extension gives back (`frontTabs.ts`), and it learns the user's tab only from `tabs.onActivated`: `lastAccessed`
-  of a tab that was never shown is its creation time. Test with `tests/extension/background.spec.ts` in the fork. Headless
-  Chrome keeps every window "focused", so windows and apps coming to the front need a real window manager to test.
+  of a tab that was never shown is its creation time. It gives back the tab, not the window: Chrome has raised that by
+  then, and on macOS an extension can't pass the focus to another app (`Deactivate()` does nothing there in Chromium).
+  Test with `tests/extension/background.spec.ts` in the fork. Headless Chrome keeps every window "focused", so windows
+  coming to the front need a real window manager to test, such as Xvfb with openbox in a container.
 - **The relay handles one message per task** (`ExtensionConnection` in the fork's `cdpRelay.ts`). `ws` emits
   messages that arrive together in one go, and there events overtook answers: Playwright then dropped the
   script contexts of a page that was already loaded (a popup, a tab taken back), and every script in it hung

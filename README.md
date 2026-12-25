@@ -508,12 +508,12 @@ Each rech, daemon and bridge says which rechrome it runs and which protocol it s
 
 ### Tabs in the background
 
-A session leaves alone what you are looking at. Its tabs open behind yours, and nothing it does brings one to the front: not `tab-new` or `tab-select`, not a script that calls `page.bringToFront()`, not a link that opens a new tab. Pages work the same there: clicks, typing, screenshots and recordings need no tab in front.
+A session leaves alone what you are looking at. Its tabs open behind yours, and nothing it does brings one to the front: not `tab-new` or `tab-select`, not a script that calls `page.bringToFront()`. Pages work the same there: clicks, typing, screenshots and recordings need no tab in front.
 
 - **To see a tab**, run `rech focus`, or `rech focus 2` for the tab with that number in `rech tab-list`. `open`, `goto`, `tab-new` and `tab-select` also take `--fg`, which does it right away. If you are watching a page of the session and it opens a new tab, you go along.
 - **At a terminal** on the computer Chrome runs on, `open`, `tab-new` and `tab-select` show their tab as before: you typed the command. `--bg` keeps it in the background. Scripts, AI agents and other computers get `--bg` by themselves. `RECH_BACKGROUND=1` makes it the default everywhere, `RECH_BACKGROUND=0` nowhere.
-- **Starting a session still shows for a moment.** Chrome comes to the front and opens rech's connect page there; you get your tab back as soon as the extension answers. This happens once per session, so keep one open instead of using a new `--isolate` for each command.
-- A page that opens a separate window (a sign-in popup, for example) still gets a window in front.
+- **Starting a session still brings Chrome to the front**, with rech's connect page. The extension puts your tab back at once, but if you were in another app, Chrome stays in front of it. This happens once per session, so keep one open instead of using a new `--isolate` for each command.
+- **When a page opens a new tab or window by itself**, from a link or for a sign-in, Chrome comes to the front as well. You get your tab back; a separate window stays in front.
 - It needs extension 0.2.5 or later, see the last point below on how to update it. With an older one, a new session still takes the front, and everything after that stays in the background.
 
 ## Configuration

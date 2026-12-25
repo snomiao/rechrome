@@ -40,6 +40,8 @@ const json = params.includes("--json");
 const alive = () => { try { process.kill(st.pid, 0); return true; } catch { return false; } };
 let tookBack = 0;
 if (st?.pid && !alive()) { if (cmd === "open") tookBack = st.tabs.length; else st = null; rmSync(sock, { force: true }); }
+// A busy computer: the CLI takes this long to start.
+if (cmd === "tab-list" && existsSync(join(root, "slow-start"))) Bun.sleepSync(6_000);
 if (cmd === "close") {
   if (!st) { out(json ? JSON.stringify({ session, status: "not-open" }) : "Browser '" + session + "' is not open."); process.exit(0); }
   rmSync(stateFile, { force: true }); rmSync(sock, { force: true });
@@ -405,7 +407,7 @@ test("with an extension that closes tabs itself: what close says, and why sessio
   expect(h.tabsOf(lost)).toEqual(["https://kept.test"]);
   // The extension knows the session by the same id each time, and by no name.
   const ids = h.cli().filter(l => l.session === lost && l.cmd === "open").map(l => JSON.parse(l.extension!));
-  expect(ids[0]).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto" });
+  expect(ids[0]).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto", background: true });
   expect(ids[1]).toEqual(ids[0]);
   expect(JSON.parse(h.cli().find(l => l.session === one && l.cmd === "open")!.extension!).session).not.toBe(ids[0].session);
 
@@ -434,7 +436,8 @@ test("tabs that are to stay open: the extension is told, or keeps no list at all
   const off = await startHost({ RECH_TAB_GRACE: "0" }, { modern: true, profiles: "*" });
   await off.rech("-s=a", "open", "https://a.test");
   const a = off.lastSession();
-  expect(off.cli().find(l => l.session === a && l.cmd === "open")!.extension).toBeUndefined();
+  // Only that it works in the background, but not which session it is.
+  expect(off.cli().find(l => l.session === a && l.cmd === "open")!.extension).toBe('{"background":true}');
   off.kill(a);
   await off.until("the loss", () => off.daemonLog().includes(`session ${a} ended: process-gone`));
   const closed = await off.rech("-s=a", "close");
@@ -554,4 +557,19 @@ test("the extension hears about the background also when tabs stay open, and an 
   expect(h.browser().map(l => [l.cmd, l.index])).toEqual([["tab-select", "1"], ["bring-to-front", expect.stringContaining("bringToFront")]]);
   await run(["-s=seen", "open", "--fg", "https://c.test"]);
   expect(h.cli().filter(l => l.cmd === "open").at(-1)!.extension).toBeUndefined();
+}, 60_000);
+
+test("on a busy computer, open still finds the session that is live instead of starting Chrome again", async () => {
+  const h = await startHost({}, { modern: true });
+  await h.rech("open", "https://a.test");
+  await writeFile(join(h.root, "slow-start"), "");
+  expect(await h.rech("open", "https://b.test")).toMatchObject({ code: 0 });
+  const ran = () => h.cli().filter(l => l.cmd !== "tab-list").map(l => l.cmd);
+  expect(ran()).toEqual(["open", "goto"]);
+  expect(h.tabsOf(h.lastSession())).toEqual(["https://b.test"]);
+
+  // Its process is gone: nothing answers, so nobody waits any longer for the CLI.
+  h.kill(h.lastSession());
+  await h.rech("open", "https://c.test");
+  expect(ran()).toEqual(["open", "goto", "open"]);
 }, 60_000);
