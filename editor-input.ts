@@ -59,6 +59,15 @@ export function namesCliSession(argv: readonly string[]): boolean {
   return (end < 0 ? argv : argv.slice(0, end)).some(a => a === "-s" || a === "--session" || a.startsWith("--session="));
 }
 
+/**
+ * A session name rech can't read: `-s a`, `-s=v1.2`, `-s=` (an empty shell variable), `--session=a`. The line
+ * would act on the default session and its tabs, so it is refused. `argv`: without the `-s=` options that rech reads.
+ */
+export function unreadableSession(argv: readonly string[]): boolean {
+  const end = argv.indexOf("--");
+  return !onlyPrints(argv) && (end < 0 ? argv : argv.slice(0, end)).some(a => /^(?:-s|--session)(?:=|$)/.test(a));
+}
+
 // The commands rech itself acts on by their first word, with the options they have; true: with a value.
 const GLOBAL_OPTIONS = { raw: false, json: false };
 const TAB_OPTIONS = { ...GLOBAL_OPTIONS, fg: false, foreground: false, bg: false, background: false };
@@ -109,6 +118,12 @@ export function isPlainClose(argv: readonly string[]): boolean {
     if (argv[i + 1] === "true" || argv[i + 1] === "false") i++;
   }
   return true;
+}
+
+/** The same for `detach`, which leaves the session's tabs to the user. */
+export function isPlainDetach(argv: readonly string[]): boolean {
+  const [command, ...rest] = commandWordFirst(argv);
+  return command === "detach" && !rest.includes("--keep-tabs") && isPlainClose(["close", ...rest]);
 }
 
 /** `open` without the options that only starting a browser has: `goto` refuses them. */

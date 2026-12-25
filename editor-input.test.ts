@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BOOLEAN_OPTIONS, commandFirst, commandWordFirst, isPlainClose, namesCliSession, onlyPrints, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs, takeForeground, withoutOpenOptions } from "./editor-input.ts";
+import { BOOLEAN_OPTIONS, commandFirst, commandWordFirst, isPlainClose, namesCliSession, onlyPrints, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs, takeForeground, unreadableSession, withoutOpenOptions, isPlainDetach } from "./editor-input.ts";
 import { authorizeProfileCommand, authorizeProfileRequest } from "./listeners.ts";
 import { auditArgs, KNOWN_COMMANDS } from "./audit.ts";
 const listener = {name:"fixture",host:"127.0.0.1",port:18201,key:"fixture",profiles:["qa"]};
@@ -50,6 +50,9 @@ test("a command rech acts on is found behind its options", () => {
   expect(operandIndex(["open","--no-headed","https://a.test"])).toBe(2);
   expect(operandIndex(["open","--"])).toBe(-1);
   expect(["--help","-h","--version","-v"].map(o => onlyPrints(["close",o]))).toEqual([true,true,true,true]);
+  for (const line of [["-s","a","open","u"],["open","-s","a","u"],["open","--session=a"],["-s=v1.2","open","u"],["close","-s=v1.2"],["--session","a","close"],["open","u","-s="],["-s","a","goto","u"]]) expect([line, unreadableSession(line)]).toEqual([line, true]);
+  for (const line of [["open","u"],["close"],["open","--","-s=v1.2"],["-s","a","--help","close"],["screenshot","--sessions"]]) expect([line, unreadableSession(line)]).toEqual([line, false]);
+  expect([["detach"],["--raw","detach"],["detach","--json"],["detach","--help"],["detach","x"],["detach","--keep-tabs"],["type","detach"]].map(isPlainDetach)).toEqual([true,true,true,false,false,false,false]);
   expect([onlyPrints(["type","--","--help"]), namesCliSession(["type","--","-s"]), namesCliSession(["close","-s","a"]), namesCliSession(["-s=a","close"])]).toEqual([false,false,true,false]);
   expect(withoutOpenOptions(["open","--headed","--browser","chrome","--raw","--profile=x","--wait","load","https://a.test"]))
     .toEqual({ args: ["open","--raw","--wait","load","https://a.test"], dropped: ["--headed","--browser","--profile"] });
