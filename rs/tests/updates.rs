@@ -58,7 +58,7 @@ fn temp_dir(name: &str) -> PathBuf {
 /// or a switch of the user's.
 fn rechrome(home: &Path, registry: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rechrome"));
-    for key in ["CI", "GITHUB_ACTIONS", "NODE_ENV", "NO_UPDATE_NOTIFIER", "RECHROME_NO_UPDATE_NOTIFIER", "RECHROME_UPDATES", "RECHROME_NO_NATIVE", "NPM_CONFIG_REGISTRY", "PNPM_HOME", "BUN_INSTALL_GLOBAL_DIR"] {
+    for key in ["CI", "GITHUB_ACTIONS", "NODE_ENV", "NO_UPDATE_NOTIFIER", "RECHROME_NO_UPDATE_NOTIFIER", "RECHROME_UPDATES", "RECHROME_NO_NATIVE", "NPM_CONFIG_REGISTRY", "PNPM_HOME", "BUN_INSTALL_GLOBAL_DIR", "npm_command", "npm_execpath", "UPDATES_ENV"] {
         cmd.env_remove(key);
     }
     cmd.env("HOME", home).env("XDG_CACHE_HOME", home.join("cache")).env("npm_config_registry", registry).current_dir(home);
@@ -82,6 +82,41 @@ fn upgrade_check_asks_the_registry_npm_config_registry_names() {
     );
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(*asked.lock().unwrap(), ["/rechrome/latest".to_string(), format!("/rechrome/{version}")]);
+}
+
+/// The files of the directory a command runs in never choose the registry,
+/// and a variable that a process before this one took from such a file
+/// (UPDATES_ENV) is left out, or stops the update where it may be either's.
+#[test]
+fn a_project_directory_does_not_choose_the_registry() {
+    let (url, asked) = registry();
+    let (other, elsewhere) = registry();
+    let home = temp_dir("project");
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(".env"), format!("npm_config_registry={other}\nHTTP_PROXY={other}\n")).unwrap();
+    std::fs::write(project.join(".npmrc"), format!("registry={other}\n")).unwrap();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let upgrade = |mark: Option<&str>| {
+        let mut cmd = rechrome(&home, &url);
+        cmd.env("RECHROME_PACKAGE_ROOT", package).current_dir(&project).args(["upgrade", "--check"]);
+        cmd.env_remove("npm_config_registry").env("NPM_CONFIG_REGISTRY", &url);
+        if let Some(mark) = mark {
+            cmd.env("npm_config_registry", &other).env("UPDATES_ENV", mark);
+        }
+        cmd.output().unwrap()
+    };
+    for mark in [None, Some("-npm_config_registry")] {
+        let out = upgrade(mark);
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("rechrome 9.9.9 is available"), "{out:?}");
+        assert_eq!(out.status.code(), Some(0));
+    }
+    assert_eq!(asked.lock().unwrap().len(), 4);
+    let out = upgrade(Some("?npm_config_registry"));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("Nothing was done"), "{out:?}");
+    assert_eq!(asked.lock().unwrap().len(), 4);
+    assert_eq!(*elsewhere.lock().unwrap(), Vec::<String>::new());
 }
 
 #[test]

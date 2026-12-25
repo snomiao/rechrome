@@ -32,7 +32,7 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { packageRoot, upgrade, versionAt } from "./updates.mjs";
+import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
 export const DEFAULT_PORT = 13775;
@@ -165,6 +165,11 @@ const bunLoaded = bunAutoloadedKeys(process.env,
     .map(name => { try { return readFileSync(join(process.cwd(), name), "utf8"); } catch { return ""; } }));
 const inheritedEnvKeys = new Set(Object.keys(process.env).filter(key => !bunLoaded.has(key)));
 
+// What a process manager is started with: this process's environment as Bun.spawn hands it on by
+// itself, without the files loaded below (docs/oxmgr-env-leak.md: the manager keeps what it gets,
+// and gives it to everything it runs), but with UPDATES_ENV, which Bun.spawn leaves out.
+const managerEnv: Record<string, string | undefined> = { ...markEnv() };
+
 /** Where RECHROME_URL came from: "environment", an env file's path, or undefined when unset. */
 export let rechromeUrlSource: string | undefined;
 
@@ -199,6 +204,8 @@ export async function loadNearestEnv(extraFallbacks: string[] = [GLOBAL_ENV_FILE
     await applyFile(join(d, ".env.local"));
   }
   for (const f of extraFallbacks) await applyFile(f);
+  // Says in UPDATES_ENV which update settings are a file's, for the processes started from here.
+  markEnv();
 }
 
 async function loadEnv() {
@@ -2865,7 +2872,7 @@ let _oxmgrVersion: string | null | undefined;
 function oxmgrVersion(bin: string): string | null {
   if (_oxmgrVersion !== undefined) return _oxmgrVersion;
   try {
-    const p = Bun.spawnSync([bin, "--version"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+    const p = Bun.spawnSync([bin, "--version"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
     const m = /(\d+\.\d+\.\d+[^\s]*)/.exec(p.stdout?.toString() ?? "");
     _oxmgrVersion = m ? m[1]! : null;
   } catch {
@@ -2902,7 +2909,7 @@ function findWorkingOxmgr(): string | null {
   ].filter((p): p is string => !!p && existsSync(p));
   const works = (p: string) => {
     try {
-      const r = Bun.spawnSync([p, "--version"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+      const r = Bun.spawnSync([p, "--version"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
       if (r.exitCode !== 0) return false;
       const m = /(\d+\.\d+\.\d+[^\s]*)/.exec(r.stdout?.toString() ?? "");
       _oxmgrVersion = m ? m[1]! : null;
@@ -2937,7 +2944,8 @@ function daemonManager(): DaemonManager {
 // Spawn the resolved process manager by its absolute path (Bun.which). `env` is
 // merged over process.env for the child: pm2 captures the CLI's environment for
 // the managed process (it has no per-var flag like oxmgr's --env), so install
-// passes daemon env this way.
+// passes daemon env this way. Either way UPDATES_ENV goes along (updates.mjs), so
+// that the managed serve takes no update setting from a project's file.
 async function runPm(mgr: DaemonManager, args: string[], env?: Record<string, string>): Promise<number> {
   // A .cmd/.bat shim runs through cmd.exe, which treats & | < > ^ in an argument as syntax
   // (e.g. the &s in a RECHROME_URL passed with --env): fail clearly instead of mangling it.
@@ -2947,7 +2955,7 @@ async function runPm(mgr: DaemonManager, args: string[], env?: Record<string, st
     stdout: "inherit",
     stderr: "inherit",
     windowsHide: true, // no console-window flash for the manager child on Windows
-    ...(env ? { env: { ...process.env, ...env } } : {}),
+    env: env ? { ...markEnv(), ...env } : managerEnv,
   });
   await proc.exited;
   return proc.exitCode ?? 1;
@@ -2964,7 +2972,7 @@ async function oxmgrEnsureAutostart(mgr: DaemonManager): Promise<void> {
   let alreadyInstalled = false;
   try {
     alreadyInstalled =
-      Bun.spawnSync([mgr.bin, "service", "status"], { stdout: "ignore", stderr: "ignore", windowsHide: true }).exitCode === 0;
+      Bun.spawnSync([mgr.bin, "service", "status"], { env: managerEnv, stdout: "ignore", stderr: "ignore", windowsHide: true }).exitCode === 0;
   } catch { /* treat a probe failure as not-installed and attempt install */ }
   if (alreadyInstalled) return;
   await runPm(mgr, ["service", "install"]);
@@ -2981,10 +2989,21 @@ export function isPm2Resurrect(command: string, bin: string): boolean {
   return exe === bin.replaceAll("/", "\\").toLowerCase() || /^pm2(?:\.exe|\.cmd|\.bat)?$/.test(exe);
 }
 
+/**
+ * What a service definition that sets HOME and PATH from `env` must say with them: UPDATES_ENV,
+ * where an env file may have set one. `?` stops that daemon's updates until it is set up again
+ * from elsewhere. Only these: no other variable of the definition steers an update.
+ */
+export function serviceMark(env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const names = [...(env.UPDATES_ENV ?? "").matchAll(/(?<!\S)[-?](HOME|USERPROFILE|PATH)(?!\S)/gi)].map(m => m[1]!);
+  return names.length ? { UPDATES_ENV: names.map(name => `?${name}`).join(" ") } : {};
+}
+
 export function pm2LogonScript(bin: string, env = process.env): string {
   // Preserve the pm2 home/PATH used by install, including npm and Bun shims.
   const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
-  return `$env:PM2_HOME=${quote(env.PM2_HOME || join(HOME, ".pm2"))}; $env:PATH=${quote(env.PATH || "")}; & ${quote(bin)} resurrect; exit $LASTEXITCODE`;
+  const mark = serviceMark(env).UPDATES_ENV;
+  return `${mark ? `$env:UPDATES_ENV=${quote(mark)}; ` : ""}$env:PM2_HOME=${quote(env.PM2_HOME || join(HOME, ".pm2"))}; $env:PATH=${quote(env.PATH || "")}; & ${quote(bin)} resurrect; exit $LASTEXITCODE`;
 }
 
 const PM2_LOGON_SCRIPT = join(RECH_DIR, "pm2-logon.ps1");
@@ -3031,7 +3050,7 @@ export function pm2WindowsAutostart(bin: string, install = false, run: RegistryR
 // Capture the process-manager's process list as text (oxmgr `list` / pm2 `jlist`).
 // Match a name in it with listsProcess, not a substring test.
 async function pmList(mgr: DaemonManager = daemonManager()): Promise<string> {
-  const proc = Bun.spawn([mgr.bin, mgr.id === "pm2" ? "jlist" : "list"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+  const proc = Bun.spawn([mgr.bin, mgr.id === "pm2" ? "jlist" : "list"], { env: managerEnv, stdout: "pipe", stderr: "ignore", windowsHide: true });
   return await new Response(proc.stdout).text();
 }
 
@@ -3175,6 +3194,7 @@ export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: 
     PWMCP_TEST_CONNECTION_TIMEOUT: process.env.PWMCP_TEST_CONNECTION_TIMEOUT || "30000",
     PLAYWRIGHT_CLI: resolvedPlaywrightCli,
     RECH_SERVE_MANAGED: "1", // the manager restarts it; never idle-self-exit (see serve.ts)
+    ...serviceMark(markEnv()),
   };
   if (process.env.RECH_HOST) daemonEnv.RECH_HOST = process.env.RECH_HOST;
   if (isReadable(process.env.RECH_TLS_CERT)) daemonEnv.RECH_TLS_CERT = process.env.RECH_TLS_CERT!;

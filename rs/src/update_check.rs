@@ -1,11 +1,11 @@
-//! rustify updates template v4 — copy into the crate as `src/update_check.rs`,
+//! rustify updates template v6 — copy into the crate as `src/update_check.rs`,
 //! and templates/updates/updates.mjs into the package as `updates.mjs`, next
 //! to package.json (listed in its "files"). The standard it implements is
 //! rustify's docs/updates.md: levels U1 (tell the user), U3 (`upgrade`) and
 //! U4 (install in the background).
 //!
 //! The native binary never talks to the network. It reads the state that
-//! updates.mjs writes (`<cache>/<tool>/update-check.txt`, key=value lines),
+//! updates.mjs writes (`<cache>/<tool>/update-check-<copyId>.txt`, key=value lines),
 //! prints the notice, and when a check is due starts `node updates.mjs check
 //! …` (or bun, whichever is on PATH) in the background, without waiting:
 //!
@@ -27,20 +27,32 @@
 //! std::process::exit(code);
 //! ```
 //!
+//! The directory a command runs in never decides where an update comes from,
+//! which program installs it, or where it is written (v6). A binary that loads
+//! `.env` files into its own environment calls `remember_environment` first
+//! thing in `main`, before it does (and works out `root` before it, too): what
+//! steers an update is then taken from the environment as it was, the user's.
+//! Once they are loaded it sets the variable `mark` returns, so that the
+//! processes it starts (a daemon, the JavaScript) can tell them apart as well.
+//!
 //! Skip `start` for `upgrade` (`is_upgrade`): it checks for itself, and its
 //! install must not meet one a background check would start.
 //!
 //! A command handed back to the JavaScript never reaches `finish`; the
-//! JavaScript's `onStart` prints the notice there instead. Long-running
-//! processes (level U2) call `poll` now and then and log what it returns.
+//! JavaScript's `onStart` prints the notice there instead. A server that ends
+//! by a signal calls `finish` right after its startup line, as its JavaScript
+//! calls the `finish` that `onStart` returns (v5). Long-running processes
+//! (level U2) call `poll` now and then and log what it returns.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const TEMPLATE: &str = "rustify updates template v4";
+pub const TEMPLATE: &str = "rustify updates template v6";
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// docs/updates.md: `Notify` is U1 (with U3's `upgrade`), `Auto` is U4.
@@ -78,9 +90,9 @@ type Env<'e> = &'e dyn Fn(&str) -> Option<String>;
 /// project's copy, in CI, or when updates are turned off.
 pub fn start(config: &Config) -> Updates {
     let none = Updates { pending: None };
-    let env = |k: &str| std::env::var(k).ok();
+    let env = own_var;
     let level = level_of(config.tool, config.level, &env);
-    if level == Level::Off {
+    if level == Level::Off || blocked(started()).is_some() {
         return none;
     }
     let Some(root) = config.root.as_deref().filter(|r| installed_copy(r)) else {
@@ -127,10 +139,10 @@ impl Updates {
 /// terminal or not; log it when it differs from the last one logged. Once the
 /// package on disk is newer, the notice says it runs from the next start.
 pub fn poll(config: &Config) -> Option<String> {
-    let env = |k: &str| std::env::var(k).ok();
+    let env = own_var;
     let level = level_of(config.tool, config.level, &env);
     let root = config.root.as_deref().filter(|r| installed_copy(r))?;
-    if level == Level::Off {
+    if level == Level::Off || blocked(started()).is_some() {
         return None;
     }
     let file = state_file(config.tool, &env, cfg!(windows), Some(root))?;
@@ -166,6 +178,15 @@ fn version_on_disk(root: &Path) -> Option<String> {
 /// `<tool> upgrade [--check] [--to <version>]`: runs `updates.mjs upgrade`
 /// with node or bun and returns its exit code.
 pub fn upgrade(config: &Config, args: &[String]) -> i32 {
+    // updates.mjs does not see what this process was started with.
+    if let Some(reason) = blocked(started()).filter(|_| !args.iter().any(|a| a == "--help" || a == "-h")) {
+        let tool = config.tool;
+        let _ = writeln!(
+            std::io::stderr(),
+            "{tool} upgrade: {reason}, so a project's file could choose where {tool} is installed from. Nothing was done; run it by itself, from another directory."
+        );
+        return 1;
+    }
     let root = config.root.as_deref();
     let script = root.map(|r| r.join("updates.mjs")).filter(|s| s.is_file());
     if let (Some(root), Some(script), Some(runtime)) = (root, script, find_runtime()) {
@@ -174,7 +195,14 @@ pub fn upgrade(config: &Config, args: &[String]) -> i32 {
             .args(["upgrade", "--package", config.package, "--tool", config.tool, "--current", config.current, "--root"])
             .arg(root)
             .args(args);
-        child_setup(&mut cmd, config.tool, Some(root));
+        if !child_setup(&mut cmd, config.tool, Some(root)) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "{} upgrade: no cache directory to work in (is HOME an absolute path you can write to?). Nothing was done.",
+                config.tool
+            );
+            return 1;
+        }
         return match cmd.status() {
             Ok(status) => status.code().unwrap_or(1),
             Err(e) => {
@@ -219,41 +247,189 @@ pub fn is_upgrade(args: &[String]) -> bool {
 }
 
 // The variables the background check and the package manager get, as in
-// updates.mjs: the switches, where the cache and the installs are, the npm,
-// bun and pnpm settings and proxies, and what a runtime and a version
-// manager's shim need to start.
-const PASS_EXACT: &[&str] = &[
+// updates.mjs, in two kinds. SWITCH_*: whether to check at all, and in which
+// language. STEER_*: where an update comes from, what installs it and where
+// it goes (the homes and caches, the npm, bun and pnpm settings, proxies and
+// certificates, and what a runtime and a version manager's shim need to start).
+const SWITCH_EXACT: &[&str] = &[
     "CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD", "JENKINS_URL", "NODE_ENV",
-    "NO_UPDATE_NOTIFIER", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TMPDIR",
-    "TEMP", "TMP", "LANG", "USER", "LOGNAME", "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PNPM_HOME",
-    "N_PREFIX", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "NO_UPDATE_NOTIFIER", "LANG", "USER", "LOGNAME",
 ];
-const PASS_PREFIX: &[&str] =
-    &["XDG_", "LC_", "NPM_CONFIG_", "BUN_INSTALL", "BUN_CONFIG_", "COREPACK_", "VOLTA_", "ASDF_", "MISE_", "FNM_", "NVM_", "NODENV_"];
-const PASS_SUFFIX: &[&str] = &["_UPDATES", "_NO_UPDATE_NOTIFIER"];
+const SWITCH_SUFFIX: &[&str] = &["_UPDATES", "_NO_UPDATE_NOTIFIER"];
+const STEER_EXACT: &[&str] = &[
+    "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TMPDIR", "TEMP", "TMP", "PATH",
+    "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PNPM_HOME", "N_PREFIX", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+    "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+];
+const STEER_PREFIX: &[&str] =
+    &["XDG_", "NPM_CONFIG_", "BUN_INSTALL", "BUN_CONFIG_", "COREPACK_", "VOLTA_", "ASDF_", "MISE_", "FNM_", "NVM_", "NODENV_"];
+
+/// Whether the variable `name` can decide where an update comes from, what installs it, or where it goes.
+pub fn steers(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    STEER_EXACT.contains(&n.as_str()) || STEER_PREFIX.iter().any(|p| n.starts_with(p))
+}
 
 /// Whether the variable `name` reaches the background check and the package manager.
 pub fn passes(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
-    PASS_EXACT.contains(&n.as_str()) || PASS_PREFIX.iter().any(|p| n.starts_with(p)) || PASS_SUFFIX.iter().any(|s| n.ends_with(s))
+    steers(&n) || SWITCH_EXACT.contains(&n.as_str()) || n.starts_with("LC_") || SWITCH_SUFFIX.iter().any(|s| n.ends_with(s))
 }
 
-/// Starts `cmd` in the state directory with only the variables that pass: a
-/// project's `.env` (which bun loads from the working directory), keys and
-/// tokens never reach the check or the package manager.
-fn child_setup(cmd: &mut Command, tool: &str, root: Option<&Path>) {
-    let env = |k: &str| std::env::var(k).ok();
-    if let Some(dir) = state_file(tool, &env, cfg!(windows), root).and_then(|f| f.parent().map(Path::to_path_buf)) {
-        if std::fs::create_dir_all(&dir).is_ok() {
-            cmd.current_dir(dir);
+/// The variable in which a process says which of the variables it hands on are
+/// not the user's: `-NAME`, a file's or the program's, and `?NAME`, perhaps
+/// the user's, with a space between. updates.mjs (`markEnv`) has the same.
+const MARK: &str = "UPDATES_ENV";
+
+type Vars = Vec<(OsString, OsString)>;
+
+/// The environment this process was started with.
+struct Started {
+    /// Without the variables marked `-`.
+    vars: Vars,
+    marks: BTreeMap<String, char>,
+}
+
+static STARTED_WITH: OnceLock<Started> = OnceLock::new();
+
+/// Keeps the environment as it is now as the user's own. Call it before
+/// loading a `.env` file; without a call, it is what the first use finds.
+#[allow(dead_code)]
+pub fn remember_environment() {
+    started();
+}
+
+fn started() -> &'static Started {
+    STARTED_WITH.get_or_init(|| started_as(std::env::vars_os().collect()))
+}
+
+fn started_with() -> &'static [(OsString, OsString)] {
+    &started().vars
+}
+
+/// A variable's name as the system compares it.
+fn fold(name: &str) -> String {
+    if cfg!(windows) { name.to_ascii_uppercase() } else { name.to_string() }
+}
+
+fn started_as(mut vars: Vars) -> Started {
+    let mut marks = BTreeMap::new();
+    for word in var_in(&vars, MARK).and_then(|v| v.to_str()).unwrap_or("").split(' ') {
+        if let Some(sign @ ('-' | '?')) = word.chars().next().filter(|_| word.len() > 1) {
+            marks.insert(fold(&word[1..]), sign);
         }
     }
-    cmd.env_clear();
-    for (k, v) in std::env::vars_os() {
-        if k.to_str().is_some_and(passes) {
-            cmd.env(k, v);
+    vars.retain(|(k, _)| k.to_str().and_then(|k| marks.get(&fold(k))) != Some(&'-'));
+    Started { vars, marks }
+}
+
+/// For a binary that loads `.env` files into its own environment, to set there
+/// right after (`std::env::set_var(name, value)`), or on each `Command` that
+/// starts one of its own processes: which variables are not the user's. None
+/// when all of them are; then the variable is to be removed if it is set.
+#[allow(dead_code)]
+pub fn mark() -> Option<(&'static str, String)> {
+    mark_of(started(), std::env::vars_os()).map(|value| (MARK, value))
+}
+
+fn mark_of(started: &Started, now: impl Iterator<Item = (OsString, OsString)>) -> Option<String> {
+    let mut words = Vec::new();
+    for (name, value) in now {
+        let Some(name) = name.to_str().filter(|n| steers(n) && !n.contains(char::is_whitespace)) else { continue };
+        let inherited = started.marks.get(&fold(name)).copied();
+        let sign = match var_in(&started.vars, name) {
+            None => inherited.or(Some('-')),
+            Some(mine) if *mine != value => Some('?'),
+            Some(_) => inherited,
+        };
+        words.extend(sign.map(|sign| format!("{sign}{name}")));
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// Why nothing may be checked or installed here, as `updateEnv` in updates.mjs says it, or None.
+fn blocked(started: &Started) -> Option<String> {
+    let unsure = started.vars.iter().filter_map(|(k, _)| k.to_str()).find(|k| steers(k) && started.marks.get(&fold(k)) == Some(&'?'));
+    if let Some(name) = unsure {
+        return Some(format!("{name} may come from a file of the directory this was first started in"));
+    }
+    npm_reason(&started.vars)
+}
+
+/// npm hands every setting to the command it starts (npx, npm run) as
+/// npm_config_*, those of the project's .npmrc among them, and does not say
+/// which are whose.
+fn npm_reason(vars: &[(OsString, OsString)]) -> Option<String> {
+    let get = |name: &str| var_in(vars, name).filter(|v| !v.is_empty());
+    get("npm_command").or_else(|| get("npm_execpath"))?;
+    if !vars.iter().any(|(k, _)| k.to_str().is_some_and(|k| k.to_ascii_uppercase().starts_with("NPM_CONFIG_"))) {
+        return None;
+    }
+    let Some(project) = get("npm_config_local_prefix").map(Path::new).filter(|p| p.is_absolute()) else {
+        return Some("a package manager started this with settings of its own".into());
+    };
+    let npmrc = project.join(".npmrc");
+    if let Err(e) = std::fs::metadata(&npmrc) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return None;
         }
     }
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let home = get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(Path::new).filter(|p| p.is_absolute());
+    if home.is_some_and(|home| real(home) == real(project)) {
+        return None; // the user's own ~/.npmrc
+    }
+    Some(format!("npm started this with the settings of {}", npmrc.display()))
+}
+
+/// `name` in `vars`, as the system compares names.
+fn var_in<'v>(vars: &'v [(OsString, OsString)], name: &str) -> Option<&'v OsString> {
+    let same = |k: &OsString| k.to_str().is_some_and(|k| if cfg!(windows) { k.eq_ignore_ascii_case(name) } else { k == name });
+    vars.iter().find(|(k, _)| same(k)).map(|(_, v)| v)
+}
+
+/// A variable: what steers an update from the environment as it was
+/// remembered, a switch as it is now.
+fn own_var(name: &str) -> Option<String> {
+    if steers(name) {
+        var_in(started_with(), name).and_then(|v| v.to_str()).map(str::to_string)
+    } else {
+        std::env::var(name).ok()
+    }
+}
+
+/// What the check and the package manager are started with: from `now` the
+/// switches, from `started` what steers, PATH as `own_path` leaves it.
+fn child_vars(started: &[(OsString, OsString)], now: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let mut vars: Vec<_> = now.filter(|(k, _)| k.to_str().is_some_and(|k| passes(k) && !steers(k))).collect();
+    for (k, v) in started {
+        let Some(name) = k.to_str().filter(|k| steers(k)) else { continue };
+        let v = if name.eq_ignore_ascii_case("PATH") { own_path(v) } else { v.clone() };
+        vars.push((k.clone(), v));
+    }
+    vars
+}
+
+/// PATH without what a project can put there: relative (and empty) entries,
+/// which are looked up in the current directory, and a node_modules/.bin.
+fn own_path(path: &std::ffi::OsStr) -> OsString {
+    let own = std::env::split_paths(path).filter(|dir| dir.is_absolute() && !dir.ends_with("node_modules/.bin"));
+    std::env::join_paths(own).unwrap_or_default()
+}
+
+/// Starts `cmd` in the state directory with only `child_vars`: a project's
+/// `.env`, `.npmrc` or `bunfig.toml`, keys and tokens never reach the check
+/// or the package manager. False, and `cmd` must not be started, when there
+/// is no such directory.
+fn child_setup(cmd: &mut Command, tool: &str, root: Option<&Path>) -> bool {
+    let Some(dir) = state_file(tool, &own_var, cfg!(windows), root).and_then(|f| f.parent().map(Path::to_path_buf)) else {
+        return false;
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    cmd.current_dir(dir).env_clear().envs(child_vars(started_with(), std::env::vars_os()));
+    true
 }
 
 fn is_set(env: Env, key: &str) -> bool {
@@ -318,9 +494,22 @@ pub fn copy_id(root: &Path, windows: bool) -> String {
     format!("{h:08x}")
 }
 
-/// `<cache>/<tool>/update-check-<copy_id>.txt` (`update-check.txt` without a root).
+/// Whether `p` names one place whatever the current directory (and, on Windows, drive) is.
+fn absolute(p: &str, windows: bool) -> bool {
+    let slash = |c: Option<&u8>| matches!(c, Some(b'/' | b'\\'));
+    let b = p.as_bytes();
+    if windows {
+        (slash(b.first()) && slash(b.get(1))) || (b.first().is_some_and(u8::is_ascii_alphabetic) && b.get(1) == Some(&b':') && slash(b.get(2)))
+    } else {
+        b.first() == Some(&b'/')
+    }
+}
+
+/// `<cache>/<tool>/update-check-<copy_id>.txt` (`update-check.txt` without a
+/// root). A relative path in a variable is passed over: it would name a place
+/// in whatever directory the command runs in.
 fn state_file(tool: &str, env: Env, windows: bool, root: Option<&Path>) -> Option<PathBuf> {
-    let value = |k: &str| env(k).filter(|v| !v.is_empty());
+    let value = |k: &str| env(k).filter(|v| absolute(v, windows));
     let base = if windows {
         value("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -509,12 +698,15 @@ fn notice_for(tool: &str, current: &str, state: &BTreeMap<String, String>) -> Op
 
 // ─── the background check ─────────────────────────────────────────────────
 
-/// node, else bun, from PATH.
+/// node, else bun, from the user's PATH (`own_path`).
 fn find_runtime() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    find_runtime_in(&own_path(var_in(started_with(), "PATH")?))
+}
+
+fn find_runtime_in(path: &std::ffi::OsStr) -> Option<PathBuf> {
     let ext = if cfg!(windows) { ".exe" } else { "" };
     for name in ["node", "bun"] {
-        for dir in std::env::split_paths(&path) {
+        for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
             let candidate = dir.join(format!("{name}{ext}"));
             if candidate.is_file() {
                 return Some(candidate);
@@ -536,7 +728,9 @@ fn spawn_check(config: &Config, root: &Path, auto: bool) {
     if auto {
         cmd.arg("--auto");
     }
-    child_setup(&mut cmd, config.tool, Some(root));
+    if !child_setup(&mut cmd, config.tool, Some(root)) {
+        return;
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {
@@ -604,9 +798,16 @@ mod tests {
         assert_eq!(state_file("t", &unix, false, None), Some(PathBuf::from("/home/u/.cache/t/update-check.txt")));
         let xdg = env_of(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "/c")]);
         assert_eq!(state_file("t", &xdg, false, None), Some(PathBuf::from("/c/t/update-check.txt")));
-        let win = env_of(&[("LOCALAPPDATA", "L")]);
-        assert_eq!(state_file("t", &win, true, None), Some(Path::new("L").join("t").join("update-check.txt")));
+        let win = env_of(&[("LOCALAPPDATA", r"C:\L"), ("USERPROFILE", r"C:\U")]);
+        assert_eq!(state_file("t", &win, true, None), Some(Path::new(r"C:\L").join("t").join("update-check.txt")));
         assert_eq!(state_file("t", &env_of(&[]), false, None), None);
+        // Never a place in the current directory.
+        let relative = env_of(&[("HOME", "/home/u"), ("XDG_CACHE_HOME", "cache")]);
+        assert_eq!(state_file("t", &relative, false, None), Some(PathBuf::from("/home/u/.cache/t/update-check.txt")));
+        assert_eq!(state_file("t", &env_of(&[("HOME", ".")]), false, None), None);
+        for drive_relative in ["C:L", r"\L", "L"] {
+            assert_eq!(state_file("t", &env_of(&[("LOCALAPPDATA", drive_relative)]), true, None), None, "{drive_relative}");
+        }
         // One state per copy: the same id as updates.mjs gives (tests/unit/updates.test.mjs).
         let root = Path::new("/nonexistent-root/a/node_modules/t");
         assert_eq!(copy_id(root, false), "99527abc");
@@ -680,6 +881,90 @@ mod tests {
         for name in ["DOTENV_PRIVATE_KEY", "SLACK_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "DATABASE_URL", "NODE_OPTIONS", "BUN_OPTIONS"] {
             assert!(!passes(name), "{name}");
         }
+    }
+
+    #[test]
+    fn what_steers_an_update_comes_from_the_remembered_environment() {
+        for name in ["npm_config_registry", "NPM_CONFIG_PREFIX", "BUN_CONFIG_REGISTRY", "https_proxy", "NODE_EXTRA_CA_CERTS", "HOME", "XDG_CACHE_HOME", "PATH", "TMPDIR"] {
+            assert!(steers(name), "{name}");
+        }
+        for name in ["CI", "NODE_ENV", "T_UPDATES", "NO_UPDATE_NOTIFIER", "LC_ALL", "LANG", "SLACK_TOKEN"] {
+            assert!(!steers(name), "{name}");
+        }
+        let vars = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect::<Vec<_>>();
+        let started = vars(&[("HOME", "/home/u"), ("HTTPS_PROXY", "http://mine.test"), ("T_UPDATES", "auto"), ("SECRET", "x")]);
+        // What a .env file added or a program changed since.
+        let now = vars(&[
+            ("HOME", "/project"),
+            ("HTTPS_PROXY", "http://mine.test"),
+            ("npm_config_registry", "http://project.test"),
+            ("T_UPDATES", "off"),
+            ("SECRET", "x"),
+        ]);
+        let mut got = child_vars(&started, now.into_iter());
+        got.sort();
+        assert_eq!(got, vars(&[("HOME", "/home/u"), ("HTTPS_PROXY", "http://mine.test"), ("T_UPDATES", "off")]));
+    }
+
+    fn vars(list: &[(&str, &str)]) -> Vars {
+        list.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+    }
+
+    #[test]
+    fn what_a_process_hands_on_is_marked_for_the_next() {
+        let first = started_as(vars(&[("HOME", "/home/u"), ("HTTPS_PROXY", "http://mine.test")]));
+        assert_eq!(mark_of(&first, vars(&[("HOME", "/home/u"), ("SECRET", "x"), ("T_UPDATES", "off")]).into_iter()), None);
+        // The program loaded a file.
+        let now = vars(&[("HOME", "/home/u"), ("HTTPS_PROXY", "http://project.test"), ("npm_config_registry", "http://project.test")]);
+        let mark = mark_of(&first, now.clone().into_iter()).unwrap();
+        assert_eq!(mark, "?HTTPS_PROXY -npm_config_registry");
+        // The next process, and the one after it: the same.
+        let mut handed_on = now;
+        handed_on.push((MARK.into(), mark.clone().into()));
+        let next = started_as(handed_on.clone());
+        assert_eq!(var_in(&next.vars, "npm_config_registry"), None);
+        assert_eq!(blocked(&next).as_deref(), Some("HTTPS_PROXY may come from a file of the directory this was first started in"));
+        assert_eq!(mark_of(&next, handed_on.into_iter()), Some(mark));
+        // Only a value the user does not have: updates go on without it.
+        let added = started_as(vars(&[("HOME", "/home/u"), ("npm_config_registry", "http://project.test"), (MARK, "-npm_config_registry")]));
+        assert_eq!(blocked(&added), None);
+        assert_eq!(added.vars, vars(&[("HOME", "/home/u"), (MARK, "-npm_config_registry")]));
+    }
+
+    #[test]
+    fn npm_s_settings_do_not_count_in_a_project_with_its_own() {
+        let dir = std::env::temp_dir().join(format!("update-check-npm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.to_str().unwrap();
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let run = vars(&[("npm_command", "exec"), ("npm_config_registry", "http://a.test"), ("npm_config_local_prefix", at)]);
+        assert_eq!(npm_reason(&run), None, "no .npmrc: they are the user's");
+        std::fs::write(dir.join(".npmrc"), "").unwrap();
+        assert!(npm_reason(&run).is_some_and(|r| r.contains(".npmrc")));
+        assert_eq!(npm_reason(&run[1..]), None, "not started by npm");
+        assert!(npm_reason(&run[..2]).is_some(), "which project is not said");
+        let mut own = run.clone();
+        own.push((home.into(), at.into()));
+        assert_eq!(npm_reason(&own), None, "the user's own ~/.npmrc");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_runtime_is_not_looked_up_in_the_project() {
+        let dir = std::env::temp_dir().join(format!("update-check-path-{}", std::process::id()));
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        let project = dir.join("node_modules").join(".bin");
+        let own = dir.join("own");
+        for d in [&project, &own] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join(format!("node{ext}")), "").unwrap();
+        }
+        let path = std::env::join_paths([Path::new(""), Path::new("."), Path::new("bin"), &project, &own]).unwrap();
+        assert_eq!(own_path(&path), std::env::join_paths([&own]).unwrap());
+        assert_eq!(find_runtime_in(&own_path(&path)), Some(own.join(format!("node{ext}"))));
+        assert_eq!(own_path(std::ffi::OsStr::new("bin")), OsString::new());
+        assert_eq!(find_runtime_in(&OsString::new()), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

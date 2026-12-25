@@ -473,6 +473,8 @@ rechrome updates itself. Other machines and agents drive your signed-in Chrome t
 - **The daemon** (`rech serve`) checks the same way and writes each notice once to its log (`~/.rechrome/logs/`). It goes on running its version, and your sessions, until it is restarted (`oxmgr restart rechrome`, which leaves Chrome alone).
 - **A project's own copy** (a dependency in its `package.json`, `npx`, `bunx`, a checkout) is never touched and says nothing: the project's lockfile decides.
 
+- **The directory you run it in** never decides where an update comes from or what installs it. Registry, proxy, certificate and package manager settings count when they are your own (your shell, `~/.npmrc`), not when a `.env`, `.env.local` or `.npmrc` sets them, `~/.env.local` included. On macOS and Windows a `.env` file that names such a variable of yours stops updates there, and `rech upgrade` says which; run it from another directory. The daemon keeps this from `rech setup`: set it up again from another directory if its updates have stopped for that reason.
+
 ```bash
 rech upgrade               # install the latest version now, with the package manager that installed rech
 rech upgrade --check       # only say whether a newer version is out
