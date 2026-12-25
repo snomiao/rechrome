@@ -77,8 +77,8 @@ predictability contract: a human can tell which browser they're driving from whe
   `extension-link.ts`, `daemonLink.ts` in the fork). Starting Chrome with an address always brings it to the front. The
   first session in a profile goes through the connect page, which checks the token, and its relay hands the extension
   the link (`rechrome.link`). From then on a relay asks the daemon first (`PLAYWRIGHT_MCP_EXTENSION_LINK`, `POST /open`).
-  - Anything but a clear "opened" must end in the connect page: that is how a session opens with an older extension, with
-    two Chromes that run copies of one profile, and when Chrome has to be started on Linux or Windows.
+  - Anything but a clear "opened" must end in the connect page: that is how a session opens with an older extension, in
+    a profile of which only a copy is open, and when Chrome has to be started on Linux or Windows.
   - The link's key doesn't say where the extension runs: a copied profile has the same one, and a session may come with
     the token of another profile. So the daemon has the extension write a number to its storage (`prove`) and looks for
     it in the folder of the session's profile. It also signs each request, and the extension takes each only once: on

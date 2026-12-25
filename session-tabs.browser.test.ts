@@ -1,10 +1,10 @@
 // #183 and #184 in a real browser: the real extension, relay, vendored CLI and daemon, in a throwaway
-// headless Chromium (its own profile and a copy of the extension; never the user's Chrome, never
-// a window on screen). The relay "launches Chrome" through a stand-in executable that opens the
-// connect page in that headless browser, and the test counts the browser's tabs over CDP.
+// headless Chromium (its own profile and a copy of the extension; never the user's Chrome). The
+// relay "launches Chrome" through a stand-in executable that opens the connect page in that
+// headless browser, and the test counts the browser's tabs over CDP.
 //
 // Opt in:  RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts
-//          RECH_TEST_HEADED=1 as well runs those that need a Chrome with windows. They do appear on the screen.
+//          Only with RECH_TEST_HEADED=1 as well do those run that need a Chrome with windows, on the screen.
 // Needs:   vendor/ (bun install) and Playwright's Chromium (bunx playwright install chromium).
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync } from "fs";
