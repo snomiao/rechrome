@@ -227,14 +227,16 @@ export const TAB_GRACE_DEFAULT_MS = 2 * 60_000;
 /**
  * What the extension needs to know about a session, in the address of its connect page. The id is
  * the same each time this daemon opens the session, so the session can take its tabs back, and it
- * says nothing about the session: the address ends up in Chrome's history. Undefined when tabs are
+ * says nothing about the session: the address ends up in Chrome's history. Without an id tabs are
  * to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no list. `fresh`: the
  * session was closed after it got lost, so it does not get the tabs back that still wait to be closed.
+ * `background`: the user keeps the tab they have in front.
  */
-export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean }): string | undefined {
-  if (o.policy === "off" || o.graceMs <= 0) return undefined;
+export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean; background?: boolean }): string | undefined {
+  const listed = o.policy !== "off" && o.graceMs > 0;
+  if (!listed && !o.background) return undefined;
   const session = createHash("sha256").update(`${o.socketRoot}\0${o.session}`).digest("hex").slice(0, 20);
-  return JSON.stringify({ session, graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) });
+  return JSON.stringify({ ...(listed ? { session, graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) } : {}), ...(o.background ? { background: true } : {}) });
 }
 
 export type SessionEnd = {
@@ -306,6 +308,43 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
       if (!stopped) onEnd(end ?? (old ? { cause: "unknown", detail: "its process is from an older rechrome and does not say why" } : { cause: "process-gone", detail: "its process was killed or crashed" }));
     });
   });
+}
+
+// ---------- in front of the user (`rech focus`, `--fg`) ----------
+
+export const FOCUS_USAGE = `Usage: rech focus [index]
+  Brings this session's tab to the front in Chrome: its current one, or the one at <index> (see rech tab-list).
+  Programs otherwise work in the background: what they open, select or click never comes to the front by itself.`;
+
+/** The tab named in `focus [index]`, undefined for the current one. */
+export function parseFocusArgs(args: readonly string[]): number | undefined {
+  const rest = args.slice(1);
+  if (rest.length > 1 || rest.some(a => !/^\d{1,4}$/.test(a))) throw new Error("focus takes at most one argument, the number of a tab");
+  return rest.length ? Number(rest[0]) : undefined;
+}
+
+/**
+ * Brings a tab of the session to the front. The daemon starts every session in the background
+ * (PLAYWRIGHT_MCP_BACKGROUND), where nothing the session does shows a tab to the user, so this is
+ * the only way. Throws with the reason when it can't.
+ */
+export async function focusSession(target: SessionTarget & { index?: number }): Promise<{ ended: true } | { ended: false; index?: number; url: string }> {
+  const answer = await callSession(target, "focus", { index: target.index }, 15_000);
+  if (answer.ended) return answer;
+  if (!answer.reply.error) return { ended: false, index: answer.reply.result?.index, url: String(answer.reply.result?.url ?? "") };
+  if (!/^Unknown method/i.test(answer.reply.error)) throw new Error(errorLine(answer.reply.error));
+  // A session from before this daemon was updated: there both of these come to the front.
+  if (target.index !== undefined) {
+    const selected = await runOnSession(target, ["tab-select", String(target.index)], { json: true, timeoutMs: 15_000 });
+    if (selected.ended) return selected;
+    if (selected.isError) throw new Error(errorLine(selected.text));
+  }
+  const shown = await runOnSession(target, ["run-code", "async page => { await page.bringToFront(); return page.url(); }"], { json: true, timeoutMs: 15_000 });
+  if (shown.ended) return shown;
+  if (shown.isError) throw new Error(errorLine(shown.text));
+  let url: unknown;
+  try { url = JSON.parse(shown.text).result; url = JSON.parse(String(url)); } catch { /* as it is */ }
+  return { ended: false, index: target.index, url: typeof url === "string" ? url : "" };
 }
 
 // ---------- tabs left behind (`rech session leftovers`) ----------

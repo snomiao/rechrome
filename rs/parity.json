@@ -1805,6 +1805,79 @@
       "handback": "the check is a superset"
     },
     {
+      "name": "args: focus --help",
+      "args": [
+        "focus",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a client path of its own"
+    },
+    {
+      "name": "args: focus",
+      "args": [
+        "focus",
+        "1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a client path of its own"
+    },
+    {
+      "name": "args: tab-new --fg",
+      "args": [
+        "tab-new",
+        "--fg",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a tab in front is the JavaScript's"
+    },
+    {
+      "name": "args: tab-new --background",
+      "args": [
+        "tab-new",
+        "--background",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a tab in front is the JavaScript's"
+    },
+    {
+      "name": "args: RECH_BACKGROUND",
+      "args": [
+        "open",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_BACKGROUND": "0"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a tab in front is the JavaScript's"
+    },
+    {
       "name": "answer: status 3 with both streams",
       "args": [
         "click",
@@ -2102,6 +2175,19 @@
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":2,\"stdout\":\"\",\"stderr\":\"Unknown command: zzzzzzzz\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: unknown command, close to one that only the daemon knows",
+      "args": [
+        "focsu"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Unknown command: focsu\\n\"}}]}}"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"

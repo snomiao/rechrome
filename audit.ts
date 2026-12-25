@@ -96,7 +96,7 @@ const CODE_COMMANDS = new Set(["eval", "run-code"]);
 export const KNOWN_COMMANDS: ReadonlySet<string> = new Set(`
   open attach close detach goto type click dblclick fill drag drop hover select upload check uncheck snapshot eval console dialog-accept
   dialog-dismiss resize run-code delete-data go-back go-forward reload press keydown keyup mousemove mousedown mouseup mousewheel screenshot pdf
-  tab-list tab-new tab-close tab-select state-load state-save cookie-list cookie-get cookie-set cookie-delete cookie-clear localstorage-list
+  tab-list tab-new tab-close tab-select focus state-load state-save cookie-list cookie-get cookie-set cookie-delete cookie-clear localstorage-list
   localstorage-get localstorage-set localstorage-delete localstorage-clear sessionstorage-list sessionstorage-get sessionstorage-set
   sessionstorage-delete sessionstorage-clear requests request request-headers request-body response-headers response-body route route-list
   unroute network-state-set config-print install install-browser tracing-start tracing-stop video-start video-stop video-chapter show pause-at

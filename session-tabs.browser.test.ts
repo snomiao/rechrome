@@ -180,11 +180,11 @@ test.skipIf(!enabled)("a real session's tabs close with it, and nothing else doe
   // Session two still works.
   expect(await h.rech("-s=two", "tab-list")).toContain("/two-b");
 
-  // The reaper: an idle bare --isolate session goes with its tab. Its tab is on screen (headless
-  // windows are always visible), so the reap waits; once the user switches to another tab in
-  // that window, it goes.
+  // The reaper: an idle bare --isolate session goes with its tab. The user turned to that one (headless
+  // windows are always visible), so the reap waits; once they switch to another tab in that window, it goes.
   await h.rech("--isolate", "open", url("/iso"));
   await until("the isolated session's tab", async () => (await browser.pages()).includes(url("/iso")));
+  await browser.show((await browser.page(url("/iso")))!);
   await until("the reap is put off while its tab is on screen", () => h.daemonLog().includes("for now (closed 0 tabs, left 1 tab the user is looking at)"));
   expect(await browser.pages()).toContain(url("/iso"));
   await browser.show((await browser.page(url("/users-own-tab")))!);

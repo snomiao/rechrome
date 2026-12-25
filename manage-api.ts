@@ -424,7 +424,7 @@ async function removeAdminTransport(ctx: ManageCtx, name: string) {
 // ---- remote control --------------------------------------------------------------------------
 
 /** What the page may ask for: browser commands only, never code or host paths. */
-const CONTROL = new Set(["open", "goto", "tab-list", "tab-new", "tab-select", "tab-close", "snapshot", "screenshot", "click", "fill", "type", "press", "hover", "go-back", "go-forward", "reload", "close"]);
+const CONTROL = new Set(["open", "goto", "tab-list", "tab-new", "tab-select", "tab-close", "focus", "snapshot", "screenshot", "click", "fill", "type", "press", "hover", "go-back", "go-forward", "reload", "close"]);
 const SESSION = /^[a-zA-Z0-9_-]{1,32}$/;
 
 export function controlArgs(body: any): { profile: string; session: string; args: string[] } {

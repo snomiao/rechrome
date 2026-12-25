@@ -84,9 +84,10 @@ pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result
 }
 
 /// The CLI's options without a value (editor-input.ts BOOLEAN_OPTIONS).
-const BOOLEAN_OPTIONS: [&str; 24] = [
+const BOOLEAN_OPTIONS: [&str; 28] = [
     "headed", "persistent", "submit", "boxes", "clear", "full-page", "httpOnly", "secure", "static", "with-deps", "dry-run", "list", "force",
     "only-shell", "no-shell", "annotate", "kill", "hide", "all", "help", "json", "raw", "version", "keep-tabs",
+    "fg", "foreground", "bg", "background",
 ];
 
 /// `/^--?[^-]/`
@@ -126,7 +127,8 @@ fn word_index(args: &[String], from: usize) -> Option<usize> {
 /// `Some(true)`: with a value.
 fn moves(command: &str, option: &str) -> Option<bool> {
     match (command, option) {
-        ("open" | "goto" | "tab-new" | "tabs" | "close", "raw" | "json") => Some(false),
+        ("open" | "goto" | "tab-new" | "tab-select" | "tabs" | "focus" | "close", "raw" | "json") => Some(false),
+        ("open" | "goto" | "tab-new" | "tab-select", "fg" | "foreground" | "bg" | "background") => Some(false),
         ("open", "headed" | "persistent") | ("close", "keep-tabs") => Some(false),
         ("open", "browser" | "config" | "profile") | ("open" | "goto", "wait" | "timeout") => Some(true),
         _ => None,
@@ -153,7 +155,7 @@ pub fn command_first(args: &[String]) -> Vec<String> {
     let command = args[at].as_str();
     // `onlyPrints` and `namesCliSession`.
     let stays = |a: &String| matches!(a.as_str(), "--help" | "-h" | "--version" | "-v" | "-s" | "--session") || a.starts_with("--session=");
-    if !matches!(command, "open" | "goto" | "tab-new" | "tabs" | "close") || args.iter().take_while(|a| *a != "--").any(stays) {
+    if !matches!(command, "open" | "goto" | "tab-new" | "tab-select" | "tabs" | "focus" | "close") || args.iter().take_while(|a| *a != "--").any(stays) {
         return as_is();
     }
     let mut i = lead;

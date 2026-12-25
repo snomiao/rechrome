@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BOOLEAN_OPTIONS, commandFirst, commandWordFirst, isPlainClose, namesCliSession, onlyPrints, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs, unreadableSession, withoutOpenOptions, isPlainDetach } from "./editor-input.ts";
+import { BOOLEAN_OPTIONS, commandFirst, commandWordFirst, isPlainClose, namesCliSession, onlyPrints, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs, takeForeground, unreadableSession, withoutOpenOptions, isPlainDetach } from "./editor-input.ts";
 import { authorizeProfileCommand, authorizeProfileRequest } from "./listeners.ts";
 import { auditArgs, KNOWN_COMMANDS } from "./audit.ts";
 const listener = {name:"fixture",host:"127.0.0.1",port:18201,key:"fixture",profiles:["qa"]};
@@ -79,8 +79,26 @@ test("the lists match the CLI's own", async () => {
   const help = Bun.file(new URL("vendor/playwright-cli/node_modules/playwright-core/lib/tools/cli-client/help.json", import.meta.url));
   if (!await help.exists()) return; // not unpacked: `bun install` does it
   const { commands, booleanOptions } = await help.json();
-  expect([...BOOLEAN_OPTIONS].sort()).toEqual([...new Set([...booleanOptions, "all", "help", "json", "raw", "version", "keep-tabs"])].sort());
+  expect([...BOOLEAN_OPTIONS].sort()).toEqual([...new Set([...booleanOptions, "all", "help", "json", "raw", "version", "keep-tabs", "fg", "foreground", "bg", "background"])].sort());
   expect(Object.keys(commands).filter(c => !KNOWN_COMMANDS.has(c))).toEqual([]);
+});
+test("--fg and --bg are taken out of the commands that can put a tab in front", () => {
+  for (const [args, rest, foreground] of [
+    [["open","--fg","https://a.test"],["open","https://a.test"],true],
+    [["-s=a","--bg","open","https://a.test"],["-s=a","open","https://a.test"],false],
+    [["tab-new","https://a.test","--foreground"],["tab-new","https://a.test"],true],
+    [["tab-select","--background","1"],["tab-select","1"],false],
+    [["goto","--fg","--bg","https://a.test"],["goto","https://a.test"],false],                 // the last one counts
+    [["open","https://a.test"],["open","https://a.test"],undefined],
+    [["open","--","--fg"],["open","--","--fg"],undefined],
+    [["click","--fg"],["click","--fg"],undefined], [["type","--bg"],["type","--bg"],undefined], [[],[],undefined],
+  ] as [string[], string[], boolean | undefined][]) expect(takeForeground(args)).toEqual({ args: rest, ...(foreground === undefined ? {} : { foreground }) });
+  // They have no value: the address after them is still the address.
+  expect(operandIndex(["open","--bg","https://a.test"])).toBe(2);
+  expect(commandFirst(["--fg","tab-select","1"])).toEqual(["tab-select","--fg","1"]);
+  expect(commandFirst(["--raw","focus","1"])).toEqual(["focus","--raw","1"]);
+  expect(commandFirst(["--fg","close"])).toEqual(["--fg","close"]);
+  expect(authorizeProfileRequest(listener, body(["focus","1"]))).toBe("qa");
 });
 test("what a shared listener approved is not changed afterwards", () => {
   for (const args of [["open","https://a.test"],["close","--keep-tabs"],["tab-list"],["type","--","--raw"]])

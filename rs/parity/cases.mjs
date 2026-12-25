@@ -197,6 +197,11 @@ back("args: a rech command", "rech's own commands are not ported", ["Listener"])
 for (const special of ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "drop", "record"])
   back(`args: ${special} --help`, "a client path of its own", [special, "--help"]);
 back("args: a special word anywhere", "the check is a superset", ["click", "upload"]);
+back("args: focus --help", "a client path of its own", ["focus", "--help"]);
+back("args: focus", "a client path of its own", ["focus", "1"]);
+for (const flag of ["--fg", "--background"])
+  back(`args: tab-new ${flag}`, "a tab in front is the JavaScript's", ["tab-new", flag, "example.org"]);
+back("args: RECH_BACKGROUND", "a tab in front is the JavaScript's", ["open", "example.org"], { env: { RECH_BACKGROUND: "0" } });
 
 // ---- the daemon's answer ---------------------------------------------------------------
 const withStub = (run, files) => ({ env: { PARITY_STUB: stub(run, files) } });
@@ -219,6 +224,7 @@ const usage = "Unknown command: clik\n\nUsage: playwright-cli <command>\n  click
 native("answer: an unknown command gets the hint", ["clik", "e1"], withStub({ "*": [ok("", usage, 1)] }));
 native("answer: unknown command, status 256 exits 0", ["clik"], withStub({ "*": [ok(usage, "", 256)] }));
 native("answer: unknown command, no close match", ["zzzzzzzz"], withStub({ "*": [ok("", "Unknown command: zzzzzzzz\n", 2)] }));
+native("answer: unknown command, close to one that only the daemon knows", ["focsu"], withStub({ "*": [ok("", "Unknown command: focsu\n", 1)] }));
 native("answer: unknown command in upper case", ["SNAPSHOTT"], withStub({ "*": [ok("", "Unknown command: SNAPSHOTT\n  snapshot  x\n", 1)] }));
 native("answer: unknown command, non-ASCII", ["Klick"], { ...BYTES, ...withStub({ "*": [ok("", "Unknown command: Klick\n  click  x\n", 1)] }) });
 native("answer: unknown command through pw keeps the output", ["pw", "clik"], withStub({ "*": [ok("", usage, 1)] }));
