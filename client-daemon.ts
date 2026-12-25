@@ -7,6 +7,7 @@ import { join } from "path";
 import { roomOf } from "./secret.ts";
 import { WebrtcClient } from "./webrtc.ts";
 import { PROTOCOL, peerVersionOf, type PeerVersion } from "./peer-version.ts";
+import { ownOptions } from "./own-env.mjs";
 
 export const CLIENT_DAEMON_DIR = join(homedir(), ".rechrome");
 export const CLIENT_DAEMON_SOCK = join(CLIENT_DAEMON_DIR, "client-daemon.sock");
@@ -395,7 +396,7 @@ export async function spawnClientDaemon(entry: string[], infoPath = CLIENT_DAEMO
   mkdirSync(CLIENT_DAEMON_DIR, { recursive: true, mode: 0o700 });
   const logPath = join(CLIENT_DAEMON_DIR, "client-daemon.log");
   const proc = Bun.spawn([...entry, "client-daemon"], {
-    env: { ...process.env },
+    env: ownOptions(),
     stdin: "ignore",
     stdout: Bun.file(logPath),
     stderr: Bun.file(logPath),

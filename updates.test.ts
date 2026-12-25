@@ -336,3 +336,81 @@ test("a service definition says when its HOME or PATH may be an env file's, and 
   expect(serviceMark({ UPDATES_ENV: "-npm_config_registry ?XDG_CACHE_HOME" })).toEqual({});
   expect(serviceMark({ UPDATES_ENV: "-npm_config_registry -HOME ?PATH" })).toEqual({ UPDATES_ENV: "?HOME ?PATH" });
 });
+
+/** Runs `code` (its imports: from the global install in `home`) in a project whose files name another registry. */
+async function inProject(home: string, root: string, code: string, env: Record<string, string>) {
+  writeFileSync(join(root, "start.ts"), code);
+  return run([process.execPath, join(root, "start.ts")], env, project());
+}
+
+test.skipIf(process.platform === "win32")("the WebRTC runtime and oxmgr are installed with the user's own settings, not a project's", async () => {
+  const home = tmp();
+  const root = globalInstall(home, "1.0.0");
+  // As a global install has it: no node-datachannel, whose install script bun did not run.
+  rmSync(join(root, "node_modules"));
+  mkdirSync(join(root, "node_modules"));
+  for (const name of readdirSync(join(here, "node_modules")))
+    if (name !== "node-datachannel" && name !== ".bin") symlinkSync(join(here, "node_modules", name), join(root, "node_modules", name));
+  // The real bun, and no process manager: the registry here has neither package, so both installs fail after asking.
+  const bin = join(home, "real-bin");
+  mkdirSync(bin);
+  symlinkSync(process.execPath, join(bin, "bun"));
+  const env = userEnv(home, { PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, RECH_OXMGR: join(home, "none") });
+
+  for (const [name, code] of [
+    ["node-datachannel", `import { loadRTC } from "./webrtc.ts"; await loadRTC(() => {});`],
+    ["oxmgr", `import { ensureDaemonManager } from "./rechrome.ts"; await ensureDaemonManager(async () => "", true); process.exit(0);`],
+  ] as const) {
+    asked.length = elsewhere.length = 0;
+    const r = await inProject(home, root, code, env);
+    expect(r.code).not.toBe(0);
+    expect(elsewhere).toEqual([]);
+    if (linux) expect(asked).toContain(`/${name}`);
+    else {
+      expect(asked).toEqual([]);
+      expect(r.stderr).toContain("run it from another directory");
+    }
+  }
+}, 60_000);
+
+test.skipIf(process.platform === "win32")("processes that outlive a command get no runtime options from a project's files", async () => {
+  const home = tmp();
+  const root = globalInstall(home, "1.0.0");
+  // What each process ran before its own code: the bun ones BUN_OPTIONS's preload, the manager writes both down.
+  const ran = join(home, "ran");
+  const preload = join(home, "preload.cjs");
+  writeFileSync(preload, `require("fs").appendFileSync(${JSON.stringify(ran)}, "preload " + process.argv[2] + "\\n");`);
+  writeFileSync(join(root, "child.mjs"), `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(ran)}, process.argv[2] + "\\n");\n`);
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  const oxmgr = join(bin, "oxmgr");
+  writeFileSync(oxmgr, `#!/bin/sh
+[ "$1" = --version ] && echo "oxmgr 9.9.9"
+echo "manager [\${BUN_OPTIONS-}][\${NODE_OPTIONS-}]" >> "${ran}"
+`);
+  // No pm2 of this machine's: daemonInstall looks for an old rechrome there.
+  writeFileSync(join(bin, "pm2"), "#!/bin/sh\necho '[]'\n");
+  for (const name of ["oxmgr", "pm2"]) chmodSync(join(bin, name), 0o755);
+  writeFileSync(join(root, "start.ts"), `import { daemonInstall } from "./rechrome.ts";
+import { spawnClientDaemon } from "./client-daemon.ts";
+import { spawnBridge } from "./webrtc.ts";
+import { newToken } from "./secret.ts";
+const child = [process.execPath, import.meta.dir + "/child.mjs"];
+await spawnClientDaemon(child).catch(() => {});
+await spawnBridge(newToken("device"), "http://127.0.0.1:1", child).catch(() => {});
+await daemonInstall("http://" + "k".repeat(24) + "@127.0.0.1:1", { saveClientUrl: false });
+process.exit(0);
+`);
+  const { BUN_OPTIONS, NODE_OPTIONS, ...env } = userEnv(home, { PATH: `${bin}${delimiter}${process.env.PATH}`, RECH_OXMGR: oxmgr, PLAYWRIGHT_CLI: "true", RECHROME_UPDATES: "off" }) as Record<string, string>;
+  const start = async (extra: Record<string, string>) => {
+    rmSync(ran, { force: true });
+    const dir = project();
+    writeFileSync(join(dir, ".env"), `BUN_OPTIONS=--preload=${preload}\n`);
+    writeFileSync(join(dir, "..", ".env.local"), "NODE_OPTIONS=--no-warnings\n");
+    expect(await run([process.execPath, join(root, "start.ts")], { ...env, ...extra }, dir)).toMatchObject({ stderr: "", code: 0 });
+    return [...new Set(readFileSync(ran, "utf8").trim().split("\n"))].sort();
+  };
+  expect(await start({})).toEqual(["bridge", "client-daemon", "manager [][]"]);
+  // The user's own stay; where they cannot be told from the file's, neither is passed on.
+  expect(await start({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "--trace-warnings" })).toEqual(["bridge", "client-daemon", `manager [${linux ? "--smol" : ""}][--trace-warnings]`]);
+}, 60_000);

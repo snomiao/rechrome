@@ -33,6 +33,7 @@ import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
+import { installEnv, ownOptions } from "./own-env.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
 export const DEFAULT_PORT = 13775;
@@ -168,7 +169,7 @@ const inheritedEnvKeys = new Set(Object.keys(process.env).filter(key => !bunLoad
 // What a process manager is started with: this process's environment as Bun.spawn hands it on by
 // itself, without the files loaded below (docs/oxmgr-env-leak.md: the manager keeps what it gets,
 // and gives it to everything it runs), but with UPDATES_ENV, which Bun.spawn leaves out.
-const managerEnv: Record<string, string | undefined> = { ...markEnv() };
+const managerEnv: Record<string, string | undefined> = ownOptions(markEnv());
 
 /** Where RECHROME_URL came from: "environment", an env file's path, or undefined when unset. */
 export let rechromeUrlSource: string | undefined;
@@ -2955,7 +2956,7 @@ async function runPm(mgr: DaemonManager, args: string[], env?: Record<string, st
     stdout: "inherit",
     stderr: "inherit",
     windowsHide: true, // no console-window flash for the manager child on Windows
-    env: env ? { ...markEnv(), ...env } : managerEnv,
+    env: env ? { ...ownOptions(markEnv()), ...env } : managerEnv,
   });
   await proc.exited;
   return proc.exitCode ?? 1;
@@ -3116,7 +3117,7 @@ export function playwrightCliArgv(command: string = resolvePlaywrightCli()): str
  * since installing oxmgr would not satisfy it. When only the deprecated pm2 fallback
  * is available (POSIX without oxmgr), the offer is made too, but declining keeps pm2.
  */
-async function ensureDaemonManager(ask: (q: string, def?: string) => Promise<string>, yes = false): Promise<void> {
+export async function ensureDaemonManager(ask: (q: string, def?: string) => Promise<string>, yes = false): Promise<void> {
   let fallback: DaemonManager | undefined;
   try {
     fallback = daemonManager();
@@ -3132,9 +3133,12 @@ async function ensureDaemonManager(ask: (q: string, def?: string) => Promise<str
     throw new Error(`Setup cancelled. To install oxmgr, run \`${command.join(" ")}\`, then rerun setup.`);
   }
   console.log(`      Installing oxmgr: ${command.join(" ")}`);
-  const installer = Bun.which(command[0]) ?? (command[0] === "bun" ? process.execPath : null);
+  // With the user's own settings, and not in the current directory: its files may name another registry.
+  const env = installEnv();
+  const installer = Bun.which(command[0], { PATH: env.PATH }) ?? (command[0] === "bun" ? process.execPath : null);
   if (!installer) throw new Error(`${command[0]} is not on PATH. Install it or run \`${command.join(" ")}\` in your terminal, then rerun setup.`);
   const proc = Bun.spawn([installer, ...command.slice(1)], {
+    cwd: HOME, env,
     stdin: "inherit", stdout: "inherit", stderr: "inherit", windowsHide: true,
   });
   const code = await proc.exited;

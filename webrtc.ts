@@ -16,6 +16,7 @@ import { randomBytes } from "crypto";
 import { roomAuthOf, roomOf } from "./secret.ts";
 import { MAX_CHUNK, randomHex, transcriptHash } from "./e2e.ts";
 import { SealedChannel, SignalSocket, signalSocketUrl } from "./rtc-channel.ts";
+import { installEnv, ownOptions } from "./own-env.mjs";
 import { PROTOCOL, UPGRADE_REQUIRED, peerVersionOf, type PeerVersion } from "./peer-version.ts";
 
 export { SIGNAL_PROTO, signalSocketUrl } from "./rtc-channel.ts";
@@ -36,15 +37,18 @@ let rtcModule: Promise<any> | undefined;
 export function loadRTC(log: Log = m => console.error(m)): Promise<{ RTCPeerConnection: any }> {
   return rtcModule ??= (async () => {
     try { return await import("node-datachannel/polyfill"); } catch { /* fall through to the runtime dir */ }
-    const entry = () => { try { return Bun.resolveSync("node-datachannel/polyfill", WEBRTC_RUNTIME_DIR); } catch { return null; } };
+    // Without a node_modules there, bun would fetch the package itself, with this process's settings.
+    const entry = () => { if (!existsSync(join(WEBRTC_RUNTIME_DIR, "node_modules"))) return null; try { return Bun.resolveSync("node-datachannel/polyfill", WEBRTC_RUNTIME_DIR); } catch { return null; } };
     let path = entry();
     if (path) try { return await import(path); } catch { path = null; }
+    let env;
+    try { env = installEnv(); } catch (error) { throw new Error(`Could not install WebRTC support (node-datachannel): ${(error as Error).message}`); }
     log(`[rech] one-time setup: installing WebRTC support (node-datachannel) into ${WEBRTC_RUNTIME_DIR}`);
     mkdirSync(WEBRTC_RUNTIME_DIR, { recursive: true });
     writeFileSync(join(WEBRTC_RUNTIME_DIR, "package.json"), JSON.stringify({
       private: true, dependencies: { "node-datachannel": "^0.32.3" }, trustedDependencies: ["node-datachannel"],
     }, null, 2));
-    const proc = Bun.spawn([process.execPath, "install"], { cwd: WEBRTC_RUNTIME_DIR, stdout: "ignore", stderr: "pipe", env: { ...process.env, BUN_BE_BUN: "1" } });
+    const proc = Bun.spawn([process.execPath, "install"], { cwd: WEBRTC_RUNTIME_DIR, stdout: "ignore", stderr: "pipe", env: { ...env, BUN_BE_BUN: "1" } });
     const [status, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
     path = entry();
     if (status !== 0 || !path) throw new Error(`Could not install WebRTC support (node-datachannel): ${stderr.trim().slice(-400) || `bun install exited ${status}`}`);
@@ -426,7 +430,7 @@ export async function spawnBridge(token: string, signal: string, entry: string[]
   const logPath = join(dir, `${roomOf(token)}.log`);
   // The token goes through the environment, not argv, so `ps` never shows it.
   const proc = Bun.spawn([...entry, "bridge"], {
-    env: { ...process.env, RECH_BRIDGE_TOKEN: token, RECH_BRIDGE_SIGNAL: signal },
+    env: { ...ownOptions(), RECH_BRIDGE_TOKEN: token, RECH_BRIDGE_SIGNAL: signal },
     stdin: "ignore", stdout: Bun.file(logPath), stderr: Bun.file(logPath), windowsHide: true,
   });
   proc.unref();
