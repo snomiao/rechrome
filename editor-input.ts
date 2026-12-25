@@ -18,7 +18,7 @@ export function sessionArgs(argv: readonly string[]) {
 }
 
 // The CLI's options without a value. After any other `--option` without `=`, the next word is its value.
-const VALUELESS = new Set(["--raw", "--json", "--all", "--headed", "--persistent", "--in-memory", "--extension", "--keep-tabs", "--help", "-h", "--version", "-v"]);
+const VALUELESS = new Set(["--raw", "--json", "--all", "--headed", "--persistent", "--in-memory", "--extension", "--keep-tabs", "--bg", "--background", "--fg", "--foreground", "--help", "-h", "--version", "-v"]);
 const takesNext = (option: string) => option.startsWith("-") && !option.includes("=") && !VALUELESS.has(option);
 
 /** Where the command word is: the CLI also takes options before it (`--raw close`). -1 without one. */
@@ -48,8 +48,23 @@ export function commandFirst(argv: readonly string[]): string[] {
   let lead = 0;
   while (argv[lead]?.startsWith("-s=")) lead++;
   const rest = argv.slice(lead), at = commandIndex(rest);
-  const moves = at > 0 && ["open", "goto", "tab-new", "close", "tabs", "list"].includes(rest[at]!);
+  const moves = at > 0 && ["open", "goto", "tab-new", "tab-select", "focus", "close", "tabs", "list"].includes(rest[at]!);
   return moves ? [...argv.slice(0, lead), ...commandWordFirst(rest)] : [...argv];
+}
+
+const FRONT_FLAGS: Record<string, boolean> = { "--fg": true, "--foreground": true, "--bg": false, "--background": false };
+
+/**
+ * Takes `--fg` and `--bg` out of a command that can put a tab in front of the user. They are rech's own,
+ * the CLI knows neither. `foreground` stays undefined when the caller didn't say; the last one counts.
+ */
+export function takeForeground(argv: readonly string[]): { args: string[]; foreground?: boolean } {
+  const command = commandWordFirst(sessionArgs(argv).args)[0];
+  if (!["open", "goto", "tab-new", "tab-select"].includes(command!)) return { args: [...argv] };
+  const literal = argv.includes("--") ? argv.indexOf("--") : argv.length;
+  const isFlag = (a: string, i: number) => i < literal && Object.hasOwn(FRONT_FLAGS, a);
+  const last = argv.filter(isFlag).at(-1);
+  return { args: argv.filter((a, i) => !isFlag(a, i)), ...(last ? { foreground: FRONT_FLAGS[last] } : {}) };
 }
 
 /** The index of a command's first operand (the address of `open`), skipping options and their values. */

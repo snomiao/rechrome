@@ -55,8 +55,9 @@ use crate::url::RechUrl;
 pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot show natively (see stderr above for what it showed). Run the command again with RECHROME_NO_NATIVE=1 and report it at https://github.com/snomiao/rechrome/issues.";
 
 /// Arguments that send rech down a path of its own (stdin, a pipe-only
-/// stdout, secrets, recordings, audio): handed back wherever they appear.
-const SPECIAL: [&str; 11] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "network", "fill-secret", "upload", "drop", "record", "paste"];
+/// stdout, secrets, recordings, audio, a tab in front): handed back wherever
+/// they appear.
+const SPECIAL: [&str; 16] = ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "network", "fill-secret", "upload", "drop", "record", "paste", "focus", "--fg", "--foreground", "--bg", "--background"];
 
 /// Whether a browser command with a RECHROME_URL is answered here: on Linux,
 /// macOS and Windows. Every situation the binary does not take is handed back before
@@ -1057,7 +1058,7 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
     if !DAEMON_NATIVE || gate::stdout_device() {
         return Err(Stop::HandBack);
     }
-    if argv.iter().any(|a| SPECIAL.contains(&a.as_str())) {
+    if argv.iter().any(|a| SPECIAL.contains(&a.as_str())) || env.truthy("RECH_BACKGROUND").is_some() {
         return Err(Stop::HandBack);
     }
     let url = crate::url::parse(&raw)?;

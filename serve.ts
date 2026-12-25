@@ -1,4 +1,4 @@
-import { commandFirst, commandWordFirst, editorWire, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { commandFirst, commandWordFirst, editorWire, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs, takeForeground } from "./editor-input.ts";
 import { receiveUpload, readRequestJson, reapInputFiles } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
@@ -45,7 +45,7 @@ import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
 import { PROTOCOL, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
-import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
+import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -1291,6 +1291,17 @@ export async function serve() {
         if (typeof body?.identity?.profile === "string") rec.profile = body.identity.profile.slice(0, 200);
         if (typeof body?.identity?.label === "string") rec.client = body.identity.label.slice(0, 200);
       }
+      // Whether this command may put a tab in front of the user: with `--fg`, or when the client says
+      // that a person at this computer's terminal asked. Everybody else works in the background.
+      let foreground = false;
+      {
+        const given: unknown = Array.isArray(body) ? body : body?.args;
+        if (Array.isArray(given) && given.every((a): a is string => typeof a === "string")) {
+          const asked = takeForeground(given);
+          if (Array.isArray(body)) body = asked.args; else body.args = asked.args;
+          foreground = asked.foreground ?? body.foreground === true;
+        }
+      }
       let scopedProfile: string | undefined;
       let profileEnv: Record<string, string> = {};
       if (scoped) {
@@ -1513,6 +1524,20 @@ export async function serve() {
         }
       }
 
+      // focus: the one command that brings a session's tab to the front (session-tabs.ts).
+      if (filteredArgs[0] === "focus") {
+        try {
+          const shown = await focusSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, index: parseFocusArgs(filteredArgs) });
+          log(`exit: ${shown.ended ? 1 : 0} | focus`);
+          if (shown.ended) return Response.json({ status: 1, stdout: "", stderr: `The browser '${namespacedSession}' is not open.\n`, files: [] });
+          return Response.json({ status: 0, stdout: `[rech] ${shown.index === undefined ? "the current tab" : `tab ${shown.index}`} is in front now: ${secretMasker.mask(shown.url)}\n`, stderr: "", files: [] });
+        } catch (error) {
+          const message = secretMasker.mask(error instanceof Error ? error.message : String(error));
+          log(`exit: 1 | focus: ${message.split("\n")[0]}`);
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${message}\n`, files: [] });
+        }
+      }
+
       if (filteredArgs[0] === "network") {
         try {
           const { action, json } = parseNetworkWire(filteredArgs);
@@ -1687,7 +1712,10 @@ export async function serve() {
         ...passthroughEnv,
         // Which session the extension is connecting (session-tabs.ts). Without an address, a session
         // that takes its tabs back stays on the page it was on.
-        PLAYWRIGHT_MCP_EXTENSION_SESSION: extensionMode ? extensionSessionParam({ socketRoot: tmpSocketRoot(), session: namespacedSession, policy: TAB_POLICY, graceMs: TAB_GRACE_MS }) : undefined,
+        PLAYWRIGHT_MCP_EXTENSION_SESSION: extensionMode ? extensionSessionParam({ socketRoot: tmpSocketRoot(), session: namespacedSession, policy: TAB_POLICY, graceMs: TAB_GRACE_MS, background: !foreground }) : undefined,
+        // The session's process never brings a tab to the front by itself, whoever opened the session:
+        // what is to be seen, focusSession() shows.
+        PLAYWRIGHT_MCP_BACKGROUND: extensionMode ? "1" : undefined,
         PLAYWRIGHT_MCP_EXTENSION_RESUME: isOpenNoUrl ? "1" : undefined,
         // Enable extension bridge when credentials are present
         ...(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_ID && passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN
@@ -1883,6 +1911,11 @@ export async function serve() {
         } else if (ended && !timedOut && !isOpenCmd) {
           tabsNote = `[rech] this session ended at ${clock(ended.at)}: ${ended.detail}\n`;
         }
+      }
+      // A new session's tab comes to the front while it connects.
+      if (foreground && status === 0 && filteredArgs[0] !== "open") {
+        try { await focusSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }); }
+        catch (error) { tabsNote += `[rech] could not bring the tab to the front: ${secretMasker.mask(error instanceof Error ? error.message : String(error)).split("\n")[0]}\n`; }
       }
       if (tabsNote) stderr = tabsNote + stderr;
       log(`exit: ${status}${stdout.trim() ? ` | ${maskTyped(stdout.trim()).slice(0, 200)}` : ""}`);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { commandFirst, commandWordFirst, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs } from "./editor-input.ts";
+import { commandFirst, commandWordFirst, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs, takeForeground } from "./editor-input.ts";
 import { authorizeProfileCommand, authorizeProfileRequest } from "./listeners.ts";
 import { auditArgs } from "./audit.ts";
 const listener = {name:"fixture",host:"127.0.0.1",port:18201,key:"fixture",profiles:["qa"]};
@@ -36,6 +36,22 @@ test("a command rech acts on is found behind its options", () => {
   expect(operandIndex(["open","--raw"])).toBe(-1);
   expect(operandIndex(["open","--raw","https://a.test"])).toBe(2);
   expect(operandIndex(["open","--browser","chrome"])).toBe(-1);
+});
+test("--fg and --bg are taken out of the commands that can put a tab in front", () => {
+  for (const [args, rest, foreground] of [
+    [["open","--fg","https://a.test"],["open","https://a.test"],true],
+    [["-s=a","--bg","open","https://a.test"],["-s=a","open","https://a.test"],false],
+    [["tab-new","https://a.test","--foreground"],["tab-new","https://a.test"],true],
+    [["tab-select","--background","1"],["tab-select","1"],false],
+    [["goto","--fg","--bg","https://a.test"],["goto","https://a.test"],false],                 // the last one counts
+    [["open","https://a.test"],["open","https://a.test"],undefined],
+    [["open","--","--fg"],["open","--","--fg"],undefined],
+    [["click","--fg"],["click","--fg"],undefined], [["type","--bg"],["type","--bg"],undefined], [[],[],undefined],
+  ] as [string[], string[], boolean | undefined][]) expect(takeForeground(args)).toEqual({ args: rest, ...(foreground === undefined ? {} : { foreground }) });
+  // They have no value: the address after them is still the address.
+  expect(operandIndex(["open","--bg","https://a.test"])).toBe(2);
+  expect(commandFirst(["--fg","tab-select","1"])).toEqual(["tab-select","--fg","1"]);
+  expect(authorizeProfileRequest(listener, body(["focus","1"]))).toBe("qa");
 });
 test("what a shared listener approved is not changed afterwards", () => {
   for (const args of [["open","https://a.test"],["close","--keep-tabs"],["tab-list"],["type","--","--raw"]])

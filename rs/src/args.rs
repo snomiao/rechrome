@@ -84,7 +84,7 @@ pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result
 }
 
 /// The CLI's options without a value (editor-input.ts VALUELESS).
-const VALUELESS: [&str; 12] = ["--raw", "--json", "--all", "--headed", "--persistent", "--in-memory", "--extension", "--keep-tabs", "--help", "-h", "--version", "-v"];
+const VALUELESS: [&str; 16] = ["--raw", "--json", "--all", "--headed", "--persistent", "--in-memory", "--extension", "--keep-tabs", "--bg", "--background", "--fg", "--foreground", "--help", "-h", "--version", "-v"];
 
 fn takes_next(option: &str) -> bool {
     option.starts_with('-') && !option.contains('=') && !VALUELESS.contains(&option)
@@ -98,7 +98,7 @@ pub fn command_first(args: &[String]) -> Vec<String> {
     while at < args.len() && args[at] != "--" && args[at].starts_with('-') {
         at += if takes_next(&args[at]) { 2 } else { 1 };
     }
-    let moves = args.get(at).is_some_and(|word| matches!(word.as_str(), "open" | "goto" | "tab-new" | "close" | "tabs" | "list"));
+    let moves = args.get(at).is_some_and(|word| matches!(word.as_str(), "open" | "goto" | "tab-new" | "tab-select" | "focus" | "close" | "tabs" | "list"));
     if at == lead || !moves {
         return args.to_vec();
     }

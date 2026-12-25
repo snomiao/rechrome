@@ -111,6 +111,7 @@ rech --isolate open https://accounts.example.com           # throwaway session p
 rech --isolate=login open https://accounts.example.com     # named isolated session (reused)
 rech --isolate=login fill-secret e12 --from-env PASSWORD
 rech session close login                                   # close it (rech session ls lists open ones)
+rech focus                                                 # bring this session's tab to the front
 rech close                                                 # end this session; its tabs close with it
 rech session prune --idle 2h                               # close sessions unused for 2 hours, with their tabs
 rech session leftovers                                     # tabs rech opened that no session uses any more (--close)
@@ -119,6 +120,7 @@ rech session leftovers                                     # tabs rech opened th
 - Any [playwright-cli](https://github.com/snomiao/playwright-cli) command works after `rech` (`rech pw --help` lists them all).
 - When a command or flag clashes with rechrome's own (`status`, `--version`), prefix with `rech pw`, `rech playwright`, or `rech --` to forward verbatim: `rech --version` prints rechrome's version, `rech pw --version` prints playwright-cli's.
 - `tabs` and `list` alias `tab-list`. `open`, `goto`, and `tab-new` add `https://` automatically (or `http://` for `localhost`, `127.*`, and `[::1]`).
+- What scripts and agents do stays [in the background](#tabs-in-the-background): your tab stays in front. `--fg` or `rech focus` shows you theirs.
 - Saved files (`screenshot`, `snapshot`, downloads, recordings) land in `<project>/.rechrome/output/`. Each project's `<project>/.rechrome/` folder git-ignores itself.
 
 ## Concepts
@@ -504,6 +506,16 @@ Each rech, daemon and bridge says which rechrome it runs and which protocol it s
 - **Idle sessions**: bare `--isolate` sessions are closed after 15 minutes without a command; other sessions stay until closed unless the daemon sets `RECH_SESSION_TTL` (e.g. `24h`). An idle close leaves a tab you are looking at (the active tab of a window on screen) and tries again later. `rech session prune [--idle <duration>] [--dry-run]` closes this link's sessions unused for that long (default `1h`).
 - Share devices get sessions namespaced by share and device; `rech session ls` lists sessions for the current link.
 
+### Tabs in the background
+
+A session leaves alone what you are looking at. Its tabs open behind yours, and nothing it does brings one to the front: not `tab-new` or `tab-select`, not a script that calls `page.bringToFront()`, not a link that opens a new tab. Pages work the same there: clicks, typing, screenshots and recordings need no tab in front.
+
+- **To see a tab**, run `rech focus`, or `rech focus 2` for the tab with that number in `rech tab-list`. `open`, `goto`, `tab-new` and `tab-select` also take `--fg`, which does it right away. If you are watching a page of the session and it opens a new tab, you go along.
+- **At a terminal** on the computer Chrome runs on, `open`, `tab-new` and `tab-select` show their tab as before: you typed the command. `--bg` keeps it in the background. Scripts, AI agents and other computers get `--bg` by themselves. `RECH_BACKGROUND=1` makes it the default everywhere, `RECH_BACKGROUND=0` nowhere.
+- **Starting a session still shows for a moment.** Chrome comes to the front and opens rech's connect page there; you get your tab back as soon as the extension answers. This happens once per session, so keep one open instead of using a new `--isolate` for each command.
+- A page that opens a separate window (a sign-in popup, for example) still gets a window in front.
+- It needs extension 0.2.5 or later, see the last point below on how to update it. With an older one, a new session still takes the front, and everything after that stays in the background.
+
 ## Configuration
 
 ### Where files live
@@ -545,6 +557,7 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `RECHROME_URL` | Connection URL (`http(s)://…#key=…` or `#rech1_…`; accepts `?profile=`, `?extension_id=`, `?token=`, `?user_data_dir=`) | Generated `127.0.0.1:13775` on `serve` |
 | `RECHROME_PROFILE` | Default profile selector (`--profile` overrides it; ignored by `status`/`profile`) | — |
 | `RECH_IDENTITY` | Session bucket mode: `worktree` \| `branch` \| `cwd` | `worktree` |
+| `RECH_BACKGROUND` | Whether commands leave the tab you look at in front: `1` always, `0` never (`--fg`, `--bg` override it) | Yes, except at a terminal ([details](#tabs-in-the-background)) |
 | `RECH_TOKEN` | Extension auth token for `rech setup` (`--token` overrides) | Auto-read from Chrome |
 | `RECH_SETUP_AGENT` | Setup guidance hint: `codex` \| `claude` \| `none` | Auto-detected |
 | `RECHROME_UPDATES` | [Updates](#updates): `auto` installs them for a global install \| `notify` only tells \| `off` | `auto` |

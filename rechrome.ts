@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { commandFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { commandFirst, commandWordFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs, takeForeground } from "./editor-input.ts";
 import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
@@ -15,7 +15,7 @@ import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAG
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
-import { parseDurationMs } from "./session-tabs.ts";
+import { FOCUS_USAGE, parseDurationMs, parseFocusArgs } from "./session-tabs.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
@@ -1502,6 +1502,22 @@ export function profileConnectionUri(profile: string, configuredUrl: string | un
 /** Prompts only when a person is at the terminal; scripts and agents get errors, never a hang. */
 export const isInteractive = () => !!process.stdin.isTTY && !!process.stderr.isTTY;
 
+// Set by AI agents for the commands they run, also when those get a terminal of their own.
+const AGENT_KEYS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "GEMINI_CLI", "CURSOR_AGENT", "OPENCODE", "AGENT", "AI_AGENT", "CI"];
+
+/**
+ * Whether a command puts its tab in front when it says neither `--fg` nor `--bg`: only for a person at
+ * the terminal of the computer Chrome runs on. A program, or somebody on another computer, would take
+ * the screen from whoever is working there. RECH_BACKGROUND=1 or 0 decides it for every command.
+ */
+export function comesToFront(args: readonly string[], o: { local: boolean; interactive?: boolean; env?: Record<string, string | undefined> }): boolean {
+  if (!["open", "tab-new", "tab-select"].includes(commandWordFirst(splitSessionArgs(args).args)[0]!)) return false;
+  const env = o.env ?? process.env;
+  const on = (value: string | undefined) => !!value && !["0", "false", "no", "off"].includes(value.trim().toLowerCase());
+  if (env.RECH_BACKGROUND?.trim()) return !on(env.RECH_BACKGROUND);
+  return o.local && (o.interactive ?? isInteractive()) && !AGENT_KEYS.some(key => on(env[key]));
+}
+
 /**
  * Numbered choice on `output` (stderr, so stdout stays clean for piping). Enter takes the
  * default; q or end of input cancels (null). Invalid answers ask again.
@@ -2018,6 +2034,7 @@ async function callServe(
   throwOnFailure = false,
   upload?: UploadPayload,
   secret?: string,
+  foreground = false,
 ): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
@@ -2033,7 +2050,7 @@ async function callServe(
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
   const runTimeoutMs = 70_000 + recordHoldMs(args);
-  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...versionFields(rechromeVersion()) });
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
   const doFetch = async (): Promise<Response> => {
@@ -2320,7 +2337,7 @@ export function unknownCommandHint(output: string, rechCommands: Iterable<string
   const unknown = output.match(/^Unknown command: (\S+)/m)?.[1];
   if (!unknown) return null;
   const browser = [...output.matchAll(/^ {2}([a-z][a-z0-9-]+) /gm)].map(m => m[1]);
-  const candidates = [...new Set([...rechCommands, "audio", ...browser])];
+  const candidates = [...new Set([...rechCommands, "audio", "focus", ...browser])];
   const scored = candidates.map(c => ({ c, d: editDistance(unknown.toLowerCase(), c) })).sort((x, y) => x.d - y.d);
   const best = scored[0] && scored[0].d <= Math.max(1, Math.floor(unknown.length / 3)) ? scored[0].c : null;
   return [
@@ -2339,10 +2356,13 @@ export function isBridgeTimeout(args: string[], result: { status: number; stderr
   return args.find(a => !a.startsWith("-")) === "open" && result.status !== 0 && /Extension connection timeout/i.test(result.stderr ?? "");
 }
 
-async function run(url: string, args: string[], overrideEnv?: Record<string, string>, opts: { verbatim?: boolean; bridgeRetried?: boolean } = {}) {
+async function run(url: string, args: string[], overrideEnv?: Record<string, string>, opts: { verbatim?: boolean; bridgeRetried?: boolean; foreground?: boolean } = {}) {
   // Match the underlying CLI's command names while accepting the short forms humans
   // naturally try. Keep this client-side so old and new serve daemons behave alike.
   args = normalizeCommandArgs(args);
+  // Taken out here, so that a daemon which doesn't know the flags doesn't refuse them.
+  const asked = takeForeground(args);
+  args = asked.args;
   const edit = splitSessionArgs(args);
   if (edit.args[0] === "paste" && !process.stdin.isTTY && (edit.args.length === 1 || (edit.args.length === 2 && edit.args[1] === "--markdown"))) {
     edit.args.push("--", await Bun.stdin.text());
@@ -2352,6 +2372,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   const { host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   const effectiveProfile = overrideEnv?.["PLAYWRIGHT_MCP_PROFILE_DIRECTORY"] || resolveEffectiveProfile(profileDirectory);
   const local = await isLocalDaemon(url);
+  opts.foreground ??= asked.foreground ?? comesToFront(args, { local });
   const displayProfile = local && effectiveProfile ? await resolveProfileEmail(effectiveProfile) : effectiveProfile;
   const identity = await getClientIdentity();
   const profileSuffix = displayProfile ? ` profile:${displayProfile}` : "";
@@ -2461,6 +2482,14 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
   }
+  if (args[cmdIdx] === "focus") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(FOCUS_USAGE); process.exit(0); }
+    try { parseFocusArgs(edit.args); }
+    catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${FOCUS_USAGE}`);
+      process.exit(2);
+    }
+  }
   if (args[cmdIdx] === "network") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(NETWORK_USAGE); process.exit(0); }
     try {
@@ -2504,7 +2533,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
   }
-  const served = uploadResult ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret);
+  const served = uploadResult ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret, opts.foreground);
   // The daemon already masks the value; this is a second line of defence for an older daemon.
   // Then any secret-shaped string (API keys, tokens) in page text, unless RECH_REDACT=0.
   const scrub = (s: string) => {
@@ -5553,6 +5582,10 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
       --isolate      in a throwaway session (a new one per command; closed after 15 idle minutes)
       --isolate=<n>  in the named isolated session <n>: made on first use, reused by later
                      commands (same tabs, same page) until \`rech session close <n>\`
+  rech open|goto|tab-new|tab-select … [--fg | --bg]
+                     put the tab in front (--fg) or leave what you look at alone (--bg). At a terminal,
+                     open and the tab commands default to --fg; scripts, agents and other machines to --bg
+  rech focus [index]     bring this session's tab to the front, whoever opened it
   rech close [--keep-tabs]   end this session; its tabs close with it unless --keep-tabs
   rech fill-secret <ref> --from-env VAR | --totp-from-env VAR [--env-file f] [--allow-domain '*.example.com']
                      type a password / TOTP code without it reaching argv, logs or output
