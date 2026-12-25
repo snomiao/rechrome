@@ -148,6 +148,8 @@ const recentSessions = new Map<string, number>();
 const secretMasker = new SecretMasker();
 /** Where a secret was typed or read: the page can still show it, and only this daemon knows to mask it. */
 const secretSessions = new Set<string>();
+/** So long an installed update waits for a session to open, when none could keep the secrets for the next daemon. */
+const KEEPER_WAIT_MS = 12 * 60 * 60_000;
 const TEXT_OUTPUT = /\.(?:ya?ml|json|md|txt|log)$/i;
 // /run commands in flight, with the (real) output dir each writes to once known. A snapshot file
 // exists on disk before its command has checked it for password values, so a text download waits
@@ -684,8 +686,8 @@ export function isManagedServe(startPpid: number, env: Record<string, string | u
 export function restartWhenQuiet(o: {
   running: string;
   installed: () => string | null;
-  /** What speaks against a restart right now. */
-  inTheWay: () => string | undefined;
+  /** What speaks against a restart right now, when the new version has waited for this long. */
+  inTheWay: (waitedMs: number) => string | undefined;
   /** Both return what is in the way; `restart` returns at all only when it didn't happen. */
   trial: (version: string) => Promise<string | undefined>;
   restart: (version: string) => Promise<string | undefined>;
@@ -708,7 +710,7 @@ export function restartWhenQuiet(o: {
       if (good !== version) since = Date.now();
       good = version;
       failed = undefined;
-      const use = o.inTheWay();
+      const use = o.inTheWay(Date.now() - since);
       if (!use) problem = await problemWith(o.restart(version));
       else if (late !== version && Date.now() - since >= patience) {
         late = version;
@@ -756,7 +758,7 @@ export async function trialStart(command: string[], version: string, timeoutMs =
   } catch (error) {
     return `its trial failed: ${error instanceof Error ? error.message : error}`;
   } finally {
-    child.kill();
+    child.kill("SIGKILL"); // it may hang, and then hears nothing else
     await child.exited;
     rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -967,10 +969,10 @@ export async function serve() {
   let admin: AdminConfig = emptyAdmin();
   type SessionOwner = { owner: string; label: string; profile?: string; name: string; lastUsed: number; version?: string };
   const sessionOwners = new Map<string, SessionOwner>();
-  type KnownSession = [session: string, known: { owner?: SessionOwner; lastUse?: number; browser?: string }];
+  type KnownSession = [session: string, known: { owner?: SessionOwner; lastUse?: number; browser?: string; hasSecrets?: boolean }];
   /** What this daemon tells the next one when it restarts itself. `secrets`: what `key` opens is in each of these sessions. */
   type RestartNote = { sessions: KnownSession[]; secrets?: { key: string; sessions: string[] } };
-  const knownSessions = (): KnownSession[] => [...liveSessions()].map(s => [s, { owner: sessionOwners.get(s), lastUse: sessionActivity.get(s), browser: sessionBrowser.get(s) }]);
+  const knownSessions = (): KnownSession[] => [...liveSessions()].map(s => [s, { owner: sessionOwners.get(s), lastUse: sessionActivity.get(s), browser: sessionBrowser.get(s), hasSecrets: secretSessions.has(s) }]);
   const inputRoot = join(RECH_DIR, "browser-inputs");
   const inputSessionLive = async (session: string) => {
     const paths = new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)]);
@@ -1125,6 +1127,7 @@ export async function serve() {
       });
     } catch (error) { log(`could not watch session ${session}: ${error instanceof Error ? error.message : error}`); }
     if (watch) watches.set(session, watch); else watches.delete(session);
+    if (!watch && !await sessionAnswers(session)) secretSessions.delete(session); // only its socket file is left
     return watch;
   };
   /**
@@ -1170,14 +1173,14 @@ export async function serve() {
       // Each of them keeps everything.
       const isBack = await Promise.any(sessions.map(async session => secretMasker.unseal(key, (await keptInSession({ socketRoot: tmpSocketRoot(), session }))!))).then(() => true, () => false);
       if (!isBack) log("no session has given back the secrets that the previous daemon masked in answers: they are not masked any more");
-      for (const session of sessions) secretSessions.add(session);
     }
     const found = [...liveSessions()].filter(s => !sessionActivity.has(s));
     for (const s of found) {
-      const { owner, lastUse, browser } = known.get(s) ?? {};
+      const { owner, lastUse, browser, hasSecrets } = known.get(s) ?? {};
       sessionActivity.set(s, lastUse ?? now);
       if (owner) sessionOwners.set(s, owner);
       if (browser !== undefined) sessionBrowser.set(s, browser);
+      if (hasSecrets) secretSessions.add(s);
       void watchOver(s);
       // Opened before the daemon was set to "off": if it gets lost, its extension still means to close its tabs.
       if (TAB_POLICY === "off") void keepSessionTabs({ socketRoot: tmpSocketRoot(), session: s, cwd: workDir }).catch(() => {});
@@ -1275,24 +1278,33 @@ export async function serve() {
     }
   };
   const canKeepSealed = (session: string): boolean => { const watch = watches.get(session); return typeof watch === "object" && watch.keepsSealed; };
-  /** What speaks against a restart right now. */
-  const inTheWay = (): string | undefined => {
+  let hasSaidItWaits = false;
+  /** What speaks against a restart right now, when the new version has waited for `waitedMs`. */
+  const inTheWay = (waitedMs = Infinity): string | undefined => {
     const now = Date.now(), live = liveSessions();
+    for (const s of secretSessions) if (live.has(s) && !watches.has(s)) void watchOver(s); // it was too busy to answer, or is gone
     if (use.requests > 0 || ending.size > 0 || webrtc.answering > 0 || [...servers.values()].some(server => server.pendingRequests > 0)) return "a command is running";
     if (recordings.size > 0) return "a recording is running";
     if (audioHandler.isInUse(live)) return "its audio is in use";
     if (uploadsUnderWay()) return "an upload is under way";
-    // The next daemon would not know: files to delete or never to serve, secrets that a page can still show and that the
-    // session can't keep for it, and what an `open` or `close` has to do about a lost session before the extension closes
+    // The next daemon would not know: files to delete or never to serve, secrets that a page can still show and that no
+    // session can keep for it, and what an `open` or `close` has to do about a lost session before the extension closes
     // its tabs.
     if (pendingDownloads.size > 0) return "a download has not been fetched yet";
     if ([...deniedFiles].some(existsSync)) return "a file that must not be served could not be deleted";
-    if ([...secretSessions].some(s => live.has(s) && !canKeepSealed(s))) return "a session in which a secret was typed, read or shown is still open, and too old to keep that for the next daemon";
+    const isUnkept = secretMasker.active && ![...live].some(canKeepSealed);
+    if (isUnkept && [...secretSessions].some(s => live.has(s))) return "a session in which a secret was typed, read or shown is still open, and too old to keep that for the next daemon";
     if ([...endedSessions.values()].some(end => wasLost(end) && now < end.at + (end.graceMs ?? 0))) return "the tabs of a lost session are about to be closed";
     // A program that sends one command after the other pauses between them. One on another computer gets an error during
     // the restart, where a local one waits.
     if (now - use.local <= 5_000) return "commands keep coming";
     if (now - use.remote <= 120_000) return "commands keep coming from other computers";
+    // The sessions with the secrets have ended, but another page may show the same later.
+    if (isUnkept && waitedMs < KEEPER_WAIT_MS) {
+      if (!hasSaidItWaits) log("the installed update waits for a session to open, for up to 12 hours: only a session can keep the secrets that are masked in answers for the next daemon");
+      hasSaidItWaits = true;
+      return "no session is open that could keep the secrets for the next daemon";
+    }
   };
   const handle = async (req: Request, initialListener: Listener, remoteAddr: () => string, socketAddr?: () => string | undefined): Promise<Response> => {
       let listener = initialListener;
@@ -2647,7 +2659,11 @@ export async function serve() {
   // Not SIGHUP or SIGINT: a handler would undo that `nohup`, or a script that starts it with `&`, has them ignored.
   process.once("SIGTERM", () => {
     isEnding = true;
-    void hangUp().finally(() => { deleteFetched(); process.kill(process.pid, "SIGTERM"); });
+    void hangUp().finally(() => {
+      deleteFetched();
+      process.kill(process.pid, "SIGTERM");
+      setTimeout(() => process.exit(143), 1000); // the first process of a container doesn't end by a signal
+    });
   });
   await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
   await reloadAdmin().catch(error => log(`admin.json rejected: ${error}`));
@@ -2701,14 +2717,19 @@ export async function serve() {
       return trialStart(process.argv, version);
     },
     restart: async version => {
-      const live = liveSessions(), sessions = [...secretSessions].filter(s => live.has(s));
-      const { key, sealed, isCurrent } = secretMasker.seal();
-      for (const session of sessions) if (await keptInSession({ socketRoot: tmpSocketRoot(), session }, sealed) !== sealed) return `session ${session} doesn't answer, and has secrets to keep for the next daemon`;
+      const { key, sealed, isCurrent } = secretMasker.seal(), live = [...liveSessions()], sessions: string[] = [];
+      // In every session: a page can also show a secret that was typed in another one, which may be closed by now.
+      if (secretMasker.active) await Promise.all(live.filter(canKeepSealed).map(async session => {
+        if (await keptInSession({ socketRoot: tmpSocketRoot(), session }, sealed) === sealed) sessions.push(session);
+      }));
+      const isLost = secretMasker.active && !sessions.length;
+      if (isLost && live.some(s => secretSessions.has(s) || canKeepSealed(s))) return "no session answers that could keep the secrets for the next daemon";
       noteRestart({ sessions: knownSessions(), ...(sessions.length ? { secrets: { key, sessions } } : {}) } satisfies RestartNote);
       try {
         await Bun.sleep(1000); // for commands that have just looked for the note
         if (inTheWay() || !isCurrent()) return;
         log(`restarting to run rechrome ${version} (this is ${ownVersion}): ${supervisor.command}`);
+        if (isLost) log("no session is open that could keep the secrets masked in answers so far: from now on they are not masked any more");
         isEnding = true;
         await hangUp();
         // Normally this process ends here. Commands on this machine wait as long as the note is there.

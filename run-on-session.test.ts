@@ -205,8 +205,8 @@ test("a daemon answers for an open session without starting the CLI: result, fai
   expect(shown.status).toBe(0);
   expect(shown.stdout).toContain("Password");
   expect(shown.stdout).not.toContain("hunter2");
-  // The scan only reads: it doesn't wait for the page to settle, and the snapshot's refs stay in use.
-  expect(lane.sent.map(p => [p.args._[0], p.wait, p.onlyReads])).toEqual([["snapshot", undefined, undefined], ["run-code", "none", true]]);
+  // The scan only reads: it doesn't wait for the page to settle.
+  expect(lane.sent.map(p => [p.args._[0], p.wait])).toEqual([["snapshot", undefined], ["run-code", "none"]]);
   // `open` without an address on an open session lists its tabs. It is open, too, when it reports a script's late failure.
   expect(await run("-s=x", "open")).toMatchObject({ status: 0, existingSession: true, stdout: "### Result\n- 0: (current) [Title](https://a.test/)\n" });
   const answer = lane.answer;

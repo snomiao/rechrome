@@ -372,16 +372,15 @@ export function socketRequest(path: string, method: string, params: unknown, tim
  * Run a run-code function on the session's live browser over its cliDaemon socket (no child argv).
  * Without `settle` it answers as soon as the code returns: enough for code that only reads. After an
  * action, the session waits for what it set off (a second, and longer for requests or a navigation).
- * With `onlyReads`, the refs of the last snapshot stay good without another look at the page.
  */
-export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number; settle?: boolean; onlyReads?: boolean }): Promise<{ isError: boolean; text: string }> {
+export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number; settle?: boolean }): Promise<{ isError: boolean; text: string }> {
   const candidates = [...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])];
   if (!candidates.length) throw new Error("no browser is open in this session; run `rech open <url>` first");
   const errors: string[] = [];
   for (const path of candidates) {
     let reply: { result?: any; error?: string };
     try {
-      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}), ...(opts.settle ? {} : { wait: "none" }), ...(opts.onlyReads ? { onlyReads: true } : {}) }, opts.timeoutMs);
+      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}), ...(opts.settle ? {} : { wait: "none" }) }, opts.timeoutMs);
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e)); // stale socket: try the next one
       continue;
@@ -394,9 +393,9 @@ export async function runCodeOnSession(opts: { socketRoot: string; session: stri
 }
 
 /** Asks the session's own process, which answers at once. Undefined when it is gone, or older than the question. */
-async function askSession(opts: { socketRoot: string; session: string }, method: string, params: object): Promise<any> {
+async function askSession(opts: { socketRoot: string; session: string }, method: string, params: object, timeoutMs = 5_000): Promise<any> {
   for (const path of new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])) {
-    try { return (await socketRequest(path, method, params, 5_000)).result; }
+    try { return (await socketRequest(path, method, params, timeoutMs)).result; }
     catch { /* nobody listens there any more */ }
   }
 }
@@ -409,7 +408,7 @@ export async function ownFilesOf(opts: { socketRoot: string; session: string }, 
 
 /** What the session's process keeps for the daemon after this one: `sealed` from now on, if given (SecretMasker.seal). */
 export async function keptInSession(opts: { socketRoot: string; session: string }, sealed?: string): Promise<string | undefined> {
-  return (await askSession(opts, "keepSealed", { sealed }))?.sealed;
+  return (await askSession(opts, "keepSealed", { sealed }, 20_000))?.sealed; // nobody asks twice
 }
 
 /** Run a plain CLI command (e.g. tab-list, tab-select) on the session's browser over its socket. */
@@ -997,7 +996,7 @@ const PASSWORD_VALUES_CODE = `async page => {
  * coverage is incomplete (a frame could not be read), so the caller can fail closed.
  */
 export async function passwordValuesOnSession(opts: { socketRoot: string; session: string; cwd: string }): Promise<string[]> {
-  const { isError, text } = await runCodeOnSession({ ...opts, code: PASSWORD_VALUES_CODE, json: true, onlyReads: true });
+  const { isError, text } = await runCodeOnSession({ ...opts, code: PASSWORD_VALUES_CODE, json: true });
   if (isError) throw new Error("password scan failed");
   const { values, failedFrames } = parseScanResult(text);
   if (failedFrames) throw new Error(`password scan could not read ${failedFrames} frame(s)`);

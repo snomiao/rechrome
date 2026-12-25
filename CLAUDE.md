@@ -234,12 +234,12 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   own `sessionRequest()`. The CLI is started only for its own commands (`open`, `close`, …), a session that isn't open, and
   mistakes, which it explains. Both ways must behave the same: `run-on-session.test.ts` compares them for every command.
   - A session's process outlives the daemon, so it may be older. What it doesn't know goes beside `args`, where it is ignored
-    (`wait`, `onlyReads`): an unknown option fails the command.
-  - A ref can be older than the page, as a command that shows no snapshot doesn't read it. So every command marks the refs as
-    outdated (`refsOutdated` in the fork's `tab.ts`), and the next one that uses a ref looks at that element first
-    (`dropChangedRefs`: does it still have the ref, the role and the name?). Never read the page again for that: a reading
-    gives the refs to what is there now, and `click e7` hit another row's button, or one on the next page. Only our own
-    script that looks for passwords passes `onlyReads`.
+    (`wait`): an unknown option fails the command.
+  - A ref can be older than the page: a command that shows no snapshot doesn't read it, and a page changes by itself. So the
+    page compares an element's role and name when a command first uses its ref, in the step that hands it out
+    (`aria-ref=17:e5`: `ariaRefs.ts` and `hasAriaRef` in the fork). After that the command may change it: a script presses
+    "Play" and reads "Pause". Never read the page again for that: a reading gives the refs to what is there now, and
+    `click e7` hit another row's button, or one on the next page.
   - What an earlier script left behind (a promise, a route handler) can fail during any command. The answer says so under
     Events, and the command still succeeds. Older sessions report it as the command's error: judge `tab-list` by its list
     (`listsTabs`), or `open` starts the browser anew.
@@ -264,7 +264,9 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
     lives in the daemon's memory has to go in there too, or has to hold the restart back in `inTheWay`.
   - A secret never goes to disk. What the daemon masks (typed, read, or seen in a password field) is handed on
     sealed, in the memory of the sessions' own processes (`SecretMasker.seal`, `keptInSession`), and only the
-    key is in the note. A session from before that holds the restart back as long as it is open.
+    key is in the note. Every open session keeps all of it: a page can show what was typed in another session that is
+    closed by now. A session with a secret holds the restart back only while no open one can keep it. When none is open at
+    all, the restart waits for one, up to 12 hours (`KEEPER_WAIT_MS`).
   - The trial must not reach the user's state: anything a starting daemon binds or writes outside HOME
     needs an off switch there (`trialStart`). It runs in `/`, never in the temp folder: a daemon obeys the
     `.env.local` of every folder above it, and in `/tmp` anybody can put one.

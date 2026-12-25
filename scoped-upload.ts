@@ -374,7 +374,7 @@ export function uploadScript(mode: Exclude<UploadMode, 'chooser'>, target: strin
         return dt;
       }, ${JSON.stringify({name:payload.name,contentType:payload.contentType})});
       try {
-        ${target ? `const target = ${locatorFor(target)}; await target.focus(); const element = await target.elementHandle();` : 'const element = await page.evaluateHandle(() => document.activeElement || document.body);'}
+        ${target ? `const element = await ${locatorFor(target)}.elementHandle({ timeout: 10000 }); await element.focus();` : 'const element = await page.evaluateHandle(() => document.activeElement || document.body);'}
         const handled = await element.evaluate((el, dt) =>
           !el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})), transfer);
         return handled ? 'Pasted; the page handled it' : 'Pasted, but nothing on the page handled the paste: try --drop or --into';
@@ -485,13 +485,12 @@ export function dropScript(target: string, files: { path?: string; name: string;
   const paths = files.flatMap(f => f.path === undefined ? [] : [f.path]);
   if (paths.length && paths.length !== files.length) throw new Error('A drop is either all staged files or a probe');
   return `async page => {
-  const target = ${locatorFor(target)};
+  const element = await ${locatorFor(target)}.elementHandle({ timeout: 10000 });
   const paths = ${JSON.stringify(paths)};
   const input = paths.length ? await page.evaluateHandle(() => Object.assign(document.createElement('input'), {type: 'file', multiple: true})) : null;
   try {
     if (input) await input.setInputFiles(paths);
-    await target.scrollIntoViewIfNeeded().catch(() => {});
-    const element = await target.elementHandle();
+    await element.scrollIntoViewIfNeeded().catch(() => {});
     const result = await element.evaluate(${IN_PAGE_DROP}, [input, ${JSON.stringify(files.map(f => ({ name: f.name, contentType: f.contentType })))}, ${JSON.stringify({ probe: !!opts.probe, force: !!opts.force })}]);
     if (!result.ok) throw new Error(result.text);
     return result.text;

@@ -5,7 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wasRefused } from "./rechrome.ts";
-import { restartWhenQuiet } from "./serve.ts";
+import { restartWhenQuiet, trialStart } from "./serve.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { WebrtcClient } from "./webrtc.ts";
 
@@ -54,7 +54,7 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
     RECHROME_URL: `http://127.0.0.1:${port}/#key=${"k".repeat(24)}`, npm_config_registry: "http://127.0.0.1:9/",
   };
   const log = join(home, "daemon.log"), said = () => readFile(log, "utf8").catch(() => "");
-  let daemon: Bun.Subprocess, restarts = 0, lastWords = "", note = "", atTheEnd: unknown[] = [];
+  let daemon: Bun.Subprocess, restarts = 0, lastWords = "", note = "", atTheEnd: unknown[] = [], whileAway = async () => {};
   const start = () => {
     daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], {
       cwd: home, stdin: "ignore", stdout: Bun.file(`${log}.${restarts}`), stderr: Bun.file(log),
@@ -71,6 +71,7 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
       note = await readFile(join(home, ".rechrome", "restarting"), "utf8");
       daemon.kill();
       await daemon.exited;
+      await whileAway();
       await Bun.sleep(1000);
       restarts++;
       start();
@@ -149,8 +150,8 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   expect((await rech("status")).stdout).toContain("version:  the daemon runs rechrome 1.60.0 and starts 1.62.0, which is installed, as soon as nobody uses it; this rech is 1.62.0");
   expect(await ping()).toMatchObject({ version: "1.60.0", restarts: "1.62.0" });
   expect(restarts).toBe(0);
-  // Stands in for the process of `rech -s=<name>`, which `run`s our scripts.
-  const open = async (name: string, run: () => string, answers: Record<string, (params: { sealed?: string }) => object | undefined>) => {
+  // Stands in for the process of `rech -s=<name>`, which `run`s our scripts. One that is too busy says nothing.
+  const open = async (name: string, run: () => string, answers: Record<string, (params: { sealed?: string }) => object | undefined | "nothing" | Promise<object>>) => {
     await other([`-s=${name}`, "tab-list"]);
     const socket = join(home, "socks", "cli", (await readdir(join(home, "socks", "cli"))).find(file => file.endsWith(`-${name}.sock`))!);
     await rm(socket);
@@ -158,31 +159,22 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
     const server = createServer(client => {
       clients.add(client);
       let text = "";
-      client.on("error", () => {}).on("data", data => {
+      client.on("error", () => {}).on("data", async data => {
         text += data;
         if (!text.endsWith("\n")) return;
         const { method, params } = JSON.parse(text);
         text = "";
-        const result = method === "run" ? { text: run() } : answers[method]?.(params);
-        client.write(`${JSON.stringify({ id: 1, ...(result ? { result } : { error: `Unknown method: ${method}` }) })}\n`);
+        const result = method === "run" ? { text: run() } : await answers[method]?.(params);
+        if (result !== "nothing") client.write(`${JSON.stringify({ id: 1, ...(result ? { result } : { error: `Unknown method: ${method}` }) })}\n`);
       });
     });
     await new Promise<void>(done => server.listen(socket, done));
     const close = async () => { server.close(); for (const client of clients) client.destroy(); await rm(socket, { force: true }); };
     cleanups.push(close);
     await other([`-s=${name}`, "tab-list"]); // from now on, the daemon watches it
-    return close;
+    return Object.assign(close, { leaveSocket: async () => { await close(); await writeFile(socket, ""); } });
   };
-  // A page with a password that Chrome has filled in. A snapshot shows it to this daemon, which masks it from then on, also
-  // after the page was left. The session's process can keep it for the next daemon.
-  let password = "correct horse", sealed: string | undefined, isDeaf = true;
-  await open("form", () => JSON.stringify({ result: JSON.stringify({ values: password ? [password] : [], failedFrames: 0 }) }), {
-    watch: () => ({ pid: 1, keepsSealed: true }),
-    keepSealed: params => isDeaf ? undefined : { sealed: sealed = params.sealed ?? sealed },
-  });
-  expect(await other(["-s=form", "eval", "page.yml"])).toMatchObject({ status: 0, stdout: "ran eval page.yml\n" });
-  password = "";
-  expect(await other(["-s=form", "eval", "correct horse"])).toMatchObject({ status: 0, stdout: "ran eval ***\n" });
+  const passwords = (...values: string[]) => JSON.stringify({ result: JSON.stringify({ values, failedFrames: 0 }) });
   // Without a command, it is still held back by a secret in a session that is too old to keep it, and by a file on its way.
   const closeLogin = await open("login", () => "filled", { watch: () => ({ pid: 1 }) });
   expect(await other(["-s=login", "fill-secret", "e1"], { secret: "battery staple" })).toMatchObject({ status: 0, stdout: "filled\n" });
@@ -197,12 +189,24 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   for (let part = await file.read(); !part.done; part = await file.read()) received += part.value.length;
   expect(received).toBe(size);
   await Bun.sleep(7000);
-  expect(await said()).not.toMatch(/restarting to run rechrome 1\.62\.0|session \w+-\w+ doesn't answer/);
-  await closeLogin();
-  // Nor does it restart when the session doesn't take what it has to keep.
-  await until("the restart was put off", async () => /but this daemon goes on running 1\.60\.0: session \w+-form doesn't answer, and has secrets to keep/.test(await said()));
+  expect(await said()).not.toMatch(/restarting to run rechrome 1\.62\.0|no session answers/);
+  // A page with a password that Chrome has filled in. A snapshot shows it to this daemon, which masks it from then on, also
+  // after the page was left. The session's process can keep it for the next daemon, but doesn't answer.
+  let password = ["correct horse"];
+  const closeForm = await open("form", () => passwords(...password), { watch: () => ({ pid: 1, keepsSealed: true }), keepSealed: () => undefined });
+  expect(await other(["-s=form", "eval", "page.yml"])).toMatchObject({ status: 0, stdout: "ran eval page.yml\n" });
+  password = [];
+  expect(await other(["-s=form", "eval", "correct horse"])).toMatchObject({ status: 0, stdout: "ran eval ***\n" });
+  await until("the restart was put off", async () => (await said()).includes("but this daemon goes on running 1.60.0: no session answers that could keep the secrets for the next daemon"));
   expect(await said()).not.toContain("restarting to run rechrome 1.62.0");
-  isDeaf = false;
+  // Both are closed when it restarts, but another page may show the same. Its session has had no secret itself, and is slow.
+  const keeps = (sealed?: string) => ({ keepSealed: async (params: { sealed?: string }) => {
+    if (!params.sealed) await Bun.sleep(6000);
+    return { sealed: sealed = params.sealed ?? sealed };
+  } });
+  const closeNotes = await open("notes", () => passwords(), { watch: () => ({ pid: 1, keepsSealed: true }), ...keeps() });
+  await closeLogin();
+  await closeForm();
   await install("1.62.1");
   await until("the daemon says it restarts", async () => (await said()).includes("restarting to run rechrome 1.62.1 (this is 1.60.0)"));
   // The next one knows whose the sessions are.
@@ -214,9 +218,10 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   expect(restarts).toBe(1);
   // It took nothing more on whose answer would have been lost, and had said goodbye to the friend.
   expect(atTheEnd).toEqual([false, { status: 1, stdout: "", stderr: "[rech] the daemon is restarting. Nothing was done: send the command again\n", files: [], restarting: true }]);
-  // The next one doesn't show the secrets either, also not the one of the session that is gone. They were not on disk.
-  for (const secret of ["correct horse", "battery staple"]) expect(await other(["-s=form", "eval", secret])).toMatchObject({ status: 0, stdout: "ran eval ***\n" });
-  expect(JSON.parse(note).secrets).toEqual({ key: expect.any(String), sessions: [expect.stringMatching(/^\w+-form$/)] });
+  // The next one doesn't show the secrets either. They were not on disk.
+  const isMasked = async () => { for (const secret of ["correct horse", "battery staple"]) expect(await other(["-s=notes", "eval", secret])).toMatchObject({ status: 0, stdout: "ran eval ***\n" }); };
+  await isMasked();
+  expect(JSON.parse(note).secrets).toEqual({ key: expect.any(String), sessions: [expect.stringMatching(/^\w+-notes$/)] });
   expect(note).not.toMatch(/correct horse|battery staple/);
   // The trial saw nothing of the user's, and took nothing from the temp folder.
   const trial = JSON.parse(await readFile(join(home, "trial.json"), "utf8")) as { home: string; sockets: string };
@@ -225,7 +230,63 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   expect(lastWords).toContain(`(this is 1.60.0): ${home}/oxmgr restart rechrome`);
   expect(existsSync(join(home, ".rechrome", "restarting"))).toBe(false);
   expect(existsSync(join(home, "planted"))).toBe(false);
-}, 150_000);
+
+  // Two sessions with a secret, when that daemon restarts in turn: one is too busy when the next daemon asks who it is, and the
+  // process of the other one is killed. Neither keeps that daemon from its own restart.
+  let isBusyNow = false;
+  const closeLate = await open("late", () => "filled", { watch: () => isBusyNow ? "nothing" : { pid: 1, keepsSealed: true }, ...keeps() });
+  const gone = await open("gone", () => "filled", { watch: () => ({ pid: 1, keepsSealed: true }), ...keeps() });
+  for (const name of ["late", "gone"]) await other([`-s=${name}`, "fill-secret", "e1"], { secret: "battery staple" });
+  const secretsIn = (...names: string[]) => names.map(name => (JSON.parse(note).sessions as [string, { hasSecrets: boolean }][]).find(([session]) => session.endsWith(`-${name}`))?.[1].hasSecrets);
+  whileAway = async () => { isBusyNow = true; await gone.leaveSocket(); };
+  await install("1.63.0");
+  await until("it has restarted again", async () => (await ping())?.version === "1.63.0", 60_000);
+  expect(secretsIn("notes", "late", "gone")).toEqual([false, true, true]);
+  await Bun.sleep(6000); // the busy one has not answered in time
+  isBusyNow = false;
+  whileAway = async () => {};
+  await closeNotes();
+  await install("1.64.0");
+  await until("nothing has held it back", async () => (await ping())?.version === "1.64.0", 60_000);
+  expect(secretsIn("notes", "late", "gone")).toEqual([undefined, true, false]);
+  await isMasked();
+
+  // Now none is open. The next version waits for one: without it, nobody could keep the secrets.
+  const WAIT = "const KEEPER_WAIT_MS = 12 * 60 * 60_000;", impatient = working.replace(WAIT, "const KEEPER_WAIT_MS = 5_000;");
+  expect(impatient).not.toBe(working);
+  await closeLate();
+  for (const name of await readdir(join(home, "socks", "cli"))) await rm(join(home, "socks", "cli", name));
+  await writeFile(join(root, "serve.ts"), impatient);
+  await install("1.65.0");
+  await until("it says that it waits", async () => (await said()).includes("the installed update waits for a session to open, for up to 12 hours"));
+  await Bun.sleep(3000);
+  expect((await ping())?.version).toBe("1.64.0");
+  let isSilent = true;
+  const { keepSealed } = keeps(), closeMail = await open("mail", () => passwords(), {
+    watch: () => ({ pid: 1, keepsSealed: true }), keepSealed: params => isSilent ? undefined : keepSealed(params),
+  });
+  await until("the session has not taken them", async () => (await said()).includes("rechrome 1.65.0 is installed, but this daemon goes on running 1.64.0: no session answers that could keep the secrets"));
+  isSilent = false;
+  await until("the session keeps them", async () => (await ping())?.version === "1.65.0", 60_000);
+  for (const secret of ["correct horse", "battery staple"]) expect(await other(["-s=mail", "eval", secret])).toMatchObject({ status: 0, stdout: "ran eval ***\n" });
+  // But not for ever, unless a page that can show one is still open.
+  const closeOld = await open("old", () => "filled", { watch: () => ({ pid: 1 }) });
+  expect(await other(["-s=old", "fill-secret", "e1"], { secret: "battery staple" })).toMatchObject({ status: 0 });
+  await closeMail();
+  await install("1.66.0");
+  await Bun.sleep(15_000);
+  expect(await ping()).toMatchObject({ version: "1.65.0", restarts: "1.66.0" });
+  await closeOld();
+  await until("nothing is open", async () => (await ping())?.version === "1.66.0", 60_000);
+  expect(lastWords).toContain("no session is open that could keep the secrets masked in answers so far: from now on they are not masked any more");
+  expect(JSON.parse(note)).not.toHaveProperty("secrets");
+}, 300_000);
+
+test("an update that hangs in its trial is stopped", async () => {
+  // The daemon handles SIGTERM, but this one never comes to it.
+  const hangs = [process.execPath, "-e", 'process.on("SIGTERM", () => {}); for (;;) ;'];
+  expect(await trialStart(hangs, "1.61.0", 1_000)).toBe("it doesn't start (no answer): it says nothing");
+}, 30_000);
 
 test("a command waits while its daemon restarts, but not for one that should be back by now", async () => {
   const home = await mkdtemp(join(tmpdir(), "rech-restarting-")), note = join(home, ".rechrome", "restarting");
