@@ -338,7 +338,9 @@ function sessionAnswers(session: string): Promise<boolean> {
 }
 
 type CommandResult = { status: number; stdout: string; stderr: string; timedOut?: boolean };
-const commandTimedOut = (timeoutMs: number): CommandResult => ({ status: 1, stdout: "", stderr: `Command timed out after ${timeoutMs / 1000}s\n`, timedOut: true });
+const commandTimedOut = (timeoutMs: number): CommandResult => ({ status: 1, stdout: "", stderr: `Command timed out after ${Math.round(timeoutMs / 100) / 10}s\n`, timedOut: true });
+/** The time for a command that starts `usedMs` after its request came in: the client gives up after 70 s and then blames the connection. */
+export const commandTime = (usedMs: number): number => Math.min(60_000, Math.max(15_000, 66_000 - usedMs));
 
 /** Starts the CLI for one command: PLAYWRIGHT_CLI, which daemonInstall bakes into the daemon's environment, or the one found here. */
 async function runCli(args: string[], cwd: string, timeoutMs: number, env: Record<string, string> = {}): Promise<CommandResult> {
@@ -1866,7 +1868,7 @@ export async function serve() {
       const runStartedAt = Date.now(); // downloads must be newer than this
       const sessionOption = `-s=${namespacedSession}`;
       const cliArgs = filteredArgs.includes("--") ? [sessionOption, ...filteredArgs] : [...filteredArgs, sessionOption];
-      const answer = runCommand(cliArgs, 60_000);
+      const answer = runCommand(cliArgs, commandTime(Date.now() - started));
       if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => answer.catch(() => {}));
       const { stderr: rawStderr, timedOut, ...ran } = await answer;
       let { status, stdout } = ran;
