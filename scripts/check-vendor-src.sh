@@ -18,5 +18,11 @@ for sub in playwright playwright-cli; do
     rc=1
   fi
 done
+for file in LICENSE NOTICE; do
+  if ! tar -xzOf "$ROOT/vendor-src/playwright-core.tgz" "package/$file" >/dev/null 2>&1; then
+    echo "check-vendor-src: playwright-core.tgz lacks playwright's $file, which its license wants in every copy" >&2
+    rc=1
+  fi
+done
 [[ $rc -eq 0 ]] && echo "check-vendor-src: ok — vendor-src/ matches the lib/ pins"
 exit $rc

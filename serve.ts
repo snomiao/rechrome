@@ -1,5 +1,5 @@
 import { commandFirst, commandWordFirst, editorWire, isPlainClose, isPlainDetach, onlyPrints, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs, takeForeground, unreadableSession, withoutOpenOptions } from "./editor-input.ts";
-import { receiveUpload, readRequestJson, reapInputFiles } from "./scoped-upload.ts";
+import { listsTabs, receiveUpload, readRequestJson, reapInputFiles, uploadsUnderWay } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
 import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
@@ -9,10 +9,11 @@ import { WebrtcHost } from "./webrtc.ts";
 import { appendAudit, auditArgs, maskAddresses, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
 import { createConnection } from "node:net";
-import { windowsSessionWarning } from "./daemon-manager.ts";
+import { launchdJob, windowsSessionWarning } from "./daemon-manager.ts";
 import { createHash, randomBytes, X509Certificate } from "crypto";
-import { mkdirSync, lstatSync, statSync, chmodSync, unlinkSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
-import { join, resolve, relative, isAbsolute, sep } from "path";
+import { mkdirSync, mkdtempSync, lstatSync, statSync, chmodSync, unlinkSync, rmSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
+import { basename, join, resolve, relative, isAbsolute, sep } from "path";
+import { createRequire } from "node:module";
 import { tmpdir, hostname } from "os";
 import {
   log,
@@ -39,13 +40,17 @@ import {
   rechromeVersion,
   openExtensionPage,
   findChromeUserDataDir,
+  noteRestart,
+  restartNote,
+  endRestart,
+  supervisorRestart,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, ownFilesOf, keptInSession, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
-import { watch as watchUpdates } from "./updates.mjs";
-import { PROTOCOL, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
+import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as watchUpdates } from "./updates.mjs";
+import { PROTOCOL, compareVersions, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
 import { ExtensionLinks, linkPort } from "./extension-link.ts";
 import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
@@ -119,32 +124,72 @@ export function sessionTtlMs(namespacedSession: string, ttl = { iso: ISO_SESSION
 //     CLI `close` for it so the next command respawns a clean cliDaemon.
 //   - global: after WATCHDOG_TIMEOUTS consecutive timeouts across ALL sessions with no success
 //     in between (= the shared relay is dead), exit(1); oxmgr's `--restart always` respawns us
-//     clean and the extension WS reconnects. Each timeout burns 60s of wall time, so this can't
-//     spin faster than ~once/minute even under concurrent load.
+//     clean and the extension WS reconnects. Each timeout burns 60s of wall time, and commands
+//     that ran side by side count once (TimeoutStreak), so this takes minutes of nothing else.
 const SESSION_CLOSE_TIMEOUTS = Number(process.env.RECH_SESSION_CLOSE_TIMEOUTS) || 2;
 const WATCHDOG_TIMEOUTS = Number(process.env.RECH_WATCHDOG_TIMEOUTS) || 3;
-let consecutiveTimeouts = 0;                       // global; reset on any non-timeout /run
-const sessionTimeouts = new Map<string, number>(); // per-session consecutive-timeout streak
+/**
+ * Counts timeouts that came one after the other. Commands that ran side by side met the same slow moment, so together they
+ * count once: five pages opened at once on a busy computer once made the daemon restart, which broke off everybody's commands.
+ */
+export class TimeoutStreak {
+  count = 0;
+  private countedAt = 0;
+  add(startedAt: number, now = Date.now()): number {
+    if (startedAt >= this.countedAt) { this.count++; this.countedAt = now; }
+    return this.count;
+  }
+}
+let timeouts = new TimeoutStreak();                       // global; reset on any non-timeout /run
+const sessionTimeouts = new Map<string, TimeoutStreak>(); // per session
 // Most-recently-used non-iso sessions, so the deep health probe can target something real
 // instead of spawning a fresh session (which could open a browser window).
 const recentSessions = new Map<string, number>();
 // Values typed by `fill-secret`, masked in every output, log line and served text file for a
 // while afterwards: snapshots echo input values (passwords included). See fill-secret.ts.
 const secretMasker = new SecretMasker();
+/** Where a secret was typed or read: the page can still show it, and only this daemon knows to mask it. */
+const secretSessions = new Set<string>();
+/** So long an installed update waits for a session to open, when none could keep the secrets for the next daemon. */
+const KEEPER_WAIT_MS = 12 * 60 * 60_000;
 const TEXT_OUTPUT = /\.(?:ya?ml|json|md|txt|log)$/i;
 // /run commands in flight, with the (real) output dir each writes to once known. A snapshot file
 // exists on disk before its command has checked it for password values, so a text download waits
-// until no command writing to its directory is in flight.
+// for the commands in flight that may have written it.
 const runsInFlight = new Map<Promise<void>, string | undefined>();
+// Files that a finished command checked, and that only its session writes: they don't wait for the
+// others. Real path → the file as it was then (stampOf); one that has changed since waits again.
+const checkedFiles = new Map<string, string>();
+const stampOf = (path: string) => { try { const s = statSync(path, { bigint: true }); return `${s.ino} ${s.size} ${s.mtimeNs}`; } catch { return ""; } };
 // Only the CLI's own artifacts are ever scrubbed or deleted, never a file a page merely names.
 const CLI_TEXT_ARTIFACT = /(^|\/)\.playwright-cli(-multi-tab)?\/[^/]+\.(?:ya?ml|json|md|txt|log)$/;
 // Artifacts that could not be checked AND could not be deleted: never served.
 const deniedFiles = new Set<string>();
-// Browser downloads go to the client: a download waits here (real path → cleanup timer) until the
-// client fetches it once, then the host copy is deleted. A listener with keepDownloads: true
+// Browser downloads go to the client: a download waits here (real path → the file then (stampOf), and its cleanup timer)
+// until the client fetches it, then the host copy is deleted. A listener with keepDownloads: true
 // keeps them on the host instead (opt-in).
-const pendingDownloads = new Map<string, ReturnType<typeof setTimeout>>();
-const DOWNLOAD_PICKUP_MS = 10 * 60_000;
+const pendingDownloads = new Map<string, { stamp: string; timer: ReturnType<typeof setTimeout> }>();
+const DOWNLOAD_PICKUP_MS = Number(process.env.RECH_DOWNLOAD_PICKUP_MS) || 10 * 60_000;
+/** Once it was fetched. Not at once: a client whose connection broke off before the end asks again. */
+const DOWNLOAD_FETCHED_MS = Number(process.env.RECH_DOWNLOAD_FETCHED_MS) || 30_000;
+// Fetched, and there only for that second request: its name is free, and no answer hands it over again. Real path → the
+// file then (stampOf), as the next download may have the same name.
+const fetchedDownloads = new Map<string, string>();
+const wasFetched = (path: string): boolean => { try { const real = realpathSync(path); return fetchedDownloads.get(real) === stampOf(real); } catch { return false; } };
+const deleteDownloadIn = (real: string, ms: number): void => {
+  clearTimeout(pendingDownloads.get(real)?.timer);
+  const stamp = stampOf(real);
+  pendingDownloads.set(real, { stamp, timer: setTimeout(() => {
+    pendingDownloads.delete(real);
+    fetchedDownloads.delete(real);
+    // A newer download of that name waits for the command that hands it over.
+    if (stampOf(real) === stamp) try { unlinkSync(real); } catch { /* already gone */ }
+  }, ms) });
+};
+/** At the end of this process: the next one doesn't know them, and would hand them over as new ones or take another name. */
+const deleteFetched = (): void => {
+  for (const [real, stamp] of fetchedDownloads) if (stampOf(real) === stamp) try { unlinkSync(real); } catch { /* already gone */ }
+};
 // Per-request idle limit for POSTs (Bun's default is 10 s): past the client's 70 s plus the longest timed recording.
 export const RUN_IDLE_SECONDS = 70 + RECORD_MAX_SECONDS + 20;
 // rech record start/stop: the recording in progress (or finished by --max-seconds and not yet
@@ -162,16 +207,15 @@ function deliverRecording(entry: RecordingEntry, s: RecordingSummary, filename: 
     throw new Error(`record: nothing was captured${why ? ` (${why})` : ""}${why?.includes("rech open") ? "" : "; is a tab open? run \`rech open <url>\` first"}`);
   }
   if (s.encodeError) { try { unlinkSync(s.out); } catch {} throw new Error(s.encodeError); }
-  // Never over an existing file: `--filename clip.mp4` twice keeps both (clip.mp4, clip-2.mp4).
+  // Never over a file that is still wanted: `--filename clip.mp4` twice keeps both (clip.mp4, clip-2.mp4) on a host that
+  // keeps them, or until the client has fetched the first.
   // The name says what the file is: no ffmpeg on the host means mjpeg, whatever --filename asked for.
   const wanted = filename ? withFormatExt(filename, s.format) : undefined;
-  const out = wanted ? join(entry.dir, freeName(wanted, n => existsSync(join(entry.dir, n)))) : s.out.replace(/\/\.(recording-[^/]+)\.part$/, "/$1");
+  const out = wanted ? join(entry.dir, freeName(wanted, n => existsSync(join(entry.dir, n)) && !wasFetched(join(entry.dir, n)))) : s.out.replace(/\/\.(recording-[^/]+)\.part$/, "/$1");
   if (out !== s.out) renameSync(s.out, out);
   log(`record: ${JSON.stringify({ listener: entry.listener, name: relative(entry.dir, out), frames: s.frames, captured: s.captured, fps: s.fps, format: s.format, size: statSync(out).size, kept: entry.keep, ...(s.error ? { ended: s.error.split("\n")[0] } : {}) })}`);
   if (!entry.keep) {
-    const real = realpathSync(out);
-    clearTimeout(pendingDownloads.get(real));
-    pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch {} }, DOWNLOAD_PICKUP_MS));
+    deleteDownloadIn(realpathSync(out), DOWNLOAD_PICKUP_MS);
   }
   const note = (filename && wanted !== filename ? ` — saved as ${s.format}, not ${filename}${s.format === "mjpeg" ? " (no ffmpeg on the host)" : ""}` : "")
     + (s.error ? ` — capture ended early: ${s.error.split("\n")[0]}` : "");
@@ -332,6 +376,64 @@ function sessionAnswers(session: string): Promise<boolean> {
     socket.once("error", () => finish(false));
     socket.setTimeout(1000, () => finish(false));
   }), Promise.resolve(false));
+}
+
+type CommandResult = { status: number; stdout: string; stderr: string; timedOut?: boolean };
+const commandTimedOut = (timeoutMs: number): CommandResult => ({ status: 1, stdout: "", stderr: `Command timed out after ${Math.round(timeoutMs / 100) / 10}s\n`, timedOut: true });
+/** The time for a command that starts `usedMs` after its request came in: the client gives up after 70 s and then blames the connection. */
+export const commandTime = (usedMs: number): number => Math.min(60_000, Math.max(15_000, 66_000 - usedMs));
+
+/** Starts the CLI for one command: PLAYWRIGHT_CLI, which daemonInstall bakes into the daemon's environment, or the one found here. */
+async function runCli(args: string[], cwd: string, timeoutMs: number, env: Record<string, string | undefined> = {}): Promise<CommandResult> {
+  const [bin, ...binArgs] = playwrightCliArgv();
+  const proc = Bun.spawn([bin!, ...binArgs, ...args], {
+    cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
+    env: playwrightCliEnv(env),
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>(done => { timer = setTimeout(() => { proc.kill(); done(undefined); }, timeoutMs); });
+  try {
+    const out = await Promise.race([Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]), late]);
+    return out ? { status: out[0], stdout: out[1], stderr: out[2] } : commandTimedOut(timeoutMs);
+  } finally { clearTimeout(timer); }
+}
+
+type SessionRequest = { session?: string; args: Record<string, unknown>; raw: boolean; json: boolean };
+
+/** The CLI's own reading of a command line that goes to an open session (`sessionRequest` in its program.ts). */
+type ReadCommand = (argv: string[]) => SessionRequest | undefined;
+let readCommand: ReadCommand | undefined;
+export function loadReadCommand(entry = playwrightCliArgv().at(-1)!): ReadCommand | undefined {
+  if (basename(entry) !== "playwright-cli.js") return; // somebody's own PLAYWRIGHT_CLI
+  try {
+    const { sessionRequest } = createRequire(entry)("playwright-core/lib/tools/cli-client/program");
+    sessionRequest([]); // reads its list of commands now: an update of the files must not mix two versions
+    return sessionRequest;
+  } catch (error) { log(`every command starts the CLI: ${error instanceof Error ? error.message.split("\n")[0] : error}`); }
+}
+
+/**
+ * Sends a command to its session's process, as the CLI would. Starting the CLI for it takes 0.1 s on a quiet computer,
+ * but seconds on a busy one. Undefined when nothing was sent and the CLI has to run: for its own commands (open, close,
+ * …), for a session that isn't open, and for a mistake, which it explains.
+ */
+export async function runOnSession(args: string[], session: string, cwd: string, timeoutMs: number, read = readCommand): Promise<CommandResult | undefined> {
+  let request: SessionRequest | undefined;
+  try { request = read?.(args); } catch { return; }
+  if (request?.session !== session) return;
+  // Beside the arguments, as rech's own scripts have it: a session that an older version opened refuses the option there.
+  const { wait, ...rest } = request.args, isBeside = wait === "none" && ["eval", "run-code"].includes(String((rest._ as unknown[])[0]));
+  const params = { args: isBeside ? rest : request.args, ...(isBeside ? { wait } : {}), cwd: realpathSync(cwd), raw: request.raw, json: request.json };
+  for (const path of new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)])) {
+    try {
+      const { error, result } = await socketRequest(path, "run", params, timeoutMs);
+      return error === undefined ? { status: result?.isError ? 1 : 0, stdout: `${result?.text}\n`, stderr: "" } : { status: 1, stdout: "", stderr: `${error}\n` };
+    } catch (error) {
+      if (!(error instanceof UnansweredError)) continue; // nobody listens there any more
+      return error.timedOut ? commandTimedOut(timeoutMs) : { status: 1, stdout: "", stderr: "Session closed\n" };
+    }
+  }
 }
 
 /** The CLI's `close` for one session, awaited (with a cap) so the reaper goes one at a time. */
@@ -573,14 +675,95 @@ export function parseIdleTimeout(raw: string | undefined, fallback = 5 * 60_000)
 }
 
 // A supervisor owns this serve's lifetime, so it is never a leaked foreground serve:
-// RECH_SERVE_MANAGED=1 (set by `rech setup`'s oxmgr/pm2 install), or a LaunchAgent — launchd
-// starts it with ppid 1 and its job label in XPC_SERVICE_NAME. ppid 1 alone is not enough:
-// `setsid rech serve` or `(rech serve &)` also starts with ppid 1 and must still self-exit.
-// Terminal apps set XPC_SERVICE_NAME to "0" or "application.<bundle id>…".
+// RECH_SERVE_MANAGED=1 (set by `rech setup`'s oxmgr/pm2 install), or a LaunchAgent.
 export function isManagedServe(startPpid: number, env: Record<string, string | undefined> = process.env): boolean {
-  if (env.RECH_SERVE_MANAGED === "1") return true;
-  const label = env.XPC_SERVICE_NAME;
-  return startPpid === 1 && !!label && label !== "0" && !label.startsWith("application.");
+  return env.RECH_SERVE_MANAGED === "1" || !!launchdJob(startPpid, env);
+}
+
+/**
+ * Takes up an installed update: when `installed` is newer than `running` and starts well in a trial, `restart` is called
+ * as soon as nothing is `inTheWay`. Returns which version that will be, for those who ask meanwhile; none any more when it
+ * failed or has waited for a day, as somebody has to look at it then.
+ */
+export function restartWhenQuiet(o: {
+  running: string;
+  installed: () => string | null;
+  /** What speaks against a restart right now, when the new version has waited for this long. */
+  inTheWay: (waitedMs: number) => string | undefined;
+  /** Both return what is in the way; `restart` returns at all only when it didn't happen. */
+  trial: (version: string) => Promise<string | undefined>;
+  restart: (version: string) => Promise<string | undefined>;
+  log: (line: string) => void;
+  everyMs?: number;
+  patienceMs?: number;
+}): () => string | undefined {
+  const every = o.everyMs ?? 10_000, patience = o.patienceMs ?? 24 * 60 * 60_000;
+  let seen: string | undefined, good: string | undefined, late: string | undefined, said: string | undefined, isAtIt = false, since = 0;
+  let failed: { version: string; again: number } | undefined;
+  const newer = () => { const v = o.installed(); return v && compareVersions(v, o.running) === 1 ? v : undefined; };
+  const problemWith = (step: Promise<string | undefined>) => step.catch(error => error instanceof Error ? error.message : String(error));
+  const tick = async () => {
+    const version = newer();
+    // Not at first sight: the package manager may still be copying files.
+    if (!version || version !== seen) { seen = version; good = undefined; return; }
+    if (failed?.version === version && Date.now() < failed.again) return;
+    let problem = good === version ? undefined : await problemWith(o.trial(version));
+    if (!problem) {
+      if (good !== version) since = Date.now();
+      good = version;
+      failed = undefined;
+      const use = o.inTheWay(Date.now() - since);
+      if (!use) problem = await problemWith(o.restart(version));
+      else if (late !== version && Date.now() - since >= patience) {
+        late = version;
+        o.log(`rechrome ${version} was installed a day ago, but this daemon still runs ${o.running}: ${use}. It restarts when that is over, or restart it yourself`);
+      }
+    }
+    if (!problem) return;
+    good = undefined;
+    failed = { version, again: Date.now() + 60 * every };
+    const line = `rechrome ${version} is installed, but this daemon goes on running ${o.running}: ${problem}`;
+    if (line !== said) o.log(said = line);
+  };
+  setInterval(() => {
+    if (isAtIt) return;
+    isAtIt = true;
+    void tick().finally(() => { isAtIt = false; });
+  }, every).unref?.();
+  return () => { const v = newer(); return v === failed?.version || v === late ? undefined : v; };
+}
+
+/** Starts a daemon with `command` in an empty home folder and has it run a command. Returns what went wrong. */
+export async function trialStart(command: string[], version: string, timeoutMs = 90_000): Promise<string | undefined> {
+  // It must not find any of the user's profiles, shares and live sessions, nor take a port of theirs.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "rech-trial-"))), key = randomBytes(18).toString("base64url");
+  const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = free.port;
+  await free.stop(true);
+  const kept = Object.entries(process.env).filter(([name]) => !/^(RECH|PLAYWRIGHT|PWMCP|XDG)/i.test(name));
+  const own = ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMPDIR", "TEMP", "TMP", "PLAYWRIGHT_SOCKETS_DIR"].map(name => [name, home]);
+  const child = Bun.spawn(command, {
+    // Not in there: a daemon reads the .env.local of the folder it starts in and of all above it, and in /tmp anybody can
+    // put one, with a program for it to run.
+    cwd: "/", stdin: "ignore", stdout: "ignore", stderr: Bun.file(join(home, "errors.log")), windowsHide: true,
+    env: { ...Object.fromEntries([...kept, ...own]), RECHROME_URL: `http://127.0.0.1:${port}/#key=${key}`, RECHROME_UPDATES: "off", RECH_LINK_PORT: "off", RECH_SERVE_IDLE_TIMEOUT_MS: "60000" },
+  });
+  const brief = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 400) || "it says nothing";
+  const ask = async (path: string, init: RequestInit = {}) => (await fetch(`http://127.0.0.1:${port}/${path}`, { ...init, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(30_000) })).json() as Promise<any>;
+  try {
+    const until = Date.now() + timeoutMs;
+    let up: any;
+    while (!(up = await ask("ping").catch(() => undefined)) && child.exitCode === null && Date.now() < until) await Bun.sleep(200);
+    if (!up) return `it doesn't start (${child.exitCode === null ? "no answer" : `exit code ${child.exitCode}`}): ${brief(await Bun.file(join(home, "errors.log")).text().catch(() => ""))}`;
+    if (up.version !== version) return `it says it is ${up.version}`;
+    const { status, stderr } = await ask("run", { method: "POST", body: JSON.stringify({ args: ["--version"], identity: { key: "/trial" }, env: {} }) });
+    return status === 0 ? undefined : `its playwright-cli doesn't run: ${brief(String(stderr))}`;
+  } catch (error) {
+    return `its trial failed: ${error instanceof Error ? error.message : error}`;
+  } finally {
+    child.kill("SIGKILL"); // it may hang, and then hears nothing else
+    await child.exited;
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 
 // Pure decision predicate (testable). idleTimeoutMs <= 0 disables orphan self-exit.
@@ -706,6 +889,9 @@ export async function serve() {
   // The version this process runs, read once: after an update the package on disk is newer, but
   // this daemon goes on running what it started with until it is restarted.
   const ownVersion = rechromeVersion();
+  let nextVersion: () => string | undefined = () => undefined; // the one it starts by itself, see the end
+  const ownFields = () => { const restarts = nextVersion(); return { ...versionFields(ownVersion), ...(restarts ? { restarts } : {}) }; };
+  readCommand = loadReadCommand();
   let windowsSessionError: string | undefined;
   let windowsSession = await inspectWindowsSession().catch(error => {
     windowsSessionError = error.message;
@@ -742,7 +928,8 @@ export async function serve() {
   let orphaned = false;
   let idleSince = Date.now();
   const markActivity = () => { idleSince = Date.now(); };
-  const managed = isManagedServe(process.ppid);
+  const startPpid = process.ppid;
+  const managed = isManagedServe(startPpid);
   if (managed) log("serve is supervised (launchd, a process manager, or RECH_SERVE_MANAGED=1) — idle self-exit disabled");
   setInterval(() => {
     if (process.ppid === 1) orphaned = true;
@@ -782,7 +969,12 @@ export async function serve() {
   // Admin access (admin.ts, ~/.rechrome/admin.json): the hosted settings page's own tokens,
   // sockets and rooms. Reloaded with the shares below.
   let admin: AdminConfig = emptyAdmin();
-  const sessionOwners = new Map<string, { owner: string; label: string; profile?: string; name: string; lastUsed: number; version?: string }>();
+  type SessionOwner = { owner: string; label: string; profile?: string; name: string; lastUsed: number; version?: string };
+  const sessionOwners = new Map<string, SessionOwner>();
+  type KnownSession = [session: string, known: { owner?: SessionOwner; lastUse?: number; browser?: string; hasSecrets?: boolean }];
+  /** What this daemon tells the next one when it restarts itself. `secrets`: what `key` opens is in each of these sessions. */
+  type RestartNote = { sessions: KnownSession[]; secrets?: { key: string; sessions: string[] } };
+  const knownSessions = (): KnownSession[] => [...liveSessions()].map(s => [s, { owner: sessionOwners.get(s), lastUse: sessionActivity.get(s), browser: sessionBrowser.get(s), hasSecrets: secretSessions.has(s) }]);
   const inputRoot = join(RECH_DIR, "browser-inputs");
   let links: ExtensionLinks | undefined;
   /** For `rech status`: each profile, with the version of its extension, "" when it only had its link before, or null. */
@@ -893,7 +1085,6 @@ export async function serve() {
   // Why sessions end (#184): each session's process is asked to say so, and it goes into the log.
   // The last end of a session is also told to whoever uses its name next.
   const watches = new Map<string, SessionWatch | "starting">();
-  /** `closed`: `rech close` came after it was lost, so its next `open` starts without the old tabs. */
   // Sessions whose process is being stopped right now. It normally says why it ends; one that hangs is killed and can't.
   const stopping = new Map<string, { detail: string; tabsLeft: boolean }>();
   const whileStopping = async <T>(session: string, by: { detail: string; tabsLeft: boolean }, stop: () => Promise<T>): Promise<T> => {
@@ -901,6 +1092,7 @@ export async function serve() {
     // The news of its end may come a moment after the command that ended it.
     try { return await stop(); } finally { setTimeout(() => { if (stopping.get(session) === by) stopping.delete(session); }, 5_000); }
   };
+  /** `closed`: `rech close` came after it was lost, so its next `open` starts without the old tabs. */
   type EndedSession = SessionEnd & { at: number; graceMs?: number; closed?: boolean };
   const endedSessions = new Map<string, EndedSession>();
   /** Somebody closed a session that was lost before: they don't want its old tabs back. */
@@ -928,6 +1120,7 @@ export async function serve() {
       watch = await watchSession({ socketRoot: tmpSocketRoot(), session }, end => {
         watches.delete(session);
         endedSessions.delete(session);
+        secretSessions.delete(session);
         const why = endingWhy.get(session);
         const by = end.cause === "process-gone" ? stopping.get(session) : undefined;
         if (by) end = { cause: by.tabsLeft ? end.cause : "command", detail: by.detail };
@@ -942,6 +1135,7 @@ export async function serve() {
       });
     } catch (error) { log(`could not watch session ${session}: ${error instanceof Error ? error.message : error}`); }
     if (watch) watches.set(session, watch); else watches.delete(session);
+    if (!watch && !await sessionAnswers(session)) secretSessions.delete(session); // only its socket file is left
     return watch;
   };
   /**
@@ -978,12 +1172,23 @@ export async function serve() {
     ending.set(session, run);
     return run.finally(() => { if (ending.get(session) === run) ending.delete(session); });
   };
-  // Sessions a previous daemon left running: listed (`rech session ls`) and reaped like any other.
+  // Sessions a previous daemon left running: listed (`rech session ls`) and reaped like any other. One that restarted
+  // itself said whose they are.
   {
-    const now = Date.now();
+    const now = Date.now(), before = restartNote() as RestartNote | undefined, known = new Map(before?.sessions ?? []);
+    if (before?.secrets) {
+      const { key, sessions } = before.secrets;
+      // Each of them keeps everything.
+      const isBack = await Promise.any(sessions.map(async session => secretMasker.unseal(key, (await keptInSession({ socketRoot: tmpSocketRoot(), session }))!))).then(() => true, () => false);
+      if (!isBack) log("no session has given back the secrets that the previous daemon masked in answers: they are not masked any more");
+    }
     const found = [...liveSessions()].filter(s => !sessionActivity.has(s));
     for (const s of found) {
-      sessionActivity.set(s, now);
+      const { owner, lastUse, browser, hasSecrets } = known.get(s) ?? {};
+      sessionActivity.set(s, lastUse ?? now);
+      if (owner) sessionOwners.set(s, owner);
+      if (browser !== undefined) sessionBrowser.set(s, browser);
+      if (hasSecrets) secretSessions.add(s);
       void watchOver(s);
       // Opened before the daemon was set to "off": if it gets lost, its extension still means to close its tabs.
       if (TAB_POLICY === "off") void keepSessionTabs({ socketRoot: tmpSocketRoot(), session: s, cwd: workDir }).catch(() => {});
@@ -1064,6 +1269,52 @@ export async function serve() {
     reloadShares: () => reloadShares(),
   });
 
+  // Who is using this daemon now, for a restart at a moment when nobody is.
+  const use = { requests: 0, local: 0, remote: 0 };
+  let isEnding = false;
+  const tracked = async (req: Request, transport: ReturnType<typeof transportOf>, answer: () => Promise<Response>): Promise<Response> => {
+    const isAction = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+    // Its answer would be lost with this process, and the caller would not know whether it was done.
+    if (isEnding && isAction) return Response.json({ status: 1, stdout: "", stderr: "[rech] the daemon is restarting. Nothing was done: send the command again\n", files: [], restarting: true }, { status: 503 });
+    use.requests++;
+    let status = 0;
+    try { const res = await answer(); status = res.status; return res; }
+    finally {
+      use.requests--;
+      // Somebody without a valid key doesn't use it, and a page that is left open, or the tray, only looks.
+      if (![401, 403, 404].includes(status) && (isAction || new URL(req.url).pathname.includes("/files/"))) use[transport === "loopback" ? "local" : "remote"] = Date.now();
+    }
+  };
+  const canKeepSealed = (session: string): boolean => { const watch = watches.get(session); return typeof watch === "object" && watch.keepsSealed; };
+  let hasSaidItWaits = false;
+  /** What speaks against a restart right now, when the new version has waited for `waitedMs`. */
+  const inTheWay = (waitedMs = Infinity): string | undefined => {
+    const now = Date.now(), live = liveSessions();
+    for (const s of secretSessions) if (live.has(s) && !watches.has(s)) void watchOver(s); // it was too busy to answer, or is gone
+    if (use.requests > 0 || ending.size > 0 || webrtc.answering > 0 || [...servers.values()].some(server => server.pendingRequests > 0)) return "a command is running";
+    if (links?.busy) return "a session is just opening over the extension";
+    if (recordings.size > 0) return "a recording is running";
+    if (audioHandler.isInUse(live)) return "its audio is in use";
+    if (uploadsUnderWay()) return "an upload is under way";
+    // The next daemon would not know: files to delete or never to serve, secrets that a page can still show and that no
+    // session can keep for it, and what an `open` or `close` has to do about a lost session before the extension closes
+    // its tabs.
+    if (pendingDownloads.size > 0) return "a download has not been fetched yet";
+    if ([...deniedFiles].some(existsSync)) return "a file that must not be served could not be deleted";
+    const isUnkept = secretMasker.active && ![...live].some(canKeepSealed);
+    if (isUnkept && [...secretSessions].some(s => live.has(s))) return "a session in which a secret was typed, read or shown is still open, and too old to keep that for the next daemon";
+    if ([...endedSessions.values()].some(end => wasLost(end) && now < end.at + (end.graceMs ?? 0))) return "the tabs of a lost session are about to be closed";
+    // A program that sends one command after the other pauses between them. One on another computer gets an error during
+    // the restart, where a local one waits.
+    if (now - use.local <= 5_000) return "commands keep coming";
+    if (now - use.remote <= 120_000) return "commands keep coming from other computers";
+    // The sessions with the secrets have ended, but another page may show the same later.
+    if (isUnkept && waitedMs < KEEPER_WAIT_MS) {
+      if (!hasSaidItWaits) log("the installed update waits for a session to open, for up to 12 hours: only a session can keep the secrets that are masked in answers for the next daemon");
+      hasSaidItWaits = true;
+      return "no session is open that could keep the secrets for the next daemon";
+    }
+  };
   const handle = async (req: Request, initialListener: Listener, remoteAddr: () => string, socketAddr?: () => string | undefined): Promise<Response> => {
       let listener = initialListener;
       const reqUrl = new URL(req.url);
@@ -1227,26 +1478,33 @@ export async function serve() {
         const real = realpathSync(resolved);
         if (!isUnderDir(realpathSync(workDir), real) || !readable(relative(realpathSync(workDir), real).replaceAll("\\", "/"))) return new Response("Forbidden", { status: 403 });
         if (deniedFiles.has(real)) return new Response("Forbidden", { status: 403 });
-        const pickup = pendingDownloads.get(real);
-        if (pickup) {
-          // Handed over once, then gone from the host.
-          clearTimeout(pickup);
-          pendingDownloads.delete(real);
-          // Streamed, then deleted once fully sent (or when the client hangs up).
-          const done = () => { try { unlinkSync(real); } catch { /* already gone */ } };
-          const reader = file(real).stream().getReader();
+        // A newer file of that name is not the one that was handed over: it goes the way of any other.
+        if (stampOf(real) && pendingDownloads.get(real)?.stamp === stampOf(real)) {
+          deleteDownloadIn(real, DOWNLOAD_PICKUP_MS);
+          const stamp = stampOf(real), reader = file(real).stream().getReader();
           return new Response(new ReadableStream({
-            async pull(c) { const { done: end, value } = await reader.read(); if (end) { c.close(); done(); } else c.enqueue(value); },
-            cancel() { void reader.cancel(); done(); },
+            async pull(c) {
+              const { done, value } = await reader.read();
+              if (!done) return c.enqueue(value);
+              c.close();
+              if (stampOf(real) !== stamp) return; // a newer one of that name by now, with a time of its own
+              fetchedDownloads.set(real, stamp);
+              deleteDownloadIn(real, DOWNLOAD_FETCHED_MS);
+            },
+            cancel() { void reader.cancel(); },
           }));
         }
         if (TEXT_OUTPUT.test(real)) {
-          const busy = () => [...runsInFlight].filter(([, dir]) => !dir || real.startsWith(dir + sep)).map(([p]) => p);
-          for (let pending = busy(); pending.length; pending = busy()) await Promise.all(pending); // re-check: new runs may start
-          // Synchronous from the last check on: no await, so no new run can start and write here.
-          if (deniedFiles.has(real)) return new Response("Forbidden", { status: 403 });
-          if (!existsSync(real)) return new Response("Not found", { status: 404 }); // withheld
-          return new Response(maskPasswordLines(secretMasker.mask(readFileSync(real, "utf8"))));
+          for (;;) {
+            const stamp = stampOf(real);
+            if (!stamp) return new Response("Not found", { status: 404 }); // withheld
+            if (checkedFiles.get(real) !== stamp) await Promise.all([...runsInFlight].filter(([, dir]) => !dir || real.startsWith(dir + sep)).map(([p]) => p));
+            if (deniedFiles.has(real)) return new Response("Forbidden", { status: 403 });
+            const text = existsSync(real) ? readFileSync(real, "utf8") : "";
+            // Written since the look at it: by one of those, which has checked it now, or by a new one, which has yet to.
+            if (stampOf(real) !== stamp) continue;
+            return new Response(maskPasswordLines(secretMasker.mask(text)));
+          }
         }
         return new Response(f);
       }
@@ -1257,10 +1515,11 @@ export async function serve() {
         // Shallow ping proves only that the HTTP listener is up (it stayed up through past
         // relay wedges). `degraded` surfaces the passive timeout streak from real traffic so
         // clients / `rech status` can see trouble without an active probe.
+        const consecutiveTimeouts = timeouts.count;
         const degraded = consecutiveTimeouts > 0;
         if (scoped || !reqUrl.searchParams.get("deep"))
           return Response.json({
-            ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem, ...versionFields(ownVersion),
+            ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem, ...ownFields(),
             ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError, adminApi: 1, extensionLinks: await extensionLinks() } : {}),
             ...(cred ? {
               share: cred.share.label, kind: cred.kind, host: hostname().replace(/\.local$/, ""), ...(cred.kind === "device" ? { device: { id: cred.device.id, name: cred.device.name, approved: cred.device.approved } } : { invite: inviteState(cred.share) }), expiresAt: cred.share.expiresAt,
@@ -1271,21 +1530,13 @@ export async function serve() {
         // most-recently-used session — never a fresh one, which could spawn a browser window.
         const target = [...recentSessions.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
         if (!target)
-          return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem, ...versionFields(ownVersion) });
-        const [pbin, ...pbinArgs] = playwrightCliArgv();
-        const probe = Bun.spawn([pbin, ...pbinArgs, "tab-list", `-s=${target}`], {
-          cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore",
-          windowsHide: true,
-          env: playwrightCliEnv(),
-        });
-        const probeStatus = await Promise.race([
-          probe.exited,
-          new Promise<number>((r) => setTimeout(() => { probe.kill(); r(-1); }, 5000)),
-        ]);
-        const healthy = probeStatus !== -1;
+          return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem, ...ownFields() });
+        const probe = ["tab-list", `-s=${target}`];
+        const { timedOut } = await runOnSession(probe, target, workDir, 5000) ?? await runCli(probe, workDir, 5000);
+        const healthy = !timedOut;
         return Response.json({
           ok: healthy, bind: listenHost, relay: healthy ? "healthy" : "degraded",
-          consecutiveTimeouts, degraded: degraded || !healthy, chromeAccessProblem, ...versionFields(ownVersion),
+          consecutiveTimeouts, degraded: degraded || !healthy, chromeAccessProblem, ...ownFields(),
         });
       }
       // A browser opening a shared URL gets copyable connect instructions. The key stays in the
@@ -1456,10 +1707,6 @@ export async function serve() {
       const closing = ending.get(namespacedSession);
       if (closing) { log(`session ${namespacedSession} is being closed; the command waits for that`); await closing; }
 
-      // daemonInstall bakes PLAYWRIGHT_CLI into the daemon env; resolvePlaywrightCli() is the
-      // fallback for a standalone `serve` (it re-runs the same env > fork > @playwright/cli > legacy chain).
-      const [bin, ...binArgs] = playwrightCliArgv();
-
       if (filteredArgs.length === 0) {
         filteredArgs.push("--help");
       }
@@ -1483,6 +1730,7 @@ export async function serve() {
           const { ref, allowDomains, submit, totp } = parseFillSecretWire(filteredArgs);
           if (!secret) throw new Error("fill-secret: the request carried no secret (this client is older than the daemon?)");
           secretMasker.add(secret, totp ? undefined : Infinity);
+          secretSessions.add(namespacedSession);
           const reply = await fillSecretOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, ref, value: secret, allowDomains, submit });
           // Drop the echoed run-code body (it embeds the value, masked or not, and is noise).
           const text = secretMasker.mask(reply.text).replace(/### Ran Playwright code\n```js\n[\s\S]*?\n```\n?/, "").trim();
@@ -1504,6 +1752,7 @@ export async function serve() {
           const { host, value } = await readSecretOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, ref, allowDomains });
           if (!value) throw new Error(`read-secret: ${ref} on ${host} is empty`);
           secretMasker.add(value, Infinity);
+          secretSessions.add(namespacedSession);
           rec.host = host;
           log(`exit: 0 | read-secret ${ref} on ${host} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
@@ -1521,6 +1770,7 @@ export async function serve() {
           const { host, value } = await readStorageOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, area, key, path, allowDomains, gotoUrl });
           if (!value) throw new Error(`read-storage: ${area} ${key} on ${host} is empty`);
           secretMasker.add(value, Infinity);
+          secretSessions.add(namespacedSession);
           rec.host = host;
           log(`exit: 0 | read-storage ${area} ${key}${path.length ? " " + path.join(".") : ""} on ${host} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
@@ -1538,6 +1788,7 @@ export async function serve() {
           const { domain: dom, value } = await readCookieOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, name, domain, allowDomains });
           if (!value) throw new Error(`read-cookie: ${name} for ${dom} is empty`);
           secretMasker.add(value, Infinity);
+          secretSessions.add(namespacedSession);
           rec.host = dom;
           log(`exit: 0 | read-cookie ${name} for ${dom} (${value.length} chars, value not logged)`);
           return Response.json({ status: 0, stdout: "", stderr: "", files: [], secretOut: value });
@@ -1554,6 +1805,7 @@ export async function serve() {
       if (filteredArgs[0] === "read-headers") {
         try {
           const { allowDomains, seconds, gotoUrl } = parseReadHeadersWire(filteredArgs);
+          runsInFlight.delete(running); // its file is masked before it is written: no other download has to wait for it
           const { host, captured } = await readHeadersOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, allowDomains, seconds, gotoUrl });
           const name = `read-headers-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
           await Bun.write(join(runWorkDir, name), readHeadersEvidence(captured, t => secretMasker.mask(t)));
@@ -1609,6 +1861,7 @@ export async function serve() {
         };
         try {
           const a = parseRecordArgs(filteredArgs);
+          runsInFlight.delete(running); // it writes no text: the snapshots of what is being recorded don't wait for its end
           const existing = recordings.get(namespacedSession);
           if (a.mode === "stop") {
             if (!existing) return fail("record: no recording in progress; run `rech record start` first");
@@ -1727,29 +1980,15 @@ export async function serve() {
           // Without an answer the CLI's `open` ends the session and starts over. On a busy computer a session
           // that is fine can take longer than 5 s, so one whose process is known to run gets more time.
           const running = watches.has(namespacedSession), patience = running ? 20_000 : 5_000;
-          const listProc = Bun.spawn([bin, ...binArgs, "tab-list", `-s=${namespacedSession}`], {
-            cwd: runWorkDir,
-            stdin: "ignore",
-            stdout: "pipe",
-            stderr: "pipe",
-            windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
-            env: playwrightCliEnv(),
-          });
-          const [listStatus, listOut] = await Promise.race([
-            Promise.all([listProc.exited, new Response(listProc.stdout).text()]),
-            new Promise<[number, string]>((resolve) =>
-              setTimeout(() => {
-                if (listProc.exitCode === null && running) log(`session ${namespacedSession} is running but did not list its tabs in ${patience / 1000}s; starting its browser again`);
-                listProc.kill(); resolve([1, ""]);
-              }, patience)
-            ),
-          ]);
-          if (listStatus === 0 && listOut.trim()) {
+          const tabList = ["tab-list", `-s=${namespacedSession}`];
+          const list = readCommand ? await runOnSession(tabList, namespacedSession, runWorkDir, patience) : await runCli(tabList, runWorkDir, patience);
+          if (list?.timedOut && running) log(`session ${namespacedSession} is running but did not list its tabs in ${patience / 1000}s; starting its browser again`);
+          if (list && (list.status === 0 ? list.stdout.trim() : listsTabs(list.stdout))) {
             if (isOpenNoUrl) {
               log(`session ${namespacedSession} already has tabs, returning tab-list hint`);
               return Response.json({
                 status: 0,
-                stdout: listOut,
+                stdout: list.stdout,
                 stderr: `[rech] session "${namespacedSession}" already has open tabs:\n`,
                 files: [],
                 existingSession: true,
@@ -1783,18 +2022,12 @@ export async function serve() {
           ? { PLAYWRIGHT_MCP_EXTENSION: "1" }
           : {}),
       };
+      const runCommand = async (args: string[], timeoutMs: number) =>
+        await runOnSession(args, namespacedSession, runWorkDir, timeoutMs) ?? await runCli(args, runWorkDir, timeoutMs, childEnv);
       const runFileCommand = async (uploadArgs: string[]) => {
-        const child = Bun.spawn([bin, ...binArgs, ...uploadArgs, `-s=${namespacedSession}`], {
-          cwd: runWorkDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, env: playwrightCliEnv(childEnv),
-        });
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const result = Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-          const [status, stdout, stderr] = await Promise.race([result, new Promise<never>((_, reject) => {
-            timer = setTimeout(() => { child.kill(); reject(new Error("Upload command timed out")); }, 60_000);
-          })]);
-          return { status, stdout, stderr };
-        } finally { clearTimeout(timer); }
+        const { timedOut, ...result } = await runCommand([...uploadArgs, `-s=${namespacedSession}`], 60_000);
+        if (timedOut) throw new Error("Upload command timed out");
+        return result;
       };
       if (editor?.command === "paste") return Response.json({ ...await pasteIntoPage(editor, runFileCommand), files: [] });
       if (filteredArgs[0] === "upload") {
@@ -1904,37 +2137,10 @@ export async function serve() {
       const runStartedAt = Date.now(); // downloads must be newer than this
       const sessionOption = `-s=${namespacedSession}`;
       const cliArgs = filteredArgs.includes("--") ? [sessionOption, ...filteredArgs] : [...filteredArgs, sessionOption];
-      const proc = Bun.spawn([bin, ...binArgs, ...cliArgs], {
-        cwd: runWorkDir,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-        windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
-        env: playwrightCliEnv(childEnv),
-      });
-      if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => proc.exited);
-
-      const TIMEOUT = 60_000;
-      let timedOut = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          proc.kill();
-          reject(new Error("timeout"));
-        }, TIMEOUT);
-      });
-      let [status, stdout, rawStderr] = await Promise.race([
-        Promise.all([
-          proc.exited,
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-        ]),
-        timeout.then(() => [1, "", ""] as [number, string, string]),
-      ]).catch(
-        () => [1, "", `Command timed out after ${TIMEOUT / 1000}s\n`] as [number, string, string],
-      ) as [number, string, string];
-      clearTimeout(timer);
+      const answer = runCommand(cliArgs, commandTime(Date.now() - started));
+      if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => answer.catch(() => {}));
+      const { stderr: rawStderr, timedOut, ...ran } = await answer;
+      let { status, stdout } = ran;
 
       const configuredHandshakeTimeout = Number(childEnv.PWMCP_TEST_CONNECTION_TIMEOUT);
       const handshakeTimeoutMs = Number.isFinite(configuredHandshakeTimeout) && configuredHandshakeTimeout > 0
@@ -1960,7 +2166,9 @@ export async function serve() {
       let withheld = "";
       if (snapshotOut) {
         try {
-          for (const v of await passwordValuesOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir })) secretMasker.add(v, Infinity);
+          for (const v of await passwordValuesOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir })) {
+            if (secretMasker.add(v, Infinity)) secretSessions.add(namespacedSession);
+          }
         } catch (error) {
           withheld = "could not check it for password values";
           log(`snapshot withheld: ${secretMasker.mask(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
@@ -2020,55 +2228,50 @@ export async function serve() {
       // reaching it (provesRelayAlive). Treating those as success reset the global streak on
       // every per-session heal, so WATCHDOG_TIMEOUTS could never be reached. See that helper.
       if (timedOut) {
-        consecutiveTimeouts++;
-        const streak = (sessionTimeouts.get(namespacedSession) ?? 0) + 1;
-        sessionTimeouts.set(namespacedSession, streak);
-        log(`timeout: session=${namespacedSession} sessionStreak=${streak} globalStreak=${consecutiveTimeouts}`);
+        const ofSession = sessionTimeouts.get(namespacedSession) ?? new TimeoutStreak();
+        sessionTimeouts.set(namespacedSession, ofSession);
+        const streak = ofSession.add(started);
+        timeouts.add(started);
+        log(`timeout: session=${namespacedSession} sessionStreak=${streak} globalStreak=${timeouts.count}`);
         if (streak >= SESSION_CLOSE_TIMEOUTS) {
           log(`session ${namespacedSession} wedged (${streak} consecutive timeouts) — closing so the next command respawns a clean cliDaemon`);
           // Its tabs get a short try (a wedged relay often can't close them either), unless the
           // watchdog below is about to restart the daemon: then the close starts right away.
-          if (consecutiveTimeouts >= WATCHDOG_TIMEOUTS) void cliClose(namespacedSession, runWorkDir);
+          if (timeouts.count >= WATCHDOG_TIMEOUTS) void cliClose(namespacedSession, runWorkDir);
           else void endSession(namespacedSession, "wedged", { timeoutMs: 5_000 });
           sessionTimeouts.delete(namespacedSession);
         }
-        if (consecutiveTimeouts >= WATCHDOG_TIMEOUTS) {
-          log(`relay wedged: ${consecutiveTimeouts} consecutive timeouts, no success between — exiting for oxmgr (--restart always) to respawn clean; extension WS will reconnect (Chrome untouched)`);
+        if (timeouts.count >= WATCHDOG_TIMEOUTS) {
+          log(`relay wedged: ${timeouts.count} consecutive timeouts, no success between — exiting for oxmgr (--restart always) to respawn clean; extension WS will reconnect (Chrome untouched)`);
           setTimeout(() => process.exit(1), 100); // brief delay to flush this response
         }
       } else if (relayAlive) {
-        consecutiveTimeouts = 0;
+        timeouts = new TimeoutStreak();
         sessionTimeouts.delete(namespacedSession);
       } else {
         // Returned, but proved nothing about the relay (local short-circuit). Leave BOTH
         // streaks untouched: not a timeout, so don't punish it — but don't let it forgive
         // the timeouts that came before, which is the bug this branch exists to fix.
-        log(`inconclusive: session=${namespacedSession} did not reach the relay — streaks kept (globalStreak=${consecutiveTimeouts})`);
+        log(`inconclusive: session=${namespacedSession} did not reach the relay — streaks kept (globalStreak=${timeouts.count})`);
       }
 
       // Detect files mentioned in output
       const filePattern = /[\w./-]+\.(?:png|jpe?g|pdf|json|ya?ml)\b/gi;
       const mentionedFiles = [...new Set([...rawOutput.matchAll(filePattern)].map((m) => m[0]))];
-      const outputFiles: string[] = [];
+      const outputFiles = new Set<string>();
       for (const f of mentionedFiles) {
         if (!isUnderDir(runWorkDir, f)) continue;
-        if (await file(join(runWorkDir, f)).exists()) {
-          outputFiles.push(f);
-        } else {
-          const basename = f.split("/").pop()!;
-          for (const subdir of [".playwright-cli", ".playwright-cli-multi-tab"]) {
-            // Forward-slash for the wire: join() would use "\" on the Windows daemon, which
-            // a POSIX client can't treat as a separator (it builds a literal-backslash path).
-            const subpath = `${subdir}/${basename}`;
-            if (await file(join(runWorkDir, subpath)).exists()) {
-              outputFiles.push(subpath);
-              break;
-            }
-          }
+        // Forward-slash for the wire: join() would use "\" on the Windows daemon, which
+        // a POSIX client can't treat as a separator (it builds a literal-backslash path).
+        for (const path of [f, ...[".playwright-cli", ".playwright-cli-multi-tab"].map(subdir => `${subdir}/${f.split("/").pop()!}`)]) {
+          if (!await file(join(runWorkDir, path)).exists()) continue;
+          if (!wasFetched(join(runWorkDir, path))) outputFiles.add(path);
+          break;
         }
       }
 
       // Browser downloads, whatever their type: forwarded to the client and logged.
+      const toDelete = new Set<string>();
       for (const { name, rel } of reportedDownloads(rawOutput)) {
         if (!isUnderDir(runWorkDir, rel)) continue;
         const path = resolve(runWorkDir, rel);
@@ -2079,16 +2282,13 @@ export async function serve() {
         // Written during this command: an older file named by a replayed line is left alone.
         if (statSync(real).mtimeMs < runStartedAt - 2000) continue;
         const f = relative(runWorkDir, path).replaceAll("\\", "/");
-        if (!outputFiles.includes(f)) outputFiles.push(f);
+        outputFiles.add(f);
         const hash = createHash("sha256");
         let size = 0;
         for await (const chunk of file(real).stream()) { hash.update(chunk); size += chunk.byteLength; }
         const keep = listener.keepDownloads === true;
         log(`download: ${JSON.stringify({ listener: listener.name, name: name.slice(0, 256), size, sha256: hash.digest("hex"), kept: keep })}`);
-        if (keep) continue;
-        clearTimeout(pendingDownloads.get(real));
-        // Never fetched (the client went away): delete it anyway.
-        pendingDownloads.set(real, setTimeout(() => { pendingDownloads.delete(real); try { unlinkSync(real); } catch {} }, DOWNLOAD_PICKUP_MS));
+        if (!keep) toDelete.add(real);
       }
 
       // A file the command was told to write (`snapshot --filename=x.yml`) is its own artifact too.
@@ -2098,6 +2298,7 @@ export async function serve() {
       // can't be checked or scrubbed is deleted, or, failing that, never served.
       // The command's own --filename targets count even when the output doesn't name them.
       const ownTargets = ownFilenames.filter(n => isUnderDir(runWorkDir, n) && existsSync(join(runWorkDir, n)));
+      const checked = new Map<string, string>(); // as checkedFiles
       if (snapshotOut || secretMasker.active) for (const f of [...new Set([...outputFiles, ...ownTargets])]) {
         const ownFile = ownFilenames.some(n => resolve(runWorkDir, n) === resolve(runWorkDir, f));
         if (!ownFile && !CLI_TEXT_ARTIFACT.test(f.replaceAll("\\", "/"))) continue;
@@ -2108,17 +2309,28 @@ export async function serve() {
         try {
           // Unchecked: withhold every snapshot file, and anything the command was told to write.
           if (withheld && (ownFile || /\.ya?ml$/i.test(f))) throw new Error("withheld");
+          const stamp = stampOf(path);
           // Text vs binary by content, not name: `snapshot --filename=x.png` writes text.
           const bytes = new Uint8Array(await file(path).arrayBuffer());
           if (bytes.subarray(0, 8192).includes(0)) continue; // binary (e.g. a screenshot)
           const text = new TextDecoder().decode(bytes);
           const masked = maskPasswordLines(secretMasker.mask(text));
           if (masked !== text) await Bun.write(path, masked);
+          if (snapshotOut) checked.set(realpathSync(path), masked === text ? stamp : stampOf(path));
         } catch {
           try { unlinkSync(path); } catch { try { deniedFiles.add(realpathSync(path)); } catch {} }
-          if (outputFiles.includes(f)) outputFiles.splice(outputFiles.indexOf(f), 1);
+          outputFiles.delete(f);
         }
       }
+
+      // Also when nobody fetches it. Only now, as a secret in it may have been masked above.
+      for (const real of toDelete) if (existsSync(real)) deleteDownloadIn(real, DOWNLOAD_PICKUP_MS);
+
+      // With another command in flight in this session, the file may be that one's.
+      if (checked.size && (sessionBusy.get(namespacedSession) ?? 0) <= 1) {
+        for (const real of await ownFilesOf({ socketRoot: tmpSocketRoot(), session: namespacedSession }, [...checked.keys()])) checkedFiles.set(real, checked.get(real)!);
+      }
+      while (checkedFiles.size > 1000) checkedFiles.delete(checkedFiles.keys().next().value!);
 
       const rebrand = (s: string) => s.replaceAll("npx playwright-cli", "rech");
       return Response.json({
@@ -2127,7 +2339,7 @@ export async function serve() {
         stderr: rebrand(stderr),
         // Normalize any platform separators to "/" so relative paths are portable across
         // a cross-OS daemon↔client (e.g. Windows daemon serving a Linux container client).
-        files: outputFiles.map((p) => (outputPrefix + p).replaceAll("\\", "/")),
+        files: [...outputFiles].map((p) => (outputPrefix + p).replaceAll("\\", "/")),
         ...(closedTabs ? { tabs: { closed: closedTabs.closed, left: tabsLeft(closedTabs) } } : {}),
       });
       })());
@@ -2155,7 +2367,7 @@ export async function serve() {
     if (!body || typeof body !== "object" || Array.isArray(body)) return res;
     const headers = new Headers(res.headers);
     headers.delete("content-length");
-    return Response.json({ ...body, ...versionFields(ownVersion) }, { status: res.status, headers });
+    return Response.json({ ...body, ...ownFields() }, { status: res.status, headers });
   };
   // A client newer than this daemon: on this machine, rechrome was updated and the daemon not yet
   // restarted; from elsewhere, this machine's rechrome is behind. Said once per version in the log.
@@ -2165,8 +2377,9 @@ export async function serve() {
     if (!client.version || newerClients.has(key) || versionOrder(client, ownVersion) <= 0) return;
     newerClients.add(key);
     const protocols = client.protocol !== undefined && client.protocol !== PROTOCOL ? `, protocol ${PROTOCOL} against its ${client.protocol}` : "";
-    log(local
-      ? `a rech on this machine runs rechrome ${client.version}, newer than this daemon (${ownVersion}${protocols}): restart the daemon to run the version installed here (Chrome is not touched)`
+    const next = nextVersion();
+    log(next && (compareVersions(next, client.version) ?? -1) >= 0 ? `rechrome ${next} is installed; this daemon (${ownVersion}) starts it as soon as nobody uses it`
+      : local ? `a rech on this machine runs rechrome ${client.version}, newer than this daemon (${ownVersion}${protocols}): restart the daemon to run the version installed here (Chrome is not touched)`
       : `a client runs rechrome ${client.version}, newer than this daemon (${ownVersion}${protocols}): update rechrome here (rech upgrade), then restart the daemon (Chrome is not touched)`);
   };
   /** Write a command's audit entry from its answer: ok, error (with the first line of why) or refused. */
@@ -2196,7 +2409,7 @@ export async function serve() {
   const webrtc = new WebrtcHost(async (req, token, listenerName) => {
     const headers = new Headers(req.headers);
     headers.set("Authorization", `Bearer ${bearerOf(token)}`);
-    return handle(new Request(req, { headers }), webrtcListener(listenerName), () => "webrtc");
+    return tracked(req, "webrtc", () => handle(new Request(req, { headers }), webrtcListener(listenerName), () => "webrtc"));
   }, log, versionFields(ownVersion));
 
   // ---- admin access (admin.ts): the hosted settings page, on its own sockets and rooms ----------
@@ -2264,7 +2477,7 @@ export async function serve() {
     }
     return reply(res);
   };
-  const adminRtc = new WebrtcHost((req, token, listenerName) => adminHandle(req, { name: listenerName ?? "webrtc" }, token), log, versionFields(ownVersion));
+  const adminRtc = new WebrtcHost((req, token, listenerName) => tracked(req, "webrtc", () => adminHandle(req, { name: listenerName ?? "webrtc" }, token)), log, versionFields(ownVersion));
   const adminServers = new Map<string, { server: ReturnType<typeof Bun.serve>; transport: AdminHttp }>();
   const adminBindErrors = new Map<string, string>();
   const adminAddress = (t: AdminHttp) => `${t.host.includes(":") ? `[${t.host}]` : t.host}:${t.port}`;
@@ -2284,7 +2497,10 @@ export async function serve() {
         entry.server = Bun.serve({
           hostname: transport.host, port: transport.port,
           error(err) { log(`admin: unhandled error: ${err.message}`); return Response.json({ error: err.message }, { status: 500 }); },
-          fetch: (req, server) => adminHandle(req, entry.transport, undefined, server.requestIP(req)?.address),
+          fetch: (req, server) => {
+            const addr = server.requestIP(req)?.address;
+            return tracked(req, transportOf(entry.transport.host ?? "", addr, req.headers), () => adminHandle(req, entry.transport, undefined, addr));
+          },
         });
         adminServers.set(address, entry);
         adminBindErrors.delete(address);
@@ -2330,11 +2546,12 @@ export async function serve() {
     async fetch(req, server) {
       // Bun's default idle limit is 10 s. Bun 1.4 does not apply it to a POST with a body, but don't
       // rely on that: a /run can take longer (`record --seconds 60`, a slow page). Allow it longer
-      // than the client waits (70 s + a recording's length).
-      if (req.method === "POST") server.timeout(req, RUN_IDLE_SECONDS);
+      // than the client waits (70 s + a recording's length). A text file may wait for commands in flight.
+      if (req.method === "POST" || req.url.includes("/files/")) server.timeout(req, RUN_IDLE_SECONDS);
       const listener = policies.get(listenerAddress(initial));
       if (!listener) return new Response("Listener removed", { status: 403 });
-      return handle(req, listener, () => `${req.headers.get("x-forwarded-for") || server.requestIP(req)?.address || "unknown"}`, () => server.requestIP(req)?.address);
+      const addr = server.requestIP(req)?.address;
+      return tracked(req, transportOf(listener.host, addr, req.headers), () => handle(req, listener, () => `${req.headers.get("x-forwarded-for") || addr || "unknown"}`, () => addr));
     },
   });
 
@@ -2453,6 +2670,24 @@ export async function serve() {
       links = started;
     }
   } catch (error) { log(`extension link: off (${error instanceof Error ? error.message : error})`); }
+  endRestart(); // commands on this machine may have been waiting for it
+  /** Else the computers at the other end go on sending into dead connections for half a minute. */
+  const hangUp = async (): Promise<void> => {
+    if (!webrtc.size && !adminRtc.size) return;
+    webrtc.stop();
+    adminRtc.stop();
+    await Bun.sleep(300);
+  };
+  process.once("exit", deleteFetched);
+  // Not SIGHUP or SIGINT: a handler would undo that `nohup`, or a script that starts it with `&`, has them ignored.
+  process.once("SIGTERM", () => {
+    isEnding = true;
+    void hangUp().finally(() => {
+      deleteFetched();
+      process.kill(process.pid, "SIGTERM");
+      setTimeout(() => process.exit(143), 1000); // the first process of a container doesn't end by a signal
+    });
+  });
   await reloadShares().catch(error => log(`shares.json rejected: ${error}`));
   await reloadAdmin().catch(error => log(`admin.json rejected: ${error}`));
   let adminError = "";
@@ -2490,6 +2725,44 @@ export async function serve() {
   }, 2000);
   // Updates (README "Updates"): hourly, the day's check is started detached when it is due (at
   // level auto it installs the new version), and a newer rechrome, available or installed, goes to
-  // the log once. The daemon goes on running its own version; nothing restarts it.
+  // the log once.
   watchUpdates({ pkg: "rechrome", tool: "rechrome", from: import.meta.url, level: "auto", onNotice: notice => log(notice.replaceAll("\n", " ")) });
+  // At level auto, a supervised daemon also starts the installed version by itself. Sessions and Chrome live on.
+  const root = packageRoot(import.meta.url, "rechrome");
+  if (!managed || updateLevel("rechrome", "auto") !== "auto" || !root || !installedCopy(root)) return;
+  let supervisor!: Exclude<Awaited<ReturnType<typeof supervisorRestart>>, string>;
+  nextVersion = restartWhenQuiet({
+    running: ownVersion, installed: () => versionAt(root), inTheWay, log, everyMs: Number(process.env.RECH_RESTART_POLL_MS) || 10_000,
+    trial: async version => {
+      const found = await supervisorRestart(startPpid, root);
+      if (typeof found === "string") return found;
+      supervisor = found;
+      return trialStart(process.argv, version);
+    },
+    restart: async version => {
+      const { key, sealed, isCurrent } = secretMasker.seal(), live = [...liveSessions()], sessions: string[] = [];
+      // In every session: a page can also show a secret that was typed in another one, which may be closed by now.
+      if (secretMasker.active) await Promise.all(live.filter(canKeepSealed).map(async session => {
+        if (await keptInSession({ socketRoot: tmpSocketRoot(), session }, sealed) === sealed) sessions.push(session);
+      }));
+      const isLost = secretMasker.active && !sessions.length;
+      if (isLost && live.some(s => secretSessions.has(s) || canKeepSealed(s))) return "no session answers that could keep the secrets for the next daemon";
+      noteRestart({ sessions: knownSessions(), ...(sessions.length ? { secrets: { key, sessions } } : {}) } satisfies RestartNote);
+      try {
+        await Bun.sleep(1000); // for commands that have just looked for the note
+        if (inTheWay() || !isCurrent()) return;
+        log(`restarting to run rechrome ${version} (this is ${ownVersion}): ${supervisor.command}`);
+        if (isLost) log("no session is open that could keep the secrets masked in answers so far: from now on they are not masked any more");
+        isEnding = true;
+        await hangUp();
+        // Normally this process ends here. Commands on this machine wait as long as the note is there.
+        const problem = await Promise.race([supervisor.run(), Bun.sleep(40_000).then(() => "did not restart it")]);
+        return `${supervisor.command} ${problem}`;
+      } finally {
+        endRestart();
+        if (isEnding) appliedShares = appliedAdmin = ""; // opens the connections again
+        isEnding = false;
+      }
+    },
+  });
 }

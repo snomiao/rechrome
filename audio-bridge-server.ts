@@ -222,7 +222,8 @@ export function createAudioHandler(runCode: RunCode = runCodeOnSession) {
       return fail();
     }
   }
-  return async function handle(request: Request): Promise<Reply> {
+  return Object.assign(handle, { isInUse: (live: ReadonlySet<string>) => [...sessions].some(([session, state]) => live.has(session) && !retired(state)) });
+  async function handle(request: Request): Promise<Reply> {
     // All generation changes, destructive drains and acknowledgements share
     // the same queue. A drain receipt remains stable until its serialized ack.
     const previous = queues.get(request.session) ?? Promise.resolve();
@@ -238,5 +239,5 @@ export function createAudioHandler(runCode: RunCode = runCodeOnSession) {
       release();
       if (queues.get(request.session) === next) queues.delete(request.session);
     }
-  };
+  }
 }

@@ -336,6 +336,9 @@ impl Client {
         if peer::version_order(&daemon, &ours) == 0 {
             return;
         }
+        if peer::restarts_into(answer, &daemon, &ours) {
+            return;
+        }
         let host_port = format!("{}:{}", self.url.host, self.url.port_number());
         let key = format!("{host_port} {theirs} {ours}");
         let Some(notice) = peer::daemon_version_notice(&daemon, &ours, &format!("at {host_port}")) else { return };
@@ -538,8 +541,12 @@ impl Client {
             Out::Other(v) if v.truthy() => return Err(self.decline()),
             _ => {}
         }
-        if let Some(files) = served.get("files") {
-            self.download(files, &identity)?;
+        let lost = match served.get("files") {
+            Some(files) => self.download(files, &identity)?,
+            None => false,
+        };
+        if lost && !status.is_some_and(Value::truthy) && args::wants_file(&run_args) {
+            return Ok(1);
         }
         match js_exit(status) {
             Some(code) => Ok(code),
@@ -549,8 +556,10 @@ impl Client {
     }
 
     /// `files?.length` and the loop over files: into
-    /// <project>/.rechrome/output.
-    fn download(&mut self, files: &Value, identity: &Identity) -> Step<()> {
+    /// <project>/.rechrome/output. True when one did not arrive or could not
+    /// be saved. What the command did in the browser is done, so it says what
+    /// is missing and goes on.
+    fn download(&mut self, files: &Value, identity: &Identity) -> Step<bool> {
         let has_length = match files {
             Value::Str(s) => !js_units(s).is_empty(),
             Value::Arr(items) => !items.is_empty(),
@@ -558,11 +567,12 @@ impl Client {
             _ => false,
         };
         if !has_length {
-            return Ok(());
+            return Ok(false);
         }
         let dl_dir = join(&identity.data_dir, "output");
         if let Err(e) = ensure_project_dir(&identity.data_dir).and_then(|()| std::fs::create_dir_all(&dl_dir)) {
-            return Err(self.cannot_save(&format!("the downloads into {dl_dir}"), &e));
+            self.cannot_save(&format!("the downloads into {dl_dir}"), &e)?;
+            return Ok(true);
         }
         // for…of: a string's code points, an array's items; an object is
         // not iterable.
@@ -582,6 +592,8 @@ impl Client {
             Value::Arr(items) => items.clone(),
             _ => return Err(self.decline()),
         };
+        let mut lost = false;
+        let mut seen = std::collections::HashSet::new();
         for name in &names {
             // `files/${name}`
             let Some(name_text) = (match name {
@@ -590,9 +602,25 @@ impl Client {
             }) else {
                 return Err(self.decline());
             };
+            // An older daemon names some twice, and has them once.
+            if matches!(name, Value::Str(_)) && !seen.insert(name_text.clone()) {
+                continue;
+            }
             let Some((service, target)) = self.url.service_url(&format!("files/{name_text}")) else { return Err(self.decline()) };
-            let Some((status, headers, body)) = self.get_following(service, target) else { return Err(self.decline()) };
+            let mut got = self.get_following(service.clone(), target.clone());
+            if got.broke_off() || matches!(got, Got::Answer(500.., ..)) {
+                std::thread::sleep(Duration::from_millis(300));
+                got = self.get_following(service, target);
+            }
+            if got.broke_off() {
+                self.error_line(&format!("[rech] could not download {name_text}: the connection to the daemon broke off"));
+                lost = true;
+                continue;
+            }
+            let Got::Answer(status, headers, body) = got else { return Err(self.decline()) };
             if !(200..300).contains(&status) {
+                self.error_line(&format!("[rech] could not download {name_text}: the daemon answered HTTP {status}"));
+                lost = true;
                 continue;
             }
             // basename() throws for a value that is not a string; Bun.write
@@ -606,55 +634,81 @@ impl Client {
             let Some(body) = http::decode_body(&headers, &body) else { return Err(self.decline()) };
             let dest = join(&dl_dir, base);
             if let Err(e) = write_new(Path::new(&dest), &body, 0o664) {
-                return Err(self.cannot_save(&dest, &e));
+                self.cannot_save(&dest, &e)?;
+                lost = true;
+                continue;
             }
             self.error_line(&format!("[rech] downloaded: {dest}"));
         }
-        Ok(())
+        Ok(lost)
     }
 
     /// A download this machine cannot save (a file in the way, a directory
     /// where the file goes, a full disk): rechrome.ts names the failure's
-    /// code and exits 1.
-    fn cannot_save(&mut self, what: &str, e: &std::io::Error) -> Stop {
-        let Some(code) = errno_code(e) else { return self.decline() };
+    /// code.
+    fn cannot_save(&mut self, what: &str, e: &std::io::Error) -> Step<()> {
+        let Some(code) = errno_code(e) else { return Err(self.decline()) };
         self.error_line(&format!("[rech] cannot save {what}: {code}"));
-        Stop::Exit(1)
+        Ok(())
     }
 
     /// A GET as fetch() makes it, redirects followed within the daemon's
-    /// origin; None where the binary cannot say what fetch would do.
-    fn get_following(&self, mut service: String, mut target: String) -> Option<Answer> {
+    /// origin.
+    fn get_following(&self, mut service: String, mut target: String) -> Got {
         let host_port = self.url.host_port();
         for _ in 0..=MAX_REDIRECTS {
             let request = self.request("GET", &service, &target, &host_port, None, None);
-            let Fetch::Response { status, headers, body } = http::fetch(&request) else { return None };
+            let (status, headers, body) = match http::fetch(&request) {
+                Fetch::Response { status, headers, body } => (status, headers, body),
+                Fetch::Unreadable => return Got::Unknown,
+                Fetch::NotSent | Fetch::Refused | Fetch::Timeout | Fetch::Rejected(_) => return Got::BrokeOff,
+            };
             if !is_redirect(status, &headers) {
-                return Some((status, headers, body));
+                return Got::Answer(status, headers, body);
             }
-            let location = header(&headers, "location")?;
-            if !location.is_ascii() {
-                return None;
-            }
-            let base = ::url::Url::parse(&service).ok()?;
-            let next = base.join(location.trim_matches([' ', '\t'])).ok()?;
-            if next.scheme() != base.scheme() || next.host_str() != base.host_str() || next.port_or_known_default() != base.port_or_known_default() {
-                return None;
-            }
+            let Some(next) = redirect_target(&service, &headers) else { return Got::Unknown };
             target = match next.query() {
                 Some(q) => format!("{}?{q}", next.path()),
                 None => next.path().to_string(),
             };
-            let mut next = next;
-            next.set_fragment(None);
             service = next.to_string();
         }
-        None
+        Got::Unknown
     }
 }
 
-/// An answer's status, headers and body (`Err`: reading it failed).
-type Answer = (u16, Vec<(String, String)>, Result<Vec<u8>, ()>);
+/// Where a redirect leads, without its fragment; None outside the daemon's
+/// origin.
+fn redirect_target(service: &str, headers: &[(String, String)]) -> Option<::url::Url> {
+    let location = header(headers, "location")?;
+    if !location.is_ascii() {
+        return None;
+    }
+    let base = ::url::Url::parse(service).ok()?;
+    let mut next = base.join(location.trim_matches([' ', '\t'])).ok()?;
+    if next.scheme() != base.scheme() || next.host_str() != base.host_str() || next.port_or_known_default() != base.port_or_known_default() {
+        return None;
+    }
+    next.set_fragment(None);
+    Some(next)
+}
+
+/// What a download got.
+enum Got {
+    /// The answer's status, headers and body (`Err`: reading it failed).
+    Answer(u16, Vec<(String, String)>, Result<Vec<u8>, ()>),
+    /// The connection failed, before the answer or in the middle of it.
+    BrokeOff,
+    /// The binary cannot say what fetch would do.
+    Unknown,
+}
+
+impl Got {
+    /// fetch() or arrayBuffer() rejects.
+    fn broke_off(&self) -> bool {
+        matches!(self, Got::BrokeOff) || matches!(self, Got::Answer(status, _, Err(())) if (200..300).contains(status))
+    }
+}
 
 /// How many redirects fetch follows.
 const MAX_REDIRECTS: usize = 20;

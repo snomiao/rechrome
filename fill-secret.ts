@@ -11,7 +11,7 @@
 //   - masks the value as *** in that command's output, and keeps masking it in every later
 //     output and served text file (snapshots echo input values, passwords included) for
 //     SECRET_MASK_TTL_MS.
-import { createHmac } from "crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "crypto";
 import { connect } from "net";
 import { readdirSync, readFileSync } from "fs";
 import { homedir } from "os";
@@ -239,8 +239,30 @@ export function buildFillCode(ref: string, value: string, allowDomains: string[]
  */
 export class SecretMasker {
   private values = new Map<string, number>();
+  private added = 0;
   constructor(private ttlMs = SECRET_MASK_TTL_MS, private now = () => Date.now()) {}
-  add(value: string, ttlMs = this.ttlMs) { if (maskable(value)) this.values.set(value, this.now() + ttlMs); }
+  /** Returns whether it is masked from now on. */
+  add(value: string, ttlMs = this.ttlMs): boolean {
+    if (!maskable(value)) return false;
+    this.values.set(value, this.now() + ttlMs);
+    this.added++;
+    return true;
+  }
+  /**
+   * All of it for the daemon after this one, without a secret on disk: `sealed` stays in the memory of the sessions' processes,
+   * and only `key` goes into the restart note (serve.ts `restart`). `isCurrent` tells whether nothing was added since.
+   */
+  seal(): { key: string; sealed: string; isCurrent: () => boolean } {
+    const key = randomBytes(32), iv = randomBytes(12), added = this.added, cipher = createCipheriv("aes-256-gcm", key, iv);
+    const text = [cipher.update(JSON.stringify([...this.values]), "utf8"), cipher.final()];
+    return { key: key.toString("base64"), sealed: Buffer.concat([iv, cipher.getAuthTag(), ...text]).toString("base64"), isCurrent: () => added === this.added };
+  }
+  unseal(key: string, sealed: string): void {
+    const data = Buffer.from(sealed, "base64"), decipher = createDecipheriv("aes-256-gcm", Buffer.from(key, "base64"), data.subarray(0, 12));
+    decipher.setAuthTag(data.subarray(12, 28));
+    const text = decipher.update(data.subarray(28), undefined, "utf8") + decipher.final("utf8");
+    for (const [value, until] of JSON.parse(text) as [string, number | null][]) this.values.set(value, until ?? Infinity); // which JSON doesn't have
+  }
   get active(): boolean { this.prune(); return this.values.size > 0; }
   mask(text: string): string {
     if (!text) return text;
@@ -318,36 +340,47 @@ export function daemonSessionSockets(session: string, env: Record<string, string
   return [...new Set(out)];
 }
 
+/** No answer, but the request was sent: the command may have run, so it must not be sent again. */
+export class UnansweredError extends Error {
+  constructor(message: string, readonly timedOut = false) { super(message); }
+}
+
 /** One request/response over a cliDaemon socket (newline-delimited JSON). */
 export function socketRequest(path: string, method: string, params: unknown, timeoutMs = 30_000): Promise<{ result?: any; error?: string }> {
   return new Promise((resolve, reject) => {
     const sock = connect(path);
-    let buf = "";
-    const timer = setTimeout(() => { sock.destroy(); reject(new Error("timeout")); }, timeoutMs);
+    const chunks: string[] = [];
+    let sent = false;
+    const fail = (error: Error, timedOut = false) => { clearTimeout(timer); reject(sent ? new UnansweredError(error.message, timedOut) : error); };
+    const timer = setTimeout(() => { sock.destroy(); fail(new Error("timeout"), true); }, timeoutMs);
     sock.setEncoding("utf8"); // decode across chunk boundaries, not per chunk
-    sock.on("connect", () => sock.write(`${JSON.stringify({ id: 1, method, params })}\n`));
+    sock.on("connect", () => { sent = true; sock.write(`${JSON.stringify({ id: 1, method, params })}\n`); });
     sock.on("data", (d) => {
-      buf += d;
-      const nl = buf.indexOf("\n");
+      const nl = String(d).indexOf("\n");
+      chunks.push(nl < 0 ? String(d) : String(d).slice(0, nl));
       if (nl < 0) return;
       clearTimeout(timer);
       sock.destroy();
-      try { resolve(JSON.parse(buf.slice(0, nl))); } catch { reject(new Error("unreadable cliDaemon response")); }
+      try { resolve(JSON.parse(chunks.join(""))); } catch { fail(new Error("unreadable cliDaemon response")); }
     });
-    sock.on("error", (e) => { clearTimeout(timer); reject(e); });
-    sock.on("close", () => { clearTimeout(timer); reject(new Error("cliDaemon closed the connection")); });
+    sock.on("error", (e) => fail(e));
+    sock.on("close", () => fail(new Error("cliDaemon closed the connection")));
   });
 }
 
-/** Run a run-code function on the session's live browser over its cliDaemon socket (no child argv). */
-export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number }): Promise<{ isError: boolean; text: string }> {
+/**
+ * Run a run-code function on the session's live browser over its cliDaemon socket (no child argv).
+ * Without `settle` it answers as soon as the code returns: enough for code that only reads. After an
+ * action, the session waits for what it set off (a second, and longer for requests or a navigation).
+ */
+export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number; settle?: boolean }): Promise<{ isError: boolean; text: string }> {
   const candidates = [...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])];
   if (!candidates.length) throw new Error("no browser is open in this session; run `rech open <url>` first");
   const errors: string[] = [];
   for (const path of candidates) {
     let reply: { result?: any; error?: string };
     try {
-      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}) }, opts.timeoutMs);
+      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}), ...(opts.settle ? {} : { wait: "none" }) }, opts.timeoutMs);
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e)); // stale socket: try the next one
       continue;
@@ -357,6 +390,25 @@ export async function runCodeOnSession(opts: { socketRoot: string; session: stri
     return { isError: !!r?.isError, text: typeof r === "string" ? r : typeof r?.text === "string" ? r.text : "" };
   }
   throw new Error(`could not reach this session's browser (${errors.join("; ")}); run \`rech open <url>\` first`);
+}
+
+/** Asks the session's own process, which answers at once. Undefined when it is gone, or older than the question. */
+async function askSession(opts: { socketRoot: string; session: string }, method: string, params: object, timeoutMs = 5_000): Promise<any> {
+  for (const path of new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])) {
+    try { return (await socketRequest(path, method, params, timeoutMs)).result; }
+    catch { /* nobody listens there any more */ }
+  }
+}
+
+/** Which of these files the session wrote itself, under a name nobody else writes. */
+export async function ownFilesOf(opts: { socketRoot: string; session: string }, files: string[]): Promise<string[]> {
+  const own = await askSession(opts, "wrote", { files });
+  return Array.isArray(own) ? files.filter(f => own.includes(f)) : [];
+}
+
+/** What the session's process keeps for the daemon after this one: `sealed` from now on, if given (SecretMasker.seal). */
+export async function keptInSession(opts: { socketRoot: string; session: string }, sealed?: string): Promise<string | undefined> {
+  return (await askSession(opts, "keepSealed", { sealed }, 20_000))?.sealed; // nobody asks twice
 }
 
 /** Run a plain CLI command (e.g. tab-list, tab-select) on the session's browser over its socket. */
@@ -378,7 +430,7 @@ export async function runCliOnSession(opts: { socketRoot: string; session: strin
  * caller masks it) or throws an error whose message never contains the value.
  */
 export function fillSecretOnSession(opts: { socketRoot: string; session: string; cwd: string; ref: string; value: string; allowDomains: string[]; submit: boolean }): Promise<{ isError: boolean; text: string }> {
-  return runCodeOnSession({ ...opts, code: buildFillCode(opts.ref, opts.value, opts.allowDomains, opts.submit) });
+  return runCodeOnSession({ ...opts, code: buildFillCode(opts.ref, opts.value, opts.allowDomains, opts.submit), settle: true });
 }
 
 // ---------- read-secret: a field's value to a pipe ----------
@@ -389,10 +441,15 @@ export function fillSecretOnSession(opts: { socketRoot: string; session: string;
 // logged, is masked in every later output, and the client writes it raw to a pipe only, never
 // to a terminal. On a profile-scoped listener it is refused unless the host turned it on.
 
+/** For the usage texts: in a pipe, the program that stores the value starts even when there is none. */
+const readFirst = (command: string) => `  A pipe starts that program even when the read fails, and it could then store an empty value.
+  To read first:  v=$(rech ${command} ...) && printf %s "$v" | <command>`;
+
 export const READ_SECRET_USAGE = `Usage: rech read-secret <ref|selector> --allow-domain <glob> [--allow-domain <glob>]... | <vault command>
   Writes the field's current value, raw and without a newline, to stdout, which must be a pipe
   into the program that stores it (never a terminal or a file). The value is never logged and
   is masked in later outputs.
+${readFirst("read-secret")}
   --allow-domain GLOB   required: refuse unless the field's page host matches, e.g. app.slack.com`;
 
 /** Client args → the wire args (same shape); --allow-domain is required. */
@@ -486,6 +543,7 @@ export async function readSecretOnSession(opts: { socketRoot: string; session: s
 export const READ_STORAGE_USAGE = `Usage: rech read-storage <local|session> <key> [json-path] --allow-domain <glob> [--goto <url>] | <command>
   Writes the storage value, raw and without a newline, to stdout, which must be a pipe into the
   program that stores it (never a terminal or a file). Never logged; masked in later outputs.
+${readFirst("read-storage")}
   <local|session>       localStorage or sessionStorage
   <key>                 the storage key, e.g. localConfig_v2
   [json-path]           optional: a path into the JSON value, e.g. teams.T0123.token or teams[T0123].token
@@ -633,6 +691,7 @@ export async function readStorageOnSession(opts: { socketRoot: string; session: 
 export const READ_COOKIE_USAGE = `Usage: rech read-cookie <name> <domain> --allow-domain <domain> | <command>
   Writes the cookie's value, raw and without a newline, to stdout, which must be a pipe into the
   program that stores it (never a terminal or a file). Never logged; masked in later outputs.
+${readFirst("read-cookie")}
   <name>                the cookie name, e.g. d
   <domain>              the cookie's domain, e.g. acme.slack.com
   --allow-domain GLOB   required: the cookie's domain must match, e.g. acme.slack.com`;

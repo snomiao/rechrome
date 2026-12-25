@@ -144,7 +144,8 @@ test.skipIf(!hasBrowser)("the share page redeems an invite over WebRTC and drive
     ...baseEnv, HOME: root, USERPROFILE: root, RECH_ICE_SERVERS: "[]", PLAYWRIGHT_SOCKETS_DIR: join(root, "s"),
     RECHROME_URL: `http://127.0.0.1:${mgmtPort}/#key=${mgmt.key}`, PLAYWRIGHT_CLI: `${process.execPath} ${join(root, "fake-cli.js")}`,
   };
-  const daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  const serve = () => Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  let daemon = serve();
   cleanups.push(() => daemon.kill());
   const rech = async (args: string[]) => {
     const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...args], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -267,6 +268,17 @@ test.skipIf(!hasBrowser)("the share page redeems an invite over WebRTC and drive
   expect(await again.locator("#f-device").innerText()).toContain("web: test agent");
   await again.close();
 
+  // --- the daemon is started anew: the page says why it waits, and comes back by itself --------
+  daemon.kill();
+  await daemon.exited;
+  expect(daemon.signalCode).toBe("SIGTERM");
+  await waitText("#busy", /^Nobody is answering this link.* Trying again…$/, 10_000); // the daemon has said goodbye
+  daemon = serve();
+  await waitText("#busy", /^Reconnected\. Ready\.$/, 60_000);
+  expect(await text("#conn")).toMatch(/^Connected \(end-to-end/);
+  await page.click("#tab-new");
+  await waitText("#busy", /^Ready\. Last: tab-new/);
+
   // --- a share that wants approval: the page waits for it -------------------------------------
   const gated = await rech(["share", "new", "qa", "--name", "gated", "--approve", "--signal", signal]);
   const gatedLink = linkOf(gated.stdout);
@@ -285,7 +297,7 @@ test.skipIf(!hasBrowser)("the share page redeems an invite over WebRTC and drive
   // --- revoke: the page loses its connection and says so --------------------------------------
   expect((await rech(["share", "revoke", "agent"])).code).toBe(0);
   await waitText("#conn", /^(Connection lost|Not connected)/);
-  await waitText("#busy", /revoked|Nobody is answering|Disconnected/, 40_000);
+  await waitText("#busy", /revoked/);
   await page.fill("#address", "https://example.org");
   await page.click("#open");
   expect(await text("#result")).toContain("not connected");
@@ -296,4 +308,4 @@ test.skipIf(!hasBrowser)("the share page redeems an invite over WebRTC and drive
   await page.click("#forget-yes");
   expect(await page.evaluate(() => localStorage.getItem("rech-share-devices"))).toBeNull();
   expect(cspErrors).toEqual([]);
-}, 180_000);
+}, 240_000);

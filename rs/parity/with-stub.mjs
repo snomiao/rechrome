@@ -20,7 +20,7 @@
 //   PARITY_URL           RECHROME_URL to set, `{port}` the stub's port
 //   PARITY_STUB          what the stub answers, JSON:
 //                          { "run": { "<command>": [<reply>, ...], "*": [...] },
-//                            "files": { "<name>": <reply> } }
+//                            "files": { "<name>": <reply> or [<reply>, ...] } }
 //                        A /run request is answered by the list of its
 //                        command (the first argument that is not -s=…), else
 //                        "*", replies in turn, the last one repeating. A reply
@@ -103,7 +103,11 @@ function commandOf(body) {
 function replyFor(req, body) {
   const url = req.url ?? "";
   const files = url.match(/\/files\/(.*)$/);
-  if (files) return script.files?.[decodeURIComponent(files[1])] ?? { status: 404, raw: "not found" };
+  if (files) {
+    const name = decodeURIComponent(files[1]);
+    const reply = script.files?.[name] ?? { status: 404, raw: "not found" };
+    return Array.isArray(reply) ? next(reply, `file:${name}`) : reply;
+  }
   if (!url.endsWith("/run")) return { status: 404, raw: "not found" };
   const command = commandOf(body);
   const run = script.run ?? { "*": [{ status: 200, json: { status: 0, stdout: "ok\n", stderr: "" } }] };
