@@ -11,7 +11,7 @@
 //   - masks the value as *** in that command's output, and keeps masking it in every later
 //     output and served text file (snapshots echo input values, passwords included) for
 //     SECRET_MASK_TTL_MS.
-import { createHmac } from "crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "crypto";
 import { connect } from "net";
 import { readdirSync, readFileSync } from "fs";
 import { homedir } from "os";
@@ -239,8 +239,30 @@ export function buildFillCode(ref: string, value: string, allowDomains: string[]
  */
 export class SecretMasker {
   private values = new Map<string, number>();
+  private added = 0;
   constructor(private ttlMs = SECRET_MASK_TTL_MS, private now = () => Date.now()) {}
-  add(value: string, ttlMs = this.ttlMs) { if (maskable(value)) this.values.set(value, this.now() + ttlMs); }
+  /** Returns whether it is masked from now on. */
+  add(value: string, ttlMs = this.ttlMs): boolean {
+    if (!maskable(value)) return false;
+    this.values.set(value, this.now() + ttlMs);
+    this.added++;
+    return true;
+  }
+  /**
+   * All of it for the daemon after this one, without a secret on disk: `sealed` stays in the memory of the sessions' processes,
+   * and only `key` goes into the restart note (serve.ts `restart`). `isCurrent` tells whether nothing was added since.
+   */
+  seal(): { key: string; sealed: string; isCurrent: () => boolean } {
+    const key = randomBytes(32), iv = randomBytes(12), added = this.added, cipher = createCipheriv("aes-256-gcm", key, iv);
+    const text = [cipher.update(JSON.stringify([...this.values]), "utf8"), cipher.final()];
+    return { key: key.toString("base64"), sealed: Buffer.concat([iv, cipher.getAuthTag(), ...text]).toString("base64"), isCurrent: () => added === this.added };
+  }
+  unseal(key: string, sealed: string): void {
+    const data = Buffer.from(sealed, "base64"), decipher = createDecipheriv("aes-256-gcm", Buffer.from(key, "base64"), data.subarray(0, 12));
+    decipher.setAuthTag(data.subarray(12, 28));
+    const text = decipher.update(data.subarray(28), undefined, "utf8") + decipher.final("utf8");
+    for (const [value, until] of JSON.parse(text) as [string, number | null][]) this.values.set(value, until ?? Infinity); // which JSON doesn't have
+  }
   get active(): boolean { this.prune(); return this.values.size > 0; }
   mask(text: string): string {
     if (!text) return text;
@@ -350,15 +372,16 @@ export function socketRequest(path: string, method: string, params: unknown, tim
  * Run a run-code function on the session's live browser over its cliDaemon socket (no child argv).
  * Without `settle` it answers as soon as the code returns: enough for code that only reads. After an
  * action, the session waits for what it set off (a second, and longer for requests or a navigation).
+ * With `onlyReads`, the refs of the last snapshot stay good without another look at the page.
  */
-export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number; settle?: boolean }): Promise<{ isError: boolean; text: string }> {
+export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number; settle?: boolean; onlyReads?: boolean }): Promise<{ isError: boolean; text: string }> {
   const candidates = [...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])];
   if (!candidates.length) throw new Error("no browser is open in this session; run `rech open <url>` first");
   const errors: string[] = [];
   for (const path of candidates) {
     let reply: { result?: any; error?: string };
     try {
-      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}), ...(opts.settle ? {} : { wait: "none" }) }, opts.timeoutMs);
+      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}), ...(opts.settle ? {} : { wait: "none" }), ...(opts.onlyReads ? { onlyReads: true } : {}) }, opts.timeoutMs);
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e)); // stale socket: try the next one
       continue;
@@ -370,15 +393,23 @@ export async function runCodeOnSession(opts: { socketRoot: string; session: stri
   throw new Error(`could not reach this session's browser (${errors.join("; ")}); run \`rech open <url>\` first`);
 }
 
-/** Which of these files the session wrote itself, under a name nobody else writes. None from a session older than this question. */
-export async function ownFilesOf(opts: { socketRoot: string; session: string }, files: string[]): Promise<string[]> {
+/** Asks the session's own process, which answers at once. Undefined when it is gone, or older than the question. */
+async function askSession(opts: { socketRoot: string; session: string }, method: string, params: object): Promise<any> {
   for (const path of new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])) {
-    try {
-      const { result } = await socketRequest(path, "wrote", { files }, 5_000);
-      return Array.isArray(result) ? files.filter(f => result.includes(f)) : [];
-    } catch { /* nobody listens there any more */ }
+    try { return (await socketRequest(path, method, params, 5_000)).result; }
+    catch { /* nobody listens there any more */ }
   }
-  return [];
+}
+
+/** Which of these files the session wrote itself, under a name nobody else writes. */
+export async function ownFilesOf(opts: { socketRoot: string; session: string }, files: string[]): Promise<string[]> {
+  const own = await askSession(opts, "wrote", { files });
+  return Array.isArray(own) ? files.filter(f => own.includes(f)) : [];
+}
+
+/** What the session's process keeps for the daemon after this one: `sealed` from now on, if given (SecretMasker.seal). */
+export async function keptInSession(opts: { socketRoot: string; session: string }, sealed?: string): Promise<string | undefined> {
+  return (await askSession(opts, "keepSealed", { sealed }))?.sealed;
 }
 
 /** Run a plain CLI command (e.g. tab-list, tab-select) on the session's browser over its socket. */
@@ -966,7 +997,7 @@ const PASSWORD_VALUES_CODE = `async page => {
  * coverage is incomplete (a frame could not be read), so the caller can fail closed.
  */
 export async function passwordValuesOnSession(opts: { socketRoot: string; session: string; cwd: string }): Promise<string[]> {
-  const { isError, text } = await runCodeOnSession({ ...opts, code: PASSWORD_VALUES_CODE, json: true });
+  const { isError, text } = await runCodeOnSession({ ...opts, code: PASSWORD_VALUES_CODE, json: true, onlyReads: true });
   if (isError) throw new Error("password scan failed");
   const { values, failedFrames } = parseScanResult(text);
   if (failedFrames) throw new Error(`password scan could not read ${failedFrames} frame(s)`);

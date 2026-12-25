@@ -233,8 +233,9 @@ export class WebrtcHost {
         for (;;) {
           const { done, value } = await reader.read();
           if (done || ac.signal.aborted) break;
+          // Only as fast as the channel takes it: a file counts as fetched once it was read to its end (serve.ts).
           for (let i = 0; i < value.length; i += MAX_CHUNK)
-            void channel.sendFrame({ t: "data", id: f.id, b64: Buffer.from(value.subarray(i, i + MAX_CHUNK)).toString("base64") });
+            await channel.sendFrame({ t: "data", id: f.id, b64: Buffer.from(value.subarray(i, i + MAX_CHUNK)).toString("base64") });
         }
       }
       await channel.sendFrame({ t: "end", id: f.id });

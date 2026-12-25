@@ -141,7 +141,7 @@ pub fn wants_file(args: &[String]) -> bool {
     // A word that starts like a session option but isn't one goes to the CLI, which refuses it.
     let own: Vec<String> = args.iter().filter(|a| !a.starts_with("-s=")).cloned().collect();
     let word = word_index(&own, 0).map(|at| own[at].as_str());
-    matches!(word, Some("screenshot" | "snapshot" | "pdf" | "record" | "state-save" | "tracing-stop" | "video-stop"))
+    matches!(word, Some("screenshot" | "snapshot" | "pdf" | "record" | "read-headers" | "state-save" | "tracing-stop" | "video-stop"))
         || args.iter().any(|a| a == "--filename" || a.starts_with("--filename="))
 }
 
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn commands_for_a_file() {
-        for (args, want) in [(&["screenshot"][..], true), (&["-s=a", "--raw", "snapshot"], true), (&["--raw", "-s=a", "pdf"], true), (&["eval", "1", "--filename=x"], true), (&["click", "snapshot"], false), (&["--wait", "snapshot", "eval"], false), (&["open", "x.com"], false), (&["--", "pdf"], true), (&[], false)] {
+        for (args, want) in [(&["screenshot"][..], true), (&["-s=a", "--raw", "snapshot"], true), (&["--raw", "-s=a", "pdf"], true), (&["read-headers", "--seconds=5"], true), (&["read-cookie"], false), (&["eval", "1", "--filename=x"], true), (&["click", "snapshot"], false), (&["--wait", "snapshot", "eval"], false), (&["open", "x.com"], false), (&["--", "pdf"], true), (&[], false)] {
             assert_eq!(wants_file(&v(args)), want, "{args:?}");
         }
     }

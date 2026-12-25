@@ -102,6 +102,24 @@ test("PersistentTransportPool reuses connections, preserves profile headers, and
   }
 });
 
+test("a refused connection is named as one, also for an address that stands for two, like localhost", async () => {
+  // Then the error has no text of its own, only a code. The client sends such a command again when its daemon restarts.
+  const server = net.createServer();
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as net.AddressInfo;
+  await new Promise((r) => server.close(r));
+  const pool = new PersistentTransportPool();
+  try {
+    for (const host of ["127.0.0.1", "localhost"]) {
+      const args = ["click", "e1"];
+      const { status, body } = await pool.forward({ url: `http://${host}:${port}/run`, method: "POST", headers: {}, body: JSON.stringify({ args }), args });
+      expect([host, status, body.includes("ECONNREFUSED")]).toEqual([host, 502, true]);
+    }
+  } finally {
+    pool.closeAll();
+  }
+});
+
 test("runClientDaemon forwards over Unix socket and isolates auth", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rech-cd-test-"));
   const targetServer = Bun.serve({

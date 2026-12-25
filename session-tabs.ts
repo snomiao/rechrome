@@ -258,6 +258,8 @@ export type SessionWatch = {
   graceMs?: number;
   /** Tabs this session took back from an earlier connection that got lost. */
   tookBack: number;
+  /** Its process can keep secrets for the daemon after this one (fill-secret.ts `keptInSession`). */
+  keepsSealed: boolean;
   stop(): void;
 };
 
@@ -295,7 +297,7 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
         if (message?.id === 1) {
           old = !!message.error;
           const { graceMs, tookBack } = message.result?.extension ?? {};
-          answer({ ...(typeof graceMs === "number" ? { graceMs } : {}), tookBack: Number(tookBack) || 0, stop });
+          answer({ ...(typeof graceMs === "number" ? { graceMs } : {}), tookBack: Number(tookBack) || 0, keepsSealed: message.result?.keepsSealed === true, stop });
         } else if (message?.method === "ended") {
           const { cause, detail } = message.params ?? {};
           end = { cause: END_CAUSES.has(cause) ? cause : "unknown", detail: String(detail).slice(0, 200) };

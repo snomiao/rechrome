@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BOOLEAN_OPTIONS, commandFirst, commandWordFirst, isPlainClose, namesCliSession, onlyPrints, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs, takeForeground, unreadableSession, withoutOpenOptions, isPlainDetach } from "./editor-input.ts";
+import { BOOLEAN_OPTIONS, commandFirst, commandWordFirst, isPlainClose, namesCliSession, onlyPrints, operandIndex, parseEditor, editorWire, pasteHelp, sessionArgs, takeForeground, unreadableSession, wantsFile, withoutOpenOptions, isPlainDetach } from "./editor-input.ts";
 import { authorizeProfileCommand, authorizeProfileRequest } from "./listeners.ts";
 import { auditArgs, KNOWN_COMMANDS } from "./audit.ts";
 const listener = {name:"fixture",host:"127.0.0.1",port:18201,key:"fixture",profiles:["qa"]};
@@ -58,6 +58,13 @@ test("a command rech acts on is found behind its options", () => {
     .toEqual({ args: ["open","--raw","--wait","load","https://a.test"], dropped: ["--headed","--browser","--profile"] });
   expect(withoutOpenOptions(["open","--","--headed"]).args).toEqual(["open","--","--headed"]);
 });
+test("a command fails without its file only when the file is what it is for", () => {
+  for (const line of ["screenshot", "-s=a --raw snapshot", "--raw -s=a pdf", "record stop", "read-headers --allow-domain=a.test --seconds=5", "state-save", "eval 1 --filename=x", "-- pdf"])
+    expect([line, wantsFile(line.split(" "))]).toEqual([line, true]);
+  for (const line of ["click snapshot", "--wait snapshot eval", "open x.com", "read-cookie --name=a", ""])
+    expect([line, wantsFile(line.split(" "))]).toEqual([line, false]);
+});
+
 test("tabs close only for a line the CLI carries out as close", () => {
   for (const args of [[], ["--raw"], ["--json","--keep-tabs"], ["--no-raw"], ["--no-json"], ["--raw","true"], ["--json","false","--raw"], ["--"]]) expect(isPlainClose(["close",...args])).toBe(true);
   for (const args of [["--help"], ["-h"], ["--version"], ["-v"], ["-s","a"], ["--session","a"], ["--session=a"], ["--all"], ["--submit","type"], ["--raw=1"], ["a"], ["--","a"], ["--keep-tabs","true"], ["--no-keep-tabs"]])

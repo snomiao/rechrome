@@ -95,6 +95,28 @@ test("a host that drops is reconnected to by the bridge on the next request", as
   stop(); host.stop();
 }, 45_000);
 
+test("a file is read only as fast as the peer takes it", async () => {
+  // It counts as fetched once it was read to its end, and is deleted soon after.
+  const read: number[] = [], kinds: string[] = [];
+  let next = Promise.withResolvers<void>();
+  const body = new ReadableStream({ pull(c) { read.push(read.length); if (read.length > 20) c.close(); else c.enqueue(new Uint8Array(1000)); } });
+  const host = new WebrtcHost(async () => new Response(body), quiet);
+  const channel = { sendFrame: (frame: { t: string }) => { kinds.push(frame.t); return next.promise; } };
+  const done = (host as any).onFrame(channel, "token", new Map(), { t: "req", id: "1", method: "GET", path: "/files/clip.mp4" });
+  for (let sent = 1; sent <= 5; sent++) {
+    await settle(20);
+    expect(kinds).toHaveLength(sent); // it waits for this one
+    expect(read.length).toBeLessThanOrEqual(sent + 2);
+    const taken = next;
+    next = Promise.withResolvers<void>();
+    taken.resolve();
+  }
+  next.resolve();
+  await done;
+  expect([kinds[0], kinds.filter(kind => kind === "data").length, kinds.at(-1)]).toEqual(["res", 20, "end"]);
+  expect(host.answering).toBe(0);
+});
+
 // ---- versions (peer-version.ts) ------------------------------------------------------------------
 
 const v = (version: string) => ({ version, protocol: PROTOCOL });

@@ -593,6 +593,7 @@ impl Client {
             _ => return Err(self.decline()),
         };
         let mut lost = false;
+        let mut seen = std::collections::HashSet::new();
         for name in &names {
             // `files/${name}`
             let Some(name_text) = (match name {
@@ -601,6 +602,10 @@ impl Client {
             }) else {
                 return Err(self.decline());
             };
+            // An older daemon names some twice, and has them once.
+            if matches!(name, Value::Str(_)) && !seen.insert(name_text.clone()) {
+                continue;
+            }
             let Some((service, target)) = self.url.service_url(&format!("files/{name_text}")) else { return Err(self.decline()) };
             let mut got = self.get_following(service.clone(), target.clone());
             if got.broke_off() || matches!(got, Got::Answer(500.., ..)) {

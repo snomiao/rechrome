@@ -2345,7 +2345,7 @@
       ],
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
-        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shots/a.png\",\"missing.png\",\"b c?.txt\"]}}]},\"files\":{\"shots/a.png\":{\"status\":200,\"raw\":\"PNG\"},\"b c?.txt\":{\"status\":200,\"raw\":\"text\\n\"}}}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shots/a.png\",\"missing.png\",\"b c?.txt\",\"shots/a.png\"]}}]},\"files\":{\"shots/a.png\":{\"status\":200,\"raw\":\"PNG\"},\"b c?.txt\":{\"status\":200,\"raw\":\"text\\n\"}}}",
         "PARITY_UMASK": "0"
       },
       "after": [

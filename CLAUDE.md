@@ -233,24 +233,45 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
 - **serve sends most commands to the session's process itself** (`runOnSession` in `serve.ts`), parsed by the vendored CLI's
   own `sessionRequest()`. The CLI is started only for its own commands (`open`, `close`, …), a session that isn't open, and
   mistakes, which it explains. Both ways must behave the same: `run-on-session.test.ts` compares them for every command.
+  - A session's process outlives the daemon, so it may be older. What it doesn't know goes beside `args`, where it is ignored
+    (`wait`, `onlyReads`): an unknown option fails the command.
+  - A ref can be older than the page, as a command that shows no snapshot doesn't read it. So every command marks the refs as
+    outdated (`refsOutdated` in the fork's `tab.ts`), and the next one that uses a ref looks at that element first
+    (`dropChangedRefs`: does it still have the ref, the role and the name?). Never read the page again for that: a reading
+    gives the refs to what is there now, and `click e7` hit another row's button, or one on the next page. Only our own
+    script that looks for passwords passes `onlyReads`.
+  - What an earlier script left behind (a promise, a route handler) can fail during any command. The answer says so under
+    Events, and the command still succeeds. Older sessions report it as the command's error: judge `tab-list` by its list
+    (`listsTabs`), or `open` starts the browser anew.
 - **A snapshot file is on disk before anybody looked for passwords in it.** So `/files/` serves a text file at once only when
   the command that wrote it has scanned it (`checkedFiles` in `serve.ts`) and the session says that the file is its own
   (`wrote`, `ownFiles` in the fork's `response.ts`). Anything else waits for the commands in flight, never for later ones: that
   starved downloads until the client saw ECONNRESET. A failed download fails the command only when the file is its purpose
-  (`wantsFile` in `editor-input.ts`, and its Rust copy).
+  (`wantsFile` in `editor-input.ts`, and its Rust copy). A command that runs for long and writes no unchecked text (`record`,
+  `read-headers`) leaves `runsInFlight` at its start, or the clicks that it films wait for its end.
+- **A fetched download stays for 30 s**, for a client whose connection broke off (`fetchedDownloads` in `serve.ts`). Meanwhile
+  no answer lists it again, its name is free, and its timer deletes only that very file: a page exports the next one under the
+  same name.
 - **A daemon (`serve`) change needs the daemon restarted** (`oxmgr restart rechrome`) to take
   effect; the daemon runs the `serve` source directly (no build step). Restarting it does not touch
   Chrome or live browser sessions (macOS and Linux; for Windows see #162).
 - **An installed daemon restarts itself into an update** (`restartWhenQuiet` in `serve.ts`): a trial
-  start in an empty HOME first, then when nobody uses it (`isQuiet`), through its supervisor's own
+  start in an empty HOME first, then when nobody uses it (`inTheWay`), through its supervisor's own
   command (`supervisorRestart`). Never by exiting: oxmgr counts exits and leaves a process stopped after
   its `--max-restarts` (10 by default). A checkout's daemon never does this. Easy to break:
   - `~/.rechrome/restarting` is there meanwhile. Commands on the same machine wait for it
     (`waitForRestart`), and the next daemon reads in it whose the open sessions are. Whatever else only
-    lives in the daemon's memory has to go in there too, or has to hold the restart back in `isQuiet`, as
-    a typed secret does: that never goes to disk.
+    lives in the daemon's memory has to go in there too, or has to hold the restart back in `inTheWay`.
+  - A secret never goes to disk. What the daemon masks (typed, read, or seen in a password field) is handed on
+    sealed, in the memory of the sessions' own processes (`SecretMasker.seal`, `keptInSession`), and only the
+    key is in the note. A session from before that holds the restart back as long as it is open.
   - The trial must not reach the user's state: anything a starting daemon binds or writes outside HOME
-    needs an off switch there (`trialStart`).
+    needs an off switch there (`trialStart`). It runs in `/`, never in the temp folder: a daemon obeys the
+    `.env.local` of every folder above it, and in `/tmp` anybody can put one.
+  - Only what a valid key asked for counts as use, or a stranger who keeps asking holds every update back.
+  - From the supervisor's command on, the daemon takes no more commands (503 with `restarting`, which the
+    client sends again) and closes its WebRTC connections. If the command fails, all of that is taken back.
+  - A LaunchAgent has to name `rechrome-cli.mjs`, not `rech`: that one is a native program after its first run.
   - Test: `self-restart.integration.test.ts` (`RECH_RESTART_POLL_MS`).
 - **Every pull request runs `bun run test` and the tab tests in a real browser** on GitHub
   (`.github/workflows/test.yml`). The suite has time limits that a busy Mac misses: believe that run.

@@ -25,7 +25,7 @@ import { pathToFileURL } from "url";
 import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
-import { installEnv, isDeprecatedPm2Fallback, launchdJob, listsProcess, oxmgrInstallCommand, ownOptions, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
+import { installEnv, isDeprecatedPm2Fallback, launchdArguments, launchdJob, listsProcess, oxmgrInstallCommand, ownOptions, pickDaemonManager, PM2_DEPRECATION, startsAgain, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
@@ -73,14 +73,15 @@ const RESTART_NOTE = join(RECH_DIR, "restarting");
 const RESTART_MS = 45_000;
 export const noteRestart = (known: object): void => writeFileSync(RESTART_NOTE, JSON.stringify(known), { mode: 0o600 });
 export function restartNote(): unknown {
-  try { return JSON.parse(readFileSync(RESTART_NOTE, "utf8")); } catch { /* there is none */ }
+  // An old one is of a daemon that never came back, and others may have run since.
+  try { if (Date.now() - statSync(RESTART_NOTE).mtimeMs < 10 * 60_000) return JSON.parse(readFileSync(RESTART_NOTE, "utf8")); } catch { /* there is none */ }
 }
 export function endRestart(): void {
   try { unlinkSync(RESTART_NOTE); } catch { /* there is none */ }
 }
 /** Before a request to a daemon at `host`: waits while this machine's daemon restarts. Returns whether it did. */
 export async function waitForRestart(host: string): Promise<boolean> {
-  if (!isLoopback(host) && host !== "localhost") return false;
+  if (!isLoopback(host.replace(/^\[|\]$/g, "")) && host !== "localhost") return false;
   const isOn = () => { try { return Date.now() - statSync(RESTART_NOTE).mtimeMs < RESTART_MS; } catch { return false; } };
   let waited = 0;
   for (; isOn(); waited++) {
@@ -88,6 +89,13 @@ export async function waitForRestart(host: string): Promise<boolean> {
     await Bun.sleep(100);
   }
   return waited > 0;
+}
+
+/** Whether nothing has run, as the daemon was in its last moment (it says so) or gone (the helper then answers with a 502). */
+export async function wasRefused(answer: Response | (Error & { code?: string })): Promise<boolean> {
+  if (!(answer instanceof Response)) return ["ConnectionRefused", "ECONNREFUSED"].includes(answer.code ?? ""); // before and since Bun 1.4
+  if (answer.status === 502) return (await answer.clone().text()).includes("ECONNREFUSED");
+  return answer.status === 503 && (await answer.clone().json().catch(() => undefined))?.restarting === true;
 }
 
 type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
@@ -2150,7 +2158,7 @@ async function callServe(
   const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
-  await waitForRestart(host);
+  if (!webrtcTarget) await waitForRestart(host); // that one is a daemon elsewhere, behind this machine's bridge
   const doFetch = async (): Promise<Response> => {
     if (process.env.RECH_NO_CLIENT_DAEMON !== "1") {
       try {
@@ -2179,9 +2187,7 @@ async function callServe(
     });
   };
   const first = await doFetch().catch(error => error as Error & { code?: string });
-  const refused = first instanceof Response ? first.status === 502 && (await first.clone().text()).includes("ECONNREFUSED") : first.code === "ConnectionRefused";
-  // Refused, so nothing has run: the daemon began to restart after the look above.
-  const sent = refused && await waitForRestart(host) ? doFetch() : first instanceof Response ? Promise.resolve(first) : Promise.reject(first);
+  const sent = !webrtcTarget && await wasRefused(first) && await waitForRestart(host) ? doFetch() : first instanceof Response ? Promise.resolve(first) : Promise.reject(first);
   const res = await sent.catch(async (e) => {
     if (throwOnFailure) throw new Error("Cannot reach the rechrome daemon. Check that it is running.");
     console.error(`[rech] ${e.message}`);
@@ -2737,7 +2743,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       mkdirSync(dlDir, { recursive: true });
       hasFolder = true;
     } catch (e) { cannotSave(`the downloads into ${dlDir}`, e); }
-    for (const name of hasFolder ? files : []) {
+    for (const name of new Set(hasFolder ? files : [])) { // an older daemon names some twice, and has them once
       const service = serviceUrl(url, `files/${name}`);
       const get = async () => {
         const res = await fetch(service, { headers: { Authorization: `Bearer ${parseUrl(url).key}` } });
@@ -3195,23 +3201,34 @@ export function pm2WindowsAutostart(bin: string, install = false, run: RegistryR
 }
 
 /**
- * How this daemon has whatever started it start it again; undefined when that is nothing we know. It is not enough to
- * exit: oxmgr counts how often a process did, and after the tenth time leaves it stopped.
- * `startPpid` is the parent it was started by (it becomes 1 when that one is gone).
+ * How this daemon has whatever started it start it again, or why that can't be. It is not enough to exit: oxmgr counts
+ * how often a process did, and after the tenth time leaves it stopped. `run` comes back only to say that it failed.
+ * `startPpid` is the parent it was started by (it becomes 1 when that one is gone), `root` the folder of this package.
  */
-export async function supervisorRestart(startPpid: number): Promise<{ command: string; run: () => void } | undefined> {
+export async function supervisorRestart(startPpid: number, root: string): Promise<{ command: string; run: () => Promise<string> } | string> {
   // On Windows, oxmgr from 0.6 on ends every process the daemon started along with it: the sessions, and a Chrome that
   // they opened (#162).
-  if (IS_WINDOWS) return;
+  if (IS_WINDOWS) return "on Windows that could end the sessions and their Chrome, so restart it yourself";
   const by = (argv: string[]) => ({
     command: argv.join(" "),
-    run: () => Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true, env: managerEnv }).unref(),
+    run: async () => {
+      const child = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true, env: managerEnv });
+      child.unref();
+      const code = await child.exited;
+      return code ? `failed (exit code ${code})` : new Promise<never>(() => {});
+    },
   });
   const job = launchdJob(startPpid, process.env);
-  if (job) return by(["/bin/launchctl", "kickstart", "-k", `gui/${process.getuid!()}/${job}`]);
-  if (process.ppid !== startPpid) return;
-  for (const [id, bin] of [["oxmgr", findWorkingOxmgr()], ["pm2", Bun.which("pm2")]] as const)
+  if (job) {
+    const target = `gui/${process.getuid!()}/${job}`, asked = Bun.spawn(["/bin/launchctl", "print", target], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const starts = launchdArguments(await new Response(asked.stdout).text());
+    if (await asked.exited) return `launchctl knows no ${target}, so restart it yourself`;
+    if (!startsAgain(starts, root)) return `its LaunchAgent starts \`${starts.join(" ")}\`, and the command \`rech\` can be another program after an update. Put ${join(root, "rechrome-cli.mjs")} there instead (docs/macos-daemon.md), then load it again`;
+    return by(["/bin/launchctl", "kickstart", "-k", target]);
+  }
+  if (process.ppid === startPpid) for (const [id, bin] of [["oxmgr", findWorkingOxmgr()], ["pm2", Bun.which("pm2")]] as const)
     if (bin && listsProcess(id, await pmList({ id, bin }).catch(() => ""), PM_PROCESS_NAME, process.pid)) return by([bin, "restart", PM_PROCESS_NAME]);
+  return "it doesn't know what started it, so restart it yourself";
 }
 
 // Capture the process-manager's process list as text (oxmgr `list` / pm2 `jlist`).
@@ -4562,6 +4579,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   const pingManagement = () => fetch(serviceUrl(url, "ping"), {
     headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(2000),
   }).then(async r => r.ok && (await r.json()).multiListener === true).catch(() => false);
+  await waitForRestart(management.host);
   // The running daemon decides the scheme; the saved URL's is only the first guess.
   let running = false;
   for (const scheme of new Set([previous.protocol, tls ? "https" : "http"])) {
@@ -5487,6 +5505,7 @@ async function status(): Promise<void> {
     }
   }
   const parsed = parseUrl(url);
+  await waitForRestart(parsed.host);
   const ping = await fetch(serviceUrl(url), { signal: AbortSignal.timeout(2000) }).catch(() => null);
   // The authenticated /ping reports which listener answered, its bind, and the profiles it allows.
   const authProbeTimeout = AbortSignal.timeout(2000);
@@ -5652,6 +5671,7 @@ async function adminLinkCommand(opts: AdminLinkOptions): Promise<void> {
   console.log(`Open one of these once, in the browser you'll manage this machine from: the page keeps its own key and the link stops working${ttl ? ` (unopened, it expires ${fmtDate(grant.inviteExpiresAt)})` : ""}.`);
   console.log(`Access lasts ${grant.expiresAt ? `until ${fmtDay(grant.expiresAt)}` : "until revoked"}. See it: rech admin ls · stop it: rech admin revoke ${grant.label}`);
   // Is the daemon new enough to serve it, and is the socket up?
+  await waitForRestart(management.host);
   const ping = await fetch(serviceUrl(listenerUrl(management), "ping"), { headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(3000) })
     .then(r => r.ok ? r.json() : null, () => null) as { adminApi?: number } | null;
   if (!ping) console.log("\nThe rech daemon isn't running, so the link won't answer yet. Start it: rech serve daemon");

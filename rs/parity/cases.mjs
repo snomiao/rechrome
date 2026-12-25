@@ -238,7 +238,7 @@ native("answer: extension timeout, then it works", ["-s=s1", "open", "x.com"], w
 native("answer: extension timeout with a token", ["snapshot"], { env: { PARITY_URL: `http://127.0.0.1:{port}/?profile=p1#key=${KEY}&token=tok`, PARITY_STUB: stub({ "*": [ok("", timeout, 1)] }) } });
 native("answer: extension timeout, reload hint", ["snapshot"], withStub({ "*": [ok("", "Extension connection timeout; reload the Playwright extension\n", 1)] }));
 native("answer: downloads", ["screenshot"], {
-  ...withStub({ "*": [ok("saved\n", "", 0, { files: ["shots/a.png", "missing.png", "b c?.txt"] })] }, { "shots/a.png": { status: 200, raw: "PNG" }, "b c?.txt": { status: 200, raw: "text\n" } }),
+  ...withStub({ "*": [ok("saved\n", "", 0, { files: ["shots/a.png", "missing.png", "b c?.txt", "shots/a.png"] })] }, { "shots/a.png": { status: 200, raw: "PNG" }, "b c?.txt": { status: 200, raw: "text\n" } }),
   after: ["ls -A .rechrome .rechrome/output", "cat .rechrome/.gitignore .rechrome/README.md .rechrome/output/a.png", "find .rechrome -type f -perm -002 | sort"],
 });
 cases[cases.length - 1].env.PARITY_UMASK = "0";
