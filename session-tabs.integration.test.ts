@@ -43,6 +43,8 @@ const json = params.includes("--json");
 const alive = () => { try { process.kill(st.pid, 0); return true; } catch { return false; } };
 let tookBack = 0;
 if (cmd === "open" && operand?.includes("no-answer")) { out("### Error\nError: Extension connection timeout"); process.exit(1); }
+const silent = join(root, "no-answers"), left = existsSync(silent) ? Number(readFileSync(silent, "utf8")) : 0; // so many times, the extension does not answer
+if (cmd === "open" && left > 0) { writeFileSync(silent, String(left - 1)); process.stderr.write("Error: Extension connection timeout\n"); process.exit(1); }
 if (st?.pid && !alive()) { if (cmd === "open" && !JSON.parse(extension ?? "{}").fresh) tookBack = st.tabs.length; else st = null; rmSync(sock, { force: true }); }
 if (cmd === "close" && params.some(p => p !== "--raw" && p !== "--json")) { out("Unknown option"); process.exit(1); }
 if (cmd === "tab-list" && existsSync(join(root, "slow"))) Bun.sleepSync(7_000);
@@ -59,6 +61,7 @@ if (cmd === "open" && (!st || tookBack)) {
   appendFileSync(join(root, "pids"), browser.pid + "\n");
   if (modern) { st.pid = browser.pid; save(); }
   for (let i = 0; i < 200 && !existsSync(sock); i++) Bun.sleepSync(20);
+  if (operand?.includes("late")) { process.stderr.write("The browser '" + session + "' is not open, please run open first\n"); process.exit(1); } // it runs, but the command failed
   out("### Browser " + session + " opened"); out(list()); process.exit(0);
 }
 if (!st) { process.stderr.write("The browser '" + session + "' is not open, please run open first\n"); process.exit(1); }
@@ -375,6 +378,14 @@ test("options in front of the command: when it isn't certain what is meant, no t
     expect(other.stderr).toContain("write -s=<name>");
     expect(other.stdout).not.toContain("closed");
   }
+  // Nor does an `open` with a name rech can't read take over the default session's tab.
+  const before = h.cli().length;
+  for (const line of [["-s", "a", "open", "https://a.test"], ["open", "--session=a", "https://a.test"], ["-s=v1.2", "open", "https://a.test"], ["-s=", "open", "https://a.test"], ["close", "-s=v1.2"], ["--session=a", "close"], ["-s", "a", "tab-list"]]) {
+    const refused = await h.rech(...line);
+    expect([refused.code, refused.stderr.includes("Nothing was done.")]).toEqual([1, true]);
+  }
+  expect(h.cli().length).toBe(before);
+  expect(open()).toEqual(["https://default.test"]);
   for (const line of [["--raw", "--help", "close"], ["pw", "--help", "close"], ["pw", "close", "--help"]]) expect((await h.rech(...line)).stdout).toContain("Usage");
   await h.api("/run", { args: ["close", "--submit", "type"] });          // as an older client would send it
   await h.rech("close", "--all");
@@ -523,6 +534,78 @@ test("a session's process that is stopped before it can say why was not killed o
   h.kill(quiet);
   await h.until("the loss", () => ends().length === 4);
   expect(ends()[3]).toStartWith("process-gone: its process was killed or crashed");
+}, 60_000);
+
+test("a lost session: which close means that its old tabs are not wanted back (#184)", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  const lose = async (name: string, url = "https://form.test") => {
+    await h.rech(`-s=${name}`, "open", url);
+    const session = h.lastSession(), ends = h.daemonLog().split(`session ${session} ended: process-gone`).length;
+    h.kill(session);
+    await h.until("the loss", () => h.daemonLog().split(`session ${session} ended: process-gone`).length > ends);
+    return session;
+  };
+  // The client's own `close`, when the extension did not answer its first `open`, is not somebody's.
+  const retried = await lose("retried");
+  await writeFile(join(h.root, "no-answers"), "1");
+  const retry = await h.rech("-s=retried", "open");
+  expect(retry.stderr).toContain("retrying once with a fresh connection");
+  expect(retry.stderr).toContain("it has its tab back");
+  expect(h.tabsOf(retried)).toEqual(["https://form.test"]);
+
+  // Nor when the second try gets no answer either, and the user reloads the extension and opens again.
+  const twice = await lose("twice");
+  await writeFile(join(h.root, "no-answers"), "2");
+  const failed = await h.rech("-s=twice", "open");
+  expect([failed.code === 0, failed.stderr.includes("retrying once")]).toEqual([false, true]);
+  await Bun.sleep(300);
+  expect((await h.rech("-s=twice", "open")).stderr).toContain("it has its tab back");
+  expect(h.tabsOf(twice)).toEqual(["https://form.test"]);
+
+  // `session prune` is, like `close`.
+  const pruned = await lose("pruned");
+  await h.rech("session", "prune", "--idle", "0");
+  expect((await h.rech("-s=pruned", "open", "https://new.test")).stderr).not.toContain("back");
+  expect(h.tabsOf(pruned)).toEqual(["https://new.test"]);
+
+  // --keep-tabs after a `close`: they are wanted after all, and the open it recommends gives them back.
+  const kept = await lose("kept");
+  expect((await h.rech("-s=kept", "close")).code).toBe(0);
+  expect((await h.rech("-s=kept", "close", "--keep-tabs")).code).toBe(3);
+  expect((await h.rech("-s=kept", "open")).stderr).toContain("it has its tab back");
+  expect(h.tabsOf(kept)).toEqual(["https://form.test"]);
+
+  // It runs again, although the `open` failed: what is known about the loss no longer counts.
+  const runs = await lose("runs");
+  expect((await h.rech("-s=runs", "open", "https://late.test")).code).not.toBe(0);
+  const told = await h.rech("-s=runs", "close", "--keep-tabs");
+  expect([told.code, told.stderr.includes("was lost")]).toEqual([0, false]);
+  expect(h.browser().filter(l => l.session === runs).at(-1)!.opts).toMatchObject({ keep: true });
+}, 90_000);
+
+test("detach leaves the session's tabs to the user (#184)", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  await h.rech("-s=left", "open", "https://a.test");
+  const asked = () => h.browser().filter(l => l.session === h.lastSession()).map(l => l.opts);
+  for (const [i, line] of [["detach"], ["--raw", "detach"]].entries()) {
+    await h.rech("-s=left", ...line);
+    expect(asked()).toEqual(Array(i + 1).fill({ keep: true, skipVisible: false }));
+  }
+  // This one only prints something, so nothing changes.
+  await h.rech("-s=left", "detach", "--help");
+  expect(asked().length).toBe(2);
+}, 60_000);
+
+test("--keep-tabs when a lost session's time is up: its tab may still be open, and will close (#184)", async () => {
+  const h = await startHost({ RECH_TAB_GRACE: "1000" }, { modern: true, profiles: "*" });
+  await h.rech("-s=a", "open", "https://a.test");
+  const a = h.lastSession();
+  h.kill(a);
+  await h.until("the loss", () => h.daemonLog().includes(`session ${a} ended: process-gone`));
+  await Bun.sleep(1_100);
+  const late = await h.rech("-s=a", "close", "--keep-tabs");
+  expect(late.code).toBe(0);
+  expect(late.stderr).toMatch(/this session was lost at \S+ .*One that is still open closes once nobody looks at it/);
 }, 60_000);
 
 test("tabs that are to stay open: the extension is told, or keeps no list at all (#184)", async () => {
