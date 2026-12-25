@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { validateListeners, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, normalizePublicUrl, canonicalProfileKeys, resolveAllowedProfile, planProfileRemoval, type Listener, type ListenerConfig } from "./listeners.ts";
+import { validateListeners, authorizeProfileCommand, authorizeProfileRequest, canReadProfileFile, profileOutputPrefix, normalizePrefix, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, normalizePublicUrl, canonicalProfileKeys, resolveAllowedProfile, planProfileRemoval, type Listener, type ListenerConfig } from "./listeners.ts";
 
 test("normalizes prefixes and preserves them in credential-free API URLs", () => {
   for (const value of ["rechrome", "/rechrome", "/rechrome/"]) expect(normalizePrefix(value)).toBe("/rechrome/");
@@ -159,6 +159,7 @@ test("page eval is opt-in and preserves all scoped escape-route checks", () => {
     expect(() => authorizeProfileRequest(mode, request(["eval", "() => document.title"]))).toThrow(/Command is unavailable/);
   expect(authorizeProfileRequest(enabled, request(["eval", "() => document.title"]))).toBe("qa");
   expect(authorizeProfileRequest(enabled, request(["eval", "element => element.textContent", "e1"]))).toBe("qa");
+  expect(authorizeProfileCommand(enabled, request(["eval", "--wait", "none", "() => 1"])).args).toEqual(["eval", "() => 1", "--wait=none"]);
   for (const args of [
     ["run-code", "async page => {}"], ["cdp", "Emulation.setEmulatedMedia"], ["kill-all"],
     ["audio", "install", "https://example.test/live"], ["audio", "status"], ["audio", "feed"],

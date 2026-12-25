@@ -318,24 +318,31 @@ export function daemonSessionSockets(session: string, env: Record<string, string
   return [...new Set(out)];
 }
 
+/** No answer, but the request was sent: the command may have run, so it must not be sent again. */
+export class UnansweredError extends Error {
+  constructor(message: string, readonly timedOut = false) { super(message); }
+}
+
 /** One request/response over a cliDaemon socket (newline-delimited JSON). */
 export function socketRequest(path: string, method: string, params: unknown, timeoutMs = 30_000): Promise<{ result?: any; error?: string }> {
   return new Promise((resolve, reject) => {
     const sock = connect(path);
-    let buf = "";
-    const timer = setTimeout(() => { sock.destroy(); reject(new Error("timeout")); }, timeoutMs);
+    const chunks: string[] = [];
+    let sent = false;
+    const fail = (error: Error, timedOut = false) => { clearTimeout(timer); reject(sent ? new UnansweredError(error.message, timedOut) : error); };
+    const timer = setTimeout(() => { sock.destroy(); fail(new Error("timeout"), true); }, timeoutMs);
     sock.setEncoding("utf8"); // decode across chunk boundaries, not per chunk
-    sock.on("connect", () => sock.write(`${JSON.stringify({ id: 1, method, params })}\n`));
+    sock.on("connect", () => { sent = true; sock.write(`${JSON.stringify({ id: 1, method, params })}\n`); });
     sock.on("data", (d) => {
-      buf += d;
-      const nl = buf.indexOf("\n");
+      const nl = String(d).indexOf("\n");
+      chunks.push(nl < 0 ? String(d) : String(d).slice(0, nl));
       if (nl < 0) return;
       clearTimeout(timer);
       sock.destroy();
-      try { resolve(JSON.parse(buf.slice(0, nl))); } catch { reject(new Error("unreadable cliDaemon response")); }
+      try { resolve(JSON.parse(chunks.join(""))); } catch { fail(new Error("unreadable cliDaemon response")); }
     });
-    sock.on("error", (e) => { clearTimeout(timer); reject(e); });
-    sock.on("close", () => { clearTimeout(timer); reject(new Error("cliDaemon closed the connection")); });
+    sock.on("error", (e) => fail(e));
+    sock.on("close", () => fail(new Error("cliDaemon closed the connection")));
   });
 }
 

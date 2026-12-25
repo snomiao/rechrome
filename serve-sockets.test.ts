@@ -42,16 +42,16 @@ test("non-darwin preserves default socket selection and command environment", ()
   }
 });
 
-// Match every spawn whose argument array includes a namespaced CLI session.
+// Match every spawn of the CLI.
 // This deliberately checks each call site, not just the number of helper mentions.
 function cliSpawns(source: string): string[] {
   return [...source.matchAll(/Bun\.spawn\(\[[^\n]*\],\s*\{[\s\S]*?\n\s*\}\);/g)]
-    .map(m => m[0]).filter(s => s.split("\n")[0].includes("-s="));
+    .map(m => m[0]).filter(s => s.split("\n")[0].includes("...binArgs"));
 }
 function allUseHelper(source: string): boolean {
   const calls = cliSpawns(source);
-  // Four sites: the probe, the open check, file commands, and cliClose (every daemon-made close).
-  return calls.length >= 4 && calls.every(call => /env:\s*playwrightCliEnv\(/.test(call));
+  // Two sites: runCli (every command) and cliClose (every daemon-made close).
+  return calls.length === 2 && calls.every(call => /env:\s*playwrightCliEnv\(/.test(call));
 }
 
 test("every CLI spawn uses the shared environment; bypassing any site fails", () => {

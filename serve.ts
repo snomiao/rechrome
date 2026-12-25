@@ -12,7 +12,8 @@ import { createConnection } from "node:net";
 import { windowsSessionWarning } from "./daemon-manager.ts";
 import { createHash, randomBytes, X509Certificate } from "crypto";
 import { mkdirSync, lstatSync, statSync, chmodSync, unlinkSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
-import { join, resolve, relative, isAbsolute, sep } from "path";
+import { basename, join, resolve, relative, isAbsolute, sep } from "path";
+import { createRequire } from "node:module";
 import { tmpdir, hostname } from "os";
 import {
   log,
@@ -40,7 +41,7 @@ import {
   openExtensionPage,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
@@ -330,6 +331,60 @@ function sessionAnswers(session: string): Promise<boolean> {
     socket.once("error", () => finish(false));
     socket.setTimeout(1000, () => finish(false));
   }), Promise.resolve(false));
+}
+
+type CommandResult = { status: number; stdout: string; stderr: string; timedOut?: boolean };
+const commandTimedOut = (timeoutMs: number): CommandResult => ({ status: 1, stdout: "", stderr: `Command timed out after ${timeoutMs / 1000}s\n`, timedOut: true });
+
+/** Starts the CLI for one command: PLAYWRIGHT_CLI, which daemonInstall bakes into the daemon's environment, or the one found here. */
+async function runCli(args: string[], cwd: string, timeoutMs: number, env: Record<string, string> = {}): Promise<CommandResult> {
+  const [bin, ...binArgs] = playwrightCliArgv();
+  const proc = Bun.spawn([bin!, ...binArgs, ...args], {
+    cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
+    env: playwrightCliEnv(env),
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>(done => { timer = setTimeout(() => { proc.kill(); done(undefined); }, timeoutMs); });
+  try {
+    const out = await Promise.race([Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]), late]);
+    return out ? { status: out[0], stdout: out[1], stderr: out[2] } : commandTimedOut(timeoutMs);
+  } finally { clearTimeout(timer); }
+}
+
+type SessionRequest = { session?: string; args: Record<string, unknown>; raw: boolean; json: boolean };
+
+/** The CLI's own reading of a command line that goes to an open session (`sessionRequest` in its program.ts). */
+type ReadCommand = (argv: string[]) => SessionRequest | undefined;
+let readCommand: ReadCommand | undefined;
+export function loadReadCommand(entry = playwrightCliArgv().at(-1)!): ReadCommand | undefined {
+  if (basename(entry) !== "playwright-cli.js") return; // somebody's own PLAYWRIGHT_CLI
+  try {
+    const { sessionRequest } = createRequire(entry)("playwright-core/lib/tools/cli-client/program");
+    sessionRequest([]); // reads its list of commands now: an update of the files must not mix two versions
+    return sessionRequest;
+  } catch (error) { log(`every command starts the CLI: ${error instanceof Error ? error.message.split("\n")[0] : error}`); }
+}
+
+/**
+ * Sends a command to its session's process, as the CLI would. Starting the CLI for it takes 0.1 s on a quiet computer,
+ * but seconds on a busy one. Undefined when nothing was sent and the CLI has to run: for its own commands (open, close,
+ * …), for a session that isn't open, and for a mistake, which it explains.
+ */
+export async function runOnSession(args: string[], session: string, cwd: string, timeoutMs: number, read = readCommand): Promise<CommandResult | undefined> {
+  let request: SessionRequest | undefined;
+  try { request = read?.(args); } catch { return; }
+  if (request?.session !== session) return;
+  const params = { args: request.args, cwd: realpathSync(cwd), raw: request.raw, json: request.json };
+  for (const path of new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)])) {
+    try {
+      const { error, result } = await socketRequest(path, "run", params, timeoutMs);
+      return error === undefined ? { status: result?.isError ? 1 : 0, stdout: `${result?.text}\n`, stderr: "" } : { status: 1, stdout: "", stderr: `${error}\n` };
+    } catch (error) {
+      if (!(error instanceof UnansweredError)) continue; // nobody listens there any more
+      return error.timedOut ? commandTimedOut(timeoutMs) : { status: 1, stdout: "", stderr: "Session closed\n" };
+    }
+  }
 }
 
 /** The CLI's `close` for one session, awaited (with a cap) so the reaper goes one at a time. */
@@ -704,6 +759,7 @@ export async function serve() {
   // The version this process runs, read once: after an update the package on disk is newer, but
   // this daemon goes on running what it started with until it is restarted.
   const ownVersion = rechromeVersion();
+  readCommand = loadReadCommand();
   let windowsSessionError: string | undefined;
   let windowsSession = await inspectWindowsSession().catch(error => {
     windowsSessionError = error.message;
@@ -885,7 +941,6 @@ export async function serve() {
   // Why sessions end (#184): each session's process is asked to say so, and it goes into the log.
   // The last end of a session is also told to whoever uses its name next.
   const watches = new Map<string, SessionWatch | "starting">();
-  /** `closed`: `rech close` came after it was lost, so its next `open` starts without the old tabs. */
   // Sessions whose process is being stopped right now. It normally says why it ends; one that hangs is killed and can't.
   const stopping = new Map<string, { detail: string; tabsLeft: boolean }>();
   const whileStopping = async <T>(session: string, by: { detail: string; tabsLeft: boolean }, stop: () => Promise<T>): Promise<T> => {
@@ -893,6 +948,7 @@ export async function serve() {
     // The news of its end may come a moment after the command that ended it.
     try { return await stop(); } finally { setTimeout(() => { if (stopping.get(session) === by) stopping.delete(session); }, 5_000); }
   };
+  /** `closed`: `rech close` came after it was lost, so its next `open` starts without the old tabs. */
   type EndedSession = SessionEnd & { at: number; graceMs?: number; closed?: boolean };
   const endedSessions = new Map<string, EndedSession>();
   const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB");
@@ -1250,17 +1306,9 @@ export async function serve() {
         const target = [...recentSessions.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
         if (!target)
           return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem, ...versionFields(ownVersion) });
-        const [pbin, ...pbinArgs] = playwrightCliArgv();
-        const probe = Bun.spawn([pbin, ...pbinArgs, "tab-list", `-s=${target}`], {
-          cwd: workDir, stdin: "ignore", stdout: "ignore", stderr: "ignore",
-          windowsHide: true,
-          env: playwrightCliEnv(),
-        });
-        const probeStatus = await Promise.race([
-          probe.exited,
-          new Promise<number>((r) => setTimeout(() => { probe.kill(); r(-1); }, 5000)),
-        ]);
-        const healthy = probeStatus !== -1;
+        const probe = ["tab-list", `-s=${target}`];
+        const { timedOut } = await runOnSession(probe, target, workDir, 5000) ?? await runCli(probe, workDir, 5000);
+        const healthy = !timedOut;
         return Response.json({
           ok: healthy, bind: listenHost, relay: healthy ? "healthy" : "degraded",
           consecutiveTimeouts, degraded: degraded || !healthy, chromeAccessProblem, ...versionFields(ownVersion),
@@ -1422,10 +1470,6 @@ export async function serve() {
       // starts afresh (an `open` makes a new one) instead of racing the close.
       const closing = ending.get(namespacedSession);
       if (closing) { log(`session ${namespacedSession} is being closed; the command waits for that`); await closing; }
-
-      // daemonInstall bakes PLAYWRIGHT_CLI into the daemon env; resolvePlaywrightCli() is the
-      // fallback for a standalone `serve` (it re-runs the same env > fork > @playwright/cli > legacy chain).
-      const [bin, ...binArgs] = playwrightCliArgv();
 
       if (filteredArgs.length === 0) {
         filteredArgs.push("--help");
@@ -1677,29 +1721,15 @@ export async function serve() {
           // Without an answer the CLI's `open` ends the session and starts over. On a busy computer a session
           // that is fine can take longer than 5 s, so one whose process is known to run gets more time.
           const running = watches.has(namespacedSession), patience = running ? 20_000 : 5_000;
-          const listProc = Bun.spawn([bin, ...binArgs, "tab-list", `-s=${namespacedSession}`], {
-            cwd: runWorkDir,
-            stdin: "ignore",
-            stdout: "pipe",
-            stderr: "pipe",
-            windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
-            env: playwrightCliEnv(),
-          });
-          const [listStatus, listOut] = await Promise.race([
-            Promise.all([listProc.exited, new Response(listProc.stdout).text()]),
-            new Promise<[number, string]>((resolve) =>
-              setTimeout(() => {
-                if (listProc.exitCode === null && running) log(`session ${namespacedSession} is running but did not list its tabs in ${patience / 1000}s; starting its browser again`);
-                listProc.kill(); resolve([1, ""]);
-              }, patience)
-            ),
-          ]);
-          if (listStatus === 0 && listOut.trim()) {
+          const tabList = ["tab-list", `-s=${namespacedSession}`];
+          const list = readCommand ? await runOnSession(tabList, namespacedSession, runWorkDir, patience) : await runCli(tabList, runWorkDir, patience);
+          if (list?.timedOut && running) log(`session ${namespacedSession} is running but did not list its tabs in ${patience / 1000}s; starting its browser again`);
+          if (list?.status === 0 && list.stdout.trim()) {
             if (isOpenNoUrl) {
               log(`session ${namespacedSession} already has tabs, returning tab-list hint`);
               return Response.json({
                 status: 0,
-                stdout: listOut,
+                stdout: list.stdout,
                 stderr: `[rech] session "${namespacedSession}" already has open tabs:\n`,
                 files: [],
                 existingSession: true,
@@ -1728,18 +1758,12 @@ export async function serve() {
           ? { PLAYWRIGHT_MCP_EXTENSION: "1" }
           : {}),
       };
+      const runCommand = async (args: string[], timeoutMs: number) =>
+        await runOnSession(args, namespacedSession, runWorkDir, timeoutMs) ?? await runCli(args, runWorkDir, timeoutMs, childEnv);
       const runFileCommand = async (uploadArgs: string[]) => {
-        const child = Bun.spawn([bin, ...binArgs, ...uploadArgs, `-s=${namespacedSession}`], {
-          cwd: runWorkDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, env: playwrightCliEnv(childEnv),
-        });
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const result = Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-          const [status, stdout, stderr] = await Promise.race([result, new Promise<never>((_, reject) => {
-            timer = setTimeout(() => { child.kill(); reject(new Error("Upload command timed out")); }, 60_000);
-          })]);
-          return { status, stdout, stderr };
-        } finally { clearTimeout(timer); }
+        const { timedOut, ...result } = await runCommand([...uploadArgs, `-s=${namespacedSession}`], 60_000);
+        if (timedOut) throw new Error("Upload command timed out");
+        return result;
       };
       if (editor?.command === "paste") return Response.json({ ...await pasteIntoPage(editor, runFileCommand), files: [] });
       if (filteredArgs[0] === "upload") {
@@ -1834,37 +1858,10 @@ export async function serve() {
       const runStartedAt = Date.now(); // downloads must be newer than this
       const sessionOption = `-s=${namespacedSession}`;
       const cliArgs = filteredArgs.includes("--") ? [sessionOption, ...filteredArgs] : [...filteredArgs, sessionOption];
-      const proc = Bun.spawn([bin, ...binArgs, ...cliArgs], {
-        cwd: runWorkDir,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-        windowsHide: true, // hide the CLI child's console; the user's Chrome (a GUI grandchild) stays visible
-        env: playwrightCliEnv(childEnv),
-      });
-      if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => proc.exited);
-
-      const TIMEOUT = 60_000;
-      let timedOut = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          proc.kill();
-          reject(new Error("timeout"));
-        }, TIMEOUT);
-      });
-      let [status, stdout, rawStderr] = await Promise.race([
-        Promise.all([
-          proc.exited,
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-        ]),
-        timeout.then(() => [1, "", ""] as [number, string, string]),
-      ]).catch(
-        () => [1, "", `Command timed out after ${TIMEOUT / 1000}s\n`] as [number, string, string],
-      ) as [number, string, string];
-      clearTimeout(timer);
+      const answer = runCommand(cliArgs, 60_000);
+      if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => answer.catch(() => {}));
+      const { stderr: rawStderr, timedOut, ...ran } = await answer;
+      let { status, stdout } = ran;
 
       const configuredHandshakeTimeout = Number(childEnv.PWMCP_TEST_CONNECTION_TIMEOUT);
       const handshakeTimeoutMs = Number.isFinite(configuredHandshakeTimeout) && configuredHandshakeTimeout > 0

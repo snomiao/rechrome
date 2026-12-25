@@ -164,7 +164,7 @@ const scopedOptions: Record<string, {booleans?: string[]; strings?: string[]}> =
   "fill-secret":{booleans:["submit","totp"],strings:["allow-domain"]},
   "read-secret":{strings:["allow-domain"]}, "read-cookie":{strings:["allow-domain"]},
   "read-storage":{strings:["allow-domain","goto"]}, "read-headers":{strings:["allow-domain","seconds","goto"]},
-  network:{booleans:["json"]}, close:{booleans:["keep-tabs"]}, record:{strings:["seconds","max-seconds","fps","quality","filename","format"]},
+  network:{booleans:["json"]}, close:{booleans:["keep-tabs"]}, eval:{strings:["wait"]}, record:{strings:["seconds","max-seconds","fps","quality","filename","format"]},
 };
 const internal = new Set(["record","upload","fill-secret","read-secret","read-cookie","read-storage","read-headers","network"]);
 

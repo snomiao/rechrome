@@ -105,7 +105,7 @@ rech profile               # all Chrome profiles and connection state
 rech open https://example.com
 rech screenshot                              # saved to <project>/.rechrome/output/
 rech tab-list
-rech eval "() => document.title"
+rech eval "() => document.title" --wait none               # a script that only reads: no waiting afterwards
 rech --profile work@example.com open https://example.com   # another registered profile
 rech --isolate open https://accounts.example.com           # throwaway session per command
 rech --isolate=login open https://accounts.example.com     # named isolated session (reused)
@@ -118,6 +118,8 @@ rech session leftovers                                     # tabs rech opened th
 
 - Any [playwright-cli](https://github.com/snomiao/playwright-cli) command works after `rech` (`rech pw --help` lists them all).
 - When a command or flag clashes with rechrome's own (`status`, `--version`), prefix with `rech pw`, `rech playwright`, or `rech --` to forward verbatim: `rech --version` prints rechrome's version, `rech pw --version` prints playwright-cli's.
+- `eval` and `run-code` wait 1 s for what the script set off, and longer for its requests or a navigation, so that the next command finds the page ready. `--wait none` answers at once.
+- A command that fails exits with 1, also when your script throws.
 - `tabs` and `list` alias `tab-list`. `open`, `goto`, and `tab-new` add `https://` automatically (or `http://` for `localhost`, `127.*`, and `[::1]`).
 - Saved files (`screenshot`, `snapshot`, downloads, recordings) land in `<project>/.rechrome/output/`. Each project's `<project>/.rechrome/` folder git-ignores itself.
 
