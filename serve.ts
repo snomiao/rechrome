@@ -41,7 +41,7 @@ import {
   openExtensionPage,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, ownFilesOf, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { watch as watchUpdates } from "./updates.mjs";
@@ -133,8 +133,12 @@ const secretMasker = new SecretMasker();
 const TEXT_OUTPUT = /\.(?:ya?ml|json|md|txt|log)$/i;
 // /run commands in flight, with the (real) output dir each writes to once known. A snapshot file
 // exists on disk before its command has checked it for password values, so a text download waits
-// until no command writing to its directory is in flight.
+// for the commands in flight that may have written it.
 const runsInFlight = new Map<Promise<void>, string | undefined>();
+// Files that a finished command checked, and that only its session writes: they don't wait for the
+// others. Real path → the file as it was then (stampOf); one that has changed since waits again.
+const checkedFiles = new Map<string, string>();
+const stampOf = (path: string) => { try { const s = statSync(path, { bigint: true }); return `${s.ino} ${s.size} ${s.mtimeNs}`; } catch { return ""; } };
 // Only the CLI's own artifacts are ever scrubbed or deleted, never a file a page merely names.
 const CLI_TEXT_ARTIFACT = /(^|\/)\.playwright-cli(-multi-tab)?\/[^/]+\.(?:ya?ml|json|md|txt|log)$/;
 // Artifacts that could not be checked AND could not be deleted: never served.
@@ -1275,12 +1279,16 @@ export async function serve() {
           }));
         }
         if (TEXT_OUTPUT.test(real)) {
-          const busy = () => [...runsInFlight].filter(([, dir]) => !dir || real.startsWith(dir + sep)).map(([p]) => p);
-          for (let pending = busy(); pending.length; pending = busy()) await Promise.all(pending); // re-check: new runs may start
-          // Synchronous from the last check on: no await, so no new run can start and write here.
-          if (deniedFiles.has(real)) return new Response("Forbidden", { status: 403 });
-          if (!existsSync(real)) return new Response("Not found", { status: 404 }); // withheld
-          return new Response(maskPasswordLines(secretMasker.mask(readFileSync(real, "utf8"))));
+          for (;;) {
+            const stamp = stampOf(real);
+            if (!stamp) return new Response("Not found", { status: 404 }); // withheld
+            if (checkedFiles.get(real) !== stamp) await Promise.all([...runsInFlight].filter(([, dir]) => !dir || real.startsWith(dir + sep)).map(([p]) => p));
+            if (deniedFiles.has(real)) return new Response("Forbidden", { status: 403 });
+            const text = existsSync(real) ? readFileSync(real, "utf8") : "";
+            // Written since the look at it: by one of those, which has checked it now, or by a new one, which has yet to.
+            if (stampOf(real) !== stamp) continue;
+            return new Response(maskPasswordLines(secretMasker.mask(text)));
+          }
         }
         return new Response(f);
       }
@@ -2019,6 +2027,7 @@ export async function serve() {
       // can't be checked or scrubbed is deleted, or, failing that, never served.
       // The command's own --filename targets count even when the output doesn't name them.
       const ownTargets = ownFilenames.filter(n => isUnderDir(runWorkDir, n) && existsSync(join(runWorkDir, n)));
+      const checked = new Map<string, string>(); // as checkedFiles
       if (snapshotOut || secretMasker.active) for (const f of [...new Set([...outputFiles, ...ownTargets])]) {
         const ownFile = ownFilenames.some(n => resolve(runWorkDir, n) === resolve(runWorkDir, f));
         if (!ownFile && !CLI_TEXT_ARTIFACT.test(f.replaceAll("\\", "/"))) continue;
@@ -2029,17 +2038,25 @@ export async function serve() {
         try {
           // Unchecked: withhold every snapshot file, and anything the command was told to write.
           if (withheld && (ownFile || /\.ya?ml$/i.test(f))) throw new Error("withheld");
+          const stamp = stampOf(path);
           // Text vs binary by content, not name: `snapshot --filename=x.png` writes text.
           const bytes = new Uint8Array(await file(path).arrayBuffer());
           if (bytes.subarray(0, 8192).includes(0)) continue; // binary (e.g. a screenshot)
           const text = new TextDecoder().decode(bytes);
           const masked = maskPasswordLines(secretMasker.mask(text));
           if (masked !== text) await Bun.write(path, masked);
+          if (snapshotOut) checked.set(realpathSync(path), masked === text ? stamp : stampOf(path));
         } catch {
           try { unlinkSync(path); } catch { try { deniedFiles.add(realpathSync(path)); } catch {} }
           if (outputFiles.includes(f)) outputFiles.splice(outputFiles.indexOf(f), 1);
         }
       }
+
+      // With another command in flight in this session, the file may be that one's.
+      if (checked.size && (sessionBusy.get(namespacedSession) ?? 0) <= 1) {
+        for (const real of await ownFilesOf({ socketRoot: tmpSocketRoot(), session: namespacedSession }, [...checked.keys()])) checkedFiles.set(real, checked.get(real)!);
+      }
+      while (checkedFiles.size > 1000) checkedFiles.delete(checkedFiles.keys().next().value!);
 
       const rebrand = (s: string) => s.replaceAll("npx playwright-cli", "rech");
       return Response.json({
@@ -2251,8 +2268,8 @@ export async function serve() {
     async fetch(req, server) {
       // Bun's default idle limit is 10 s. Bun 1.4 does not apply it to a POST with a body, but don't
       // rely on that: a /run can take longer (`record --seconds 60`, a slow page). Allow it longer
-      // than the client waits (70 s + a recording's length).
-      if (req.method === "POST") server.timeout(req, RUN_IDLE_SECONDS);
+      // than the client waits (70 s + a recording's length). A text file may wait for commands in flight.
+      if (req.method === "POST" || req.url.includes("/files/")) server.timeout(req, RUN_IDLE_SECONDS);
       const listener = policies.get(listenerAddress(initial));
       if (!listener) return new Response("Listener removed", { status: 403 });
       return handle(req, listener, () => `${req.headers.get("x-forwarded-for") || server.requestIP(req)?.address || "unknown"}`, () => server.requestIP(req)?.address);

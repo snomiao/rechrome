@@ -1,7 +1,7 @@
 // The daemon sends commands to a session's process itself instead of starting the CLI for each (runOnSession in
 // serve.ts). Both must send the same request, print the same and exit the same. Needs vendor/ (bun install).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
 import { loadReadCommand, runOnSession } from "./serve.ts";
@@ -14,7 +14,7 @@ const { commands } = JSON.parse(readFileSync(join(dirname(CLI), "node_modules", 
 let root: string;
 const servers: Server[] = [];
 const savedDir = process.env.PLAYWRIGHT_DAEMON_SESSION_DIR;
-type Answer = (params: any) => object | undefined;
+type Answer = (params: any) => object | undefined | Promise<object | undefined>;
 
 beforeAll(() => {
   root = realpathSync(mkdtempSync("/tmp/ros-")); // short: a socket's path has to fit 104 bytes on macOS
@@ -31,17 +31,16 @@ afterAll(() => {
 /** A stand-in for a session's process: keeps what it is sent, and hangs up when `answer` has nothing. */
 async function session(name: string) {
   const socketPath = join(root, `${name}.sock`), sent: any[] = [];
-  const self = { answer: (() => ({ result: { text: "### Result\ndone", isError: false } })) as Answer };
+  const self = { answer: (() => ({ result: { text: "### Result\ndone", isError: false } })) as Answer, own: new Set<string>() };
   const server = createServer(socket => {
     let text = "";
     socket.on("error", () => {});
-    socket.on("data", chunk => {
+    socket.on("data", async chunk => {
       text += chunk;
       if (!text.endsWith("\n")) return;
       const { id, method, params } = JSON.parse(text);
-      if (method !== "run") return void socket.write(`${JSON.stringify({ id, error: `Error: Unknown method: ${method}` })}\n`);
-      sent.push(params);
-      const reply = self.answer(params);
+      if (method === "run") sent.push(params);
+      const reply = method === "run" ? await self.answer(params) : method === "wrote" ? { result: params.files.filter((f: string) => self.own.has(f)) } : { error: `Unknown method: ${method}` };
       if (reply) socket.write(`${JSON.stringify({ id, ...reply })}\n`); else socket.end();
     });
   });
@@ -132,61 +131,130 @@ test("a command is never sent twice: when no answer comes in time, that is the r
   expect(lane.sent).toHaveLength(1);
 });
 
-test("a daemon answers for an open session without starting the CLI: result, failure, masking, the open check", async () => {
-  const home = join(root, "h"), sockets = join(home, "s"), started = join(home, "started.log");
+/** A real daemon in a home of its own, whose CLI notes every start. */
+async function startDaemon(name: string) {
+  const home = join(root, name), started = join(home, "started.log");
   for (const dir of [".rechrome", "secret-rules", "s", "cli", "d/0123456789abcdef"]) mkdirSync(join(home, dir), { recursive: true, mode: 0o700 });
-  for (const name of MODULES) copyFileSync(join(import.meta.dir, name), join(home, name));
+  for (const file of MODULES) copyFileSync(join(import.meta.dir, file), join(home, file));
   symlinkSync(join(import.meta.dir, "node_modules"), join(home, "node_modules"), "junction");
-  // The CLI, but it says that it was started.
   symlinkSync(join(dirname(CLI), "node_modules"), join(home, "cli", "node_modules"), "junction");
   writeFileSync(join(home, "cli", "playwright-cli.js"), `require("fs").appendFileSync(${JSON.stringify(started)}, process.argv.slice(2).join(" ") + "\\n");\nrequire(${JSON.stringify(CLI)});\n`);
   writeFileSync(started, "");
   writeFileSync(join(home, ".rechrome", "profiles.json"), JSON.stringify({ qa: { profileDir: "QA", extensionId: "a".repeat(32), token: "test-token" } }));
-  const key = "r".repeat(24);
-  const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = reserve.port!;
+  const key = "r".repeat(24), headers = { Authorization: `Bearer ${key}` };
+  const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), base = `http://127.0.0.1:${reserve.port}`;
+  const env = { HOME: home, USERPROFILE: home, PLAYWRIGHT_SOCKETS_DIR: join(home, "s"), PLAYWRIGHT_DAEMON_SESSION_DIR: join(home, "d"), PLAYWRIGHT_CLI: `node ${join(home, "cli", "playwright-cli.js")}`, RECHROME_URL: base.replace("//", `//${key}@`) + "/" };
   reserve.stop(true);
-  const daemon = Bun.spawn([process.execPath, join(home, "rechrome.ts"), "serve"], {
+  const proc = Bun.spawn([process.execPath, join(home, "rechrome.ts"), "serve"], {
     // The developer's own settings (.env.local, loaded by other test files) must not leak in.
-    cwd: home, env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PLAYWRIGHT_") && !k.startsWith("RECH"))), HOME: home, USERPROFILE: home, PLAYWRIGHT_SOCKETS_DIR: sockets, PLAYWRIGHT_DAEMON_SESSION_DIR: join(home, "d"), PLAYWRIGHT_CLI: `node ${join(home, "cli", "playwright-cli.js")}`, RECHROME_URL: `http://${key}@127.0.0.1:${port}/` },
-    stdin: "ignore", stdout: "ignore", stderr: "ignore",
+    cwd: home, env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PLAYWRIGHT_") && !k.startsWith("RECH"))), ...env }, stdin: "ignore", stdout: "ignore", stderr: "ignore",
   });
-  const run = async (...args: string[]) => (await fetch(`http://127.0.0.1:${port}/run`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ identity: { key: "/worktree", profile: "qa" }, args, env: { PLAYWRIGHT_MCP_PROFILE_DIRECTORY: "qa", PLAYWRIGHT_MCP_EXTENSION_ID: "a".repeat(32), PLAYWRIGHT_MCP_EXTENSION_TOKEN: "test-token" } }) })).json() as Promise<{ status: number; stdout: string; stderr: string; existingSession?: boolean }>;
-  try {
-    for (let i = 0; i < 100 && !(await fetch(`http://127.0.0.1:${port}/ping`, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.ok).catch(() => false)); i++) await Bun.sleep(100);
-    // Not open yet: the CLI says so.
-    const closed = await run("-s=x", "tab-list");
-    expect(closed.status).toBe(1);
-    const name = closed.stderr.concat(closed.stdout).match(/browser '([0-9a-f]{8}-x)' is not open/)![1]!;
-    expect(readFileSync(started, "utf8")).toBe(`tab-list -s=${name}\n`);
-    writeFileSync(started, "");
+  for (let i = 0; i < 100 && !(await fetch(`${base}/ping`, { headers }).then(r => r.ok).catch(() => false)); i++) await Bun.sleep(100);
+  const run = async (...args: string[]) => (await fetch(`${base}/run`, { method: "POST", headers, body: JSON.stringify({ identity: { key: "/worktree", profile: "qa" }, args, env: { PLAYWRIGHT_MCP_PROFILE_DIRECTORY: "qa", PLAYWRIGHT_MCP_EXTENSION_ID: "a".repeat(32), PLAYWRIGHT_MCP_EXTENSION_TOKEN: "test-token" } }) })).json() as Promise<{ status: number; stdout: string; stderr: string; files: string[]; existingSession?: boolean }>;
+  return {
+    run, proc,
+    get: async (file: string) => (await fetch(`${base}/files/${file}`, { headers })).text(),
+    startsOfCli: () => { const text = readFileSync(started, "utf8"); writeFileSync(started, ""); return text; },
+    /** Opens a stand-in for the browser of `rech -s=<name>`, known to this daemon. */
+    async open(name: string) {
+      const { stdout, stderr } = await run(`-s=${name}`, "tab-list"); // not open yet: the CLI says so, with the daemon's name for it
+      const full = `${stdout}${stderr}`.match(/browser '([0-9a-f]{8}-\w+)' is not open/)![1]!;
+      const lane = await session(full);
+      copyFileSync(join(root, "d", "0123456789abcdef", `${full}.session`), join(home, "d", "0123456789abcdef", `${full}.session`));
+      return lane;
+    },
+    [Symbol.asyncDispose]: async () => { proc.kill(); await proc.exited; },
+  };
+}
 
-    const lane = await session(name);
-    copyFileSync(join(root, "d", "0123456789abcdef", `${name}.session`), join(home, "d", "0123456789abcdef", `${name}.session`));
-    lane.answer = ({ args }) => {
-      const [command, value] = args._;
-      if (command === "tab-list") return text("### Result\n- 0: (current) [Title](https://a.test/)");
-      if (command === "run-code" && !String(value).includes("boom")) return text(JSON.stringify({ result: JSON.stringify({ values: ["hunter2-secret"], failedFrames: 0 }) })); // the scan for password fields
-      if (command === "run-code") return text("### Error\nError: boom", true);
-      if (command === "snapshot") return text("### Snapshot\n```yaml\n- textbox \"Password\" [ref=e1]: hunter2-secret\n```");
-      return text("### Result\n42");
-    };
-    expect(await run("-s=x", "eval", "() => 42", "--wait=none")).toMatchObject({ status: 0, stdout: "### Result\n42\n", stderr: "" });
-    expect(lane.sent.at(-1)).toMatchObject({ args: { _: ["eval", "() => 42"], wait: "none" }, raw: false, json: false });
-    expect(await run("-s=x", "run-code", "async page => { throw new Error('boom') }")).toMatchObject({ status: 1, stdout: "### Error\nError: boom\n" });
-    const shown = await run("-s=x", "snapshot");
-    expect(shown.status).toBe(0);
-    expect(shown.stdout).toContain("Password");
-    expect(shown.stdout).not.toContain("hunter2");
-    // `open` without an address on an open session lists its tabs.
-    expect(await run("-s=x", "open")).toMatchObject({ status: 0, existingSession: true, stdout: "### Result\n- 0: (current) [Title](https://a.test/)\n" });
-    expect(readFileSync(started, "utf8")).toBe("");
-    // What the CLI has to explain, it still explains.
-    const wrong = await run("-s=x", "click", "e1", "--bogus");
-    expect(wrong.status).toBe(1);
-    expect(wrong.stderr + wrong.stdout).toContain("--bogus");
-    expect(readFileSync(started, "utf8")).toBe(`click e1 --bogus -s=${name}\n`);
-  } finally {
-    daemon.kill();
-    await daemon.exited;
-  }
+const NO_PASSWORDS = text(JSON.stringify({ result: JSON.stringify({ values: [], failedFrames: 0 }) }));
+
+test("a daemon answers for an open session without starting the CLI: result, failure, masking, the open check", async () => {
+  await using daemon = await startDaemon("h");
+  const { run } = daemon;
+  const lane = await daemon.open("x");
+  const name = lane.s.slice(3);
+  expect(daemon.startsOfCli()).toBe(`tab-list -s=${name}\n`);
+  lane.answer = ({ args }) => {
+    const [command, value] = args._;
+    if (command === "tab-list") return text("### Result\n- 0: (current) [Title](https://a.test/)");
+    if (command === "run-code" && !String(value).includes("boom")) return text(JSON.stringify({ result: JSON.stringify({ values: ["hunter2-secret"], failedFrames: 0 }) })); // the scan for password fields
+    if (command === "run-code") return text("### Error\nError: boom", true);
+    if (command === "snapshot") return text("### Snapshot\n```yaml\n- textbox \"Password\" [ref=e1]: hunter2-secret\n```");
+    return text("### Result\n42");
+  };
+  expect(await run("-s=x", "eval", "() => 42", "--wait=none")).toMatchObject({ status: 0, stdout: "### Result\n42\n", stderr: "" });
+  expect(lane.sent.at(-1)).toMatchObject({ args: { _: ["eval", "() => 42"], wait: "none" }, raw: false, json: false });
+  expect(await run("-s=x", "run-code", "async page => { throw new Error('boom') }")).toMatchObject({ status: 1, stdout: "### Error\nError: boom\n" });
+  lane.sent.length = 0;
+  const shown = await run("-s=x", "snapshot");
+  expect(shown.status).toBe(0);
+  expect(shown.stdout).toContain("Password");
+  expect(shown.stdout).not.toContain("hunter2");
+  // The scan only reads: it doesn't wait for the page to settle.
+  expect(lane.sent.map(p => [p.args._[0], p.wait])).toEqual([["snapshot", undefined], ["run-code", "none"]]);
+  // `open` without an address on an open session lists its tabs.
+  expect(await run("-s=x", "open")).toMatchObject({ status: 0, existingSession: true, stdout: "### Result\n- 0: (current) [Title](https://a.test/)\n" });
+  expect(daemon.startsOfCli()).toBe("");
+  // What the CLI has to explain, it still explains.
+  const wrong = await run("-s=x", "click", "e1", "--bogus");
+  expect(wrong.status).toBe(1);
+  expect(wrong.stderr + wrong.stdout).toContain("--bogus");
+  expect(daemon.startsOfCli()).toBe(`click e1 --bogus -s=${name}\n`);
+}, 60_000);
+
+test("a snapshot file comes at once while other sessions work, unless one of them may have written it", async () => {
+  await using daemon = await startDaemon("f");
+  const [mine, other] = [await daemon.open("mine"), await daemon.open("other")];
+  let folder = "";
+  const write = (cwd: string, file: string, body: string) => { folder = join(cwd, ".playwright-cli"); mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, file), body); };
+  let n = 0;
+  mine.answer = ({ args, cwd }) => {
+    if (args._[0] === "run-code") return NO_PASSWORDS;
+    if (args._[0] === "eval") return text(`### Result\n${args._[1]}`);
+    const file = `page-${++n}.yml`;
+    write(cwd, file, `- heading "Page ${n}"\n`);
+    if (args._[0] === "goto") mine.own.add(join(folder, file)); // else as an older session, which can't say that it is its own
+    return text(`### Page\n- Page URL: https://a.test/\n### Snapshot\n- [Snapshot](.playwright-cli/${file})`);
+  };
+  // A command of the other session that takes as long as the test wants.
+  const busy = () => { const done = Promise.withResolvers<object>(); other.answer = () => done.promise; const reply = daemon.run("-s=other", "eval", "() => 1"); return async () => { done.resolve(text("### Result\n1")); await reply; }; };
+  const timed = async (file: string) => { const t = Date.now(); return { text: await daemon.get(file), ms: Date.now() - t }; };
+  const soon = (get: Promise<unknown>) => Promise.race([get.then(() => true), Bun.sleep(700).then(() => false)]);
+
+  const endFirst = busy();
+  await Bun.sleep(200);
+  const own = await daemon.run("-s=mine", "goto", "https://a.test");
+  expect(own.files).toEqual([".playwright-cli/page-1.yml"]);
+  const got = await timed(own.files[0]!);
+  expect(got.text).toBe('- heading "Page 1"\n');
+  expect(got.ms).toBeLessThan(5_000); // the other one is still at it
+  // Somebody writes into it after its check: it waits.
+  writeFileSync(join(folder, "page-1.yml"), "- textbox: not checked yet\n");
+  expect(await soon(daemon.get(own.files[0]!))).toBe(false);
+
+  // An answer names a file from before its command, which looks for passwords only in what it wrote itself.
+  const late = join(folder, "page-late.yml");
+  writeFileSync(late, "- textbox: not checked yet\n");
+  utimesSync(late, new Date(Date.now() - 5_000), new Date(Date.now() - 5_000));
+  mine.own.add(late);
+  const named = await daemon.run("-s=mine", "eval", ".playwright-cli/page-late.yml");
+  expect(named.files).toEqual([".playwright-cli/page-late.yml"]);
+  expect(await soon(daemon.get(named.files[0]!))).toBe(false);
+
+  // Not known to be its own: it waits for the command in flight, past Bun's limit of 10 s for a silent request, but
+  // not for one that starts later, unless that one writes into it.
+  const [two, three] = [await daemon.run("-s=mine", "reload"), await daemon.run("-s=mine", "reload")];
+  const waiting = daemon.get(two.files[0]!), rewritten = daemon.get(three.files[0]!);
+  await Bun.sleep(300);
+  const endSecond = busy();
+  await Bun.sleep(300);
+  writeFileSync(join(folder, "page-3.yml"), "- textbox: not checked yet\n");
+  await Bun.sleep(12_000);
+  expect(await soon(waiting)).toBe(false);
+  await endFirst();
+  expect(await waiting).toBe('- heading "Page 2"\n');
+  expect(await soon(rewritten)).toBe(false);
+  await endSecond();
+  expect(await rewritten).toContain("textbox");
 }, 60_000);

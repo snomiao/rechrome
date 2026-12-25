@@ -133,6 +133,16 @@ fn moves(command: &str, option: &str) -> Option<bool> {
     }
 }
 
+/// `wantsFile(argv)`: whether a command failed when its file didn't arrive.
+/// After any other (`click`, `open`) the action is done.
+pub fn wants_file(args: &[String]) -> bool {
+    // A word that starts like a session option but isn't one goes to the CLI, which refuses it.
+    let own: Vec<String> = args.iter().filter(|a| !a.starts_with("-s=")).cloned().collect();
+    let word = word_index(&own, 0).map(|at| own[at].as_str());
+    matches!(word, Some("screenshot" | "snapshot" | "pdf" | "record" | "state-save" | "tracing-stop" | "video-stop"))
+        || args.iter().any(|a| a == "--filename" || a.starts_with("--filename="))
+}
+
 /// `commandFirst(argv)`: `--raw close` -> `close --raw`, for the commands
 /// rech acts on by their first word, and only when the command has every option
 /// in front of it. A session option in front stays there.
@@ -290,6 +300,13 @@ mod tests {
         assert_eq!(editor_wire(&v(&["fill","ref","--","-s=literal"])), Ok(v(&["fill","--","ref","-s=literal"])));
         assert!(editor_wire(&v(&["type","--wrong","text"])).is_err());
         assert_eq!(editor_wire(&v(&["paste","--markdown","42"])), Ok(v(&["paste","--markdown","42"])));
+    }
+
+    #[test]
+    fn commands_for_a_file() {
+        for (args, want) in [(&["screenshot"][..], true), (&["-s=a", "--raw", "snapshot"], true), (&["--raw", "-s=a", "pdf"], true), (&["eval", "1", "--filename=x"], true), (&["click", "snapshot"], false), (&["--wait", "snapshot", "eval"], false), (&["open", "x.com"], false), (&["--", "pdf"], true), (&[], false)] {
+            assert_eq!(wants_file(&v(args)), want, "{args:?}");
+        }
     }
 
     #[test]

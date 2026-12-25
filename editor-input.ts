@@ -122,6 +122,11 @@ export function withoutOpenOptions(argv: readonly string[]): { args: string[]; d
   return { args, dropped };
 }
 
+// The commands whose point is the file they write.
+const FILE_COMMANDS = new Set(["screenshot", "snapshot", "pdf", "record", "state-save", "tracing-stop", "video-stop"]);
+/** Whether a command failed when its file didn't arrive. After any other (`click`, `open`) the action is done, whatever became of the snapshot. */
+export const wantsFile = (argv: readonly string[]): boolean => FILE_COMMANDS.has(commandWordFirst(sessionArgs(argv).args)[0]!) || argv.some(a => a === "--filename" || a.startsWith("--filename="));
+
 /** The index of a command's first operand (the address of `open`), skipping options and their values. */
 export function operandIndex(argv: readonly string[]): number {
   return wordIndex(argv, 1);

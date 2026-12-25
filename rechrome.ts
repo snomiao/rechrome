@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { commandFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { commandFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs, wantsFile } from "./editor-input.ts";
 import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
@@ -2671,16 +2671,28 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       await ensureProjectDir(identity.dataDir);
       mkdirSync(dlDir, { recursive: true });
     } catch (e) { cannotSave(`the downloads into ${dlDir}`, e); }
+    let lost = false;
     for (const name of files) {
-      const fileRes = await fetch(serviceUrl(url, `files/${name}`), {
-        headers: { Authorization: `Bearer ${parseUrl(url).key}` },
-      });
-      if (!fileRes.ok) continue;
+      const service = serviceUrl(url, `files/${name}`);
+      const get = async () => {
+        const fileRes = await fetch(service, { headers: { Authorization: `Bearer ${parseUrl(url).key}` } });
+        return fileRes.ok ? await fileRes.arrayBuffer() : undefined;
+      };
+      let body: ArrayBuffer | undefined;
+      try {
+        body = await get().catch(() => Bun.sleep(300).then(get));
+      } catch {
+        // What the command did in the browser is done: say what is missing, and go on.
+        console.error(`[rech] could not download ${name}: the connection to the daemon broke off`);
+        lost = true;
+        continue;
+      }
+      if (!body) continue;
       const dest = join(dlDir, basename(name));
-      const body = await fileRes.arrayBuffer();
       try { await Bun.write(dest, body); } catch (e) { cannotSave(dest, e); }
       console.error(`[rech] downloaded: ${dest}`);
     }
+    if (lost && !status && wantsFile(args)) process.exit(1);
   }
 
   process.exit(status);

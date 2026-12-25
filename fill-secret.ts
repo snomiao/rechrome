@@ -346,15 +346,19 @@ export function socketRequest(path: string, method: string, params: unknown, tim
   });
 }
 
-/** Run a run-code function on the session's live browser over its cliDaemon socket (no child argv). */
-export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number }): Promise<{ isError: boolean; text: string }> {
+/**
+ * Run a run-code function on the session's live browser over its cliDaemon socket (no child argv).
+ * Without `settle` it answers as soon as the code returns: enough for code that only reads. After an
+ * action, the session waits for what it set off (a second, and longer for requests or a navigation).
+ */
+export async function runCodeOnSession(opts: { socketRoot: string; session: string; cwd: string; code: string; json?: boolean; timeoutMs?: number; settle?: boolean }): Promise<{ isError: boolean; text: string }> {
   const candidates = [...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])];
   if (!candidates.length) throw new Error("no browser is open in this session; run `rech open <url>` first");
   const errors: string[] = [];
   for (const path of candidates) {
     let reply: { result?: any; error?: string };
     try {
-      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}) }, opts.timeoutMs);
+      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}), ...(opts.settle ? {} : { wait: "none" }) }, opts.timeoutMs);
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e)); // stale socket: try the next one
       continue;
@@ -364,6 +368,17 @@ export async function runCodeOnSession(opts: { socketRoot: string; session: stri
     return { isError: !!r?.isError, text: typeof r === "string" ? r : typeof r?.text === "string" ? r.text : "" };
   }
   throw new Error(`could not reach this session's browser (${errors.join("; ")}); run \`rech open <url>\` first`);
+}
+
+/** Which of these files the session wrote itself, under a name nobody else writes. None from a session older than this question. */
+export async function ownFilesOf(opts: { socketRoot: string; session: string }, files: string[]): Promise<string[]> {
+  for (const path of new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])) {
+    try {
+      const { result } = await socketRequest(path, "wrote", { files }, 5_000);
+      return Array.isArray(result) ? files.filter(f => result.includes(f)) : [];
+    } catch { /* nobody listens there any more */ }
+  }
+  return [];
 }
 
 /** Run a plain CLI command (e.g. tab-list, tab-select) on the session's browser over its socket. */
@@ -385,7 +400,7 @@ export async function runCliOnSession(opts: { socketRoot: string; session: strin
  * caller masks it) or throws an error whose message never contains the value.
  */
 export function fillSecretOnSession(opts: { socketRoot: string; session: string; cwd: string; ref: string; value: string; allowDomains: string[]; submit: boolean }): Promise<{ isError: boolean; text: string }> {
-  return runCodeOnSession({ ...opts, code: buildFillCode(opts.ref, opts.value, opts.allowDomains, opts.submit) });
+  return runCodeOnSession({ ...opts, code: buildFillCode(opts.ref, opts.value, opts.allowDomains, opts.submit), settle: true });
 }
 
 // ---------- read-secret: a field's value to a pipe ----------

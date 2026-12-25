@@ -220,6 +220,11 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
 - **serve sends most commands to the session's process itself** (`runOnSession` in `serve.ts`), parsed by the vendored CLI's
   own `sessionRequest()`. The CLI is started only for its own commands (`open`, `close`, …), a session that isn't open, and
   mistakes, which it explains. Both ways must behave the same: `run-on-session.test.ts` compares them for every command.
+- **A snapshot file is on disk before anybody looked for passwords in it.** So `/files/` serves a text file at once only when
+  the command that wrote it has scanned it (`checkedFiles` in `serve.ts`) and the session says that the file is its own
+  (`wrote`, `ownFiles` in the fork's `response.ts`). Anything else waits for the commands in flight, never for later ones: that
+  starved downloads until the client saw ECONNRESET. A failed download fails the command only when the file is its purpose
+  (`wantsFile` in `editor-input.ts`, and its Rust copy).
 - **A daemon (`serve`) change needs the daemon restarted** (`oxmgr restart rechrome`) to take
   effect; the daemon runs the `serve` source directly (no build step). Restarting it does not touch
   Chrome or live browser sessions.

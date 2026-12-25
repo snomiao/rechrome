@@ -236,6 +236,16 @@ native("answer: downloads", ["screenshot"], {
   after: ["ls -A .rechrome .rechrome/output", "cat .rechrome/.gitignore .rechrome/README.md .rechrome/output/a.png", "find .rechrome -type f -perm -002 | sort"],
 });
 cases[cases.length - 1].env.PARITY_UMASK = "0";
+// bun asks once more by itself when a connection it kept breaks, so how often each side asks is not compared.
+const broken = (name, args, opts) => { native(name, args, opts); cases[cases.length - 1].after.splice(-1, 1, LOG_U); };
+const png = { status: 200, raw: "PNG" }, drop = { drop: true };
+const snapshotOf = (...reply) => withStub({ "*": [ok("done\n", "", 0, { files: ["page.yml", "a.png"] })] }, { "page.yml": reply, "a.png": png });
+broken("answer: a download that breaks off once is asked for again", ["click", "e1"], { ...snapshotOf(drop, { status: 200, raw: "yml" }), after: ["ls -A .rechrome/output"] });
+broken("answer: a download that breaks off twice: the click is done, the next file still comes", ["click", "e1"], { ...snapshotOf(drop), after: ["ls -A .rechrome/output"] });
+broken("answer: a download that breaks off twice: a snapshot failed", ["--raw", "snapshot"], { ...snapshotOf(drop), after: ["ls -A .rechrome/output"] });
+broken("answer: a download that breaks off twice: a file that was asked for", ["eval", "() => 1", "--filename", "x.json"], snapshotOf(drop));
+broken("answer: a download that breaks off after a failure keeps its status", ["screenshot"], withStub({ "*": [ok("", "no\n", 3, { files: ["a.png"] })] }, { "a.png": drop }));
+broken("answer: a download that breaks off in the middle", ["screenshot"], withStub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { socketBase64: Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nPNG").toString("base64") } }));
 const chart = "chart-📈.png";
 native("answer: downloads a screenshot with a supplementary Unicode character in its name", ["screenshot", "--filename=" + chart], {
   ...withStub({ "*": [ok("saved\n", "", 0, { files: [chart] })] }, { [chart]: { status: 200, raw: "PNG" } }),

@@ -2270,6 +2270,93 @@
       ]
     },
     {
+      "name": "answer: a download that breaks off once is asked for again",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"drop\":true},{\"status\":200,\"raw\":\"yml\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off twice: the click is done, the next file still comes",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"drop\":true}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off twice: a snapshot failed",
+      "args": [
+        "--raw",
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"drop\":true}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off twice: a file that was asked for",
+      "args": [
+        "eval",
+        "() => 1",
+        "--filename",
+        "x.json"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"drop\":true}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off after a failure keeps its status",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":3,\"stdout\":\"\",\"stderr\":\"no\\n\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"drop\":true}}}"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off in the middle",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"socketBase64\":\"SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMTAwDQoNClBORw==\"}}}"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "answer: downloads a screenshot with a supplementary Unicode character in its name",
       "args": [
         "screenshot",
