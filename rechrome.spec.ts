@@ -129,6 +129,13 @@ describe("normalizeCommandArgs", () => {
     expect(normalizeCommandArgs(["open"])).toEqual(["open"]);
     expect(normalizeCommandArgs(["eval", "hello.com"])).toEqual(["eval", "hello.com"]);
   });
+
+  test("finds the command behind options, as the CLI does (#184)", () => {
+    expect(normalizeCommandArgs(["--raw", "close"])).toEqual(["close", "--raw"]);
+    expect(normalizeCommandArgs(["--json", "tabs"])).toEqual(["tab-list", "--json"]);
+    expect(normalizeCommandArgs(["--raw", "open", "hello.com"])).toEqual(["open", "--raw", "https://hello.com"]);
+    expect(normalizeCommandArgs(["--raw", "eval", "hello.com"])).toEqual(["--raw", "eval", "hello.com"]);
+  });
 });
 
 describe("withDefaultScheme", () => {

@@ -36,6 +36,9 @@ predictability contract: a human can tell which browser they're driving from whe
   session only with `RECH_SESSION_TTL` (they are documented as kept until closed). Test with
   `session-tabs.integration.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test
   ./session-tabs.browser.test.ts` (headless, disposable profile and extension copy; never the user's Chrome).
+- **The command word may come after options** (`rech --raw close`). Look at `args[0]` only after
+  `commandFirst` (`editor-input.ts`, and its Rust copy in `rs/src/args.rs`); without it, `--raw close` ended
+  the session, left its tab open and exited 0.
 - **Profile precedence**: an explicit `?profile=` in `RECHROME_URL` wins over the
   `PLAYWRIGHT_MCP_PROFILE_DIRECTORY` env var; a mismatch warns once (`resolveEffectiveProfile`). A silent
   mismatch is how an OAuth flow can target the WRONG account.

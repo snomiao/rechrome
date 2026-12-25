@@ -17,6 +17,46 @@ export function sessionArgs(argv: readonly string[]) {
   return {options, args};
 }
 
+// The CLI's options without a value. After any other `--option` without `=`, the next word is its value.
+const VALUELESS = new Set(["--raw", "--json", "--all", "--headed", "--persistent", "--in-memory", "--extension", "--keep-tabs", "--help", "-h", "--version", "-v"]);
+const takesNext = (option: string) => option.startsWith("-") && !option.includes("=") && !VALUELESS.has(option);
+
+/** Where the command word is: the CLI also takes options before it (`--raw close`). -1 without one. */
+function commandIndex(argv: readonly string[]): number {
+  for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
+    if (!argv[i]!.startsWith("-")) return i;
+    if (takesNext(argv[i]!)) i++;
+  }
+  return -1;
+}
+
+/** The arguments with the command word first and the options before it right behind it. */
+export function commandWordFirst(argv: readonly string[]): string[] {
+  const at = commandIndex(argv);
+  return at > 0 ? [argv[at]!, ...argv.slice(0, at), ...argv.slice(at + 1)] : [...argv];
+}
+
+/**
+ * `--raw close` -> `close --raw`, for the commands rech itself acts on by their first word: opening
+ * goes to the live session, closing closes the session's tabs first. With an option in front, both
+ * went to the CLI as they were, and the tab stayed open while `close` said ok (#184). Every other
+ * command is passed on as written: some (`upload`, `drop`) mean different things to rech and the CLI.
+ * A session option in front (`-s=a open`) stays there, as clients have always sent it: the daemon
+ * takes it out before it looks for the command.
+ */
+export function commandFirst(argv: readonly string[]): string[] {
+  let lead = 0;
+  while (argv[lead]?.startsWith("-s=")) lead++;
+  const rest = argv.slice(lead), at = commandIndex(rest);
+  const moves = at > 0 && ["open", "goto", "tab-new", "close", "tabs", "list"].includes(rest[at]!);
+  return moves ? [...argv.slice(0, lead), ...commandWordFirst(rest)] : [...argv];
+}
+
+/** The index of a command's first operand (the address of `open`), skipping options and their values. */
+export function operandIndex(argv: readonly string[]): number {
+  return argv.findIndex((a, i) => i > 0 && !a.startsWith("-") && !(i > 1 && takesNext(argv[i - 1]!)));
+}
+
 export function pasteHelp(argv: readonly string[]): string | undefined {
   const [command, ...rest] = sessionArgs(argv).args;
   if (command !== "paste") return;

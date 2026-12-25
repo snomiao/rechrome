@@ -1,4 +1,4 @@
-import { editorWire, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { commandFirst, commandWordFirst, editorWire, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs } from "./editor-input.ts";
 import { receiveUpload, readRequestJson, reapInputFiles } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
@@ -1208,7 +1208,9 @@ export async function serve() {
       catch { return Response.json({ status: 1, stdout: "", stderr: "Invalid JSON or command envelope exceeds the size limit\n" }, { status: 400 }); }
       {
         const raw: unknown[] = Array.isArray(body) ? body : Array.isArray(body?.args) ? body.args : [];
-        const shown = auditArgs(splitSessionArgs(raw.filter((a): a is string => typeof a === "string")).args);
+        // The command word first, as auditArgs expects: behind an option (`--raw type <text>`) the
+        // typed text was shown as it is.
+        const shown = auditArgs(commandWordFirst(splitSessionArgs(raw.filter((a): a is string => typeof a === "string")).args));
         typedValues = shown.typedValues;
         rec.cmd = shown.args[0] ?? "";
         rec.args = shown.args.slice(1);
@@ -1305,7 +1307,7 @@ export async function serve() {
       let editor;
       try { editor = parseEditor(parsed.args); }
       catch { return Response.json({status:1,stdout:"",stderr:"Invalid editor arguments. Use -- before literal text.\n"}, {status:400}); }
-      const filteredArgs = editor ? editorWire(editor) : parsed.args;
+      const filteredArgs = editor ? editorWire(editor) : commandFirst(parsed.args);
       const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
       rec.session = namespacedSession;
       rec.profile = scopedProfile ?? rec.profile ?? clientEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
@@ -1522,7 +1524,7 @@ export async function serve() {
 
       // For open commands, default to about:blank to avoid leaving connect.html visible
       const isOpenCmd = filteredArgs[0] === "open";
-      const isOpenNoUrl = isOpenCmd && filteredArgs.length === 1;
+      const isOpenNoUrl = isOpenCmd && operandIndex(filteredArgs) < 0;
       if (isOpenNoUrl) filteredArgs.push("about:blank");
 
       // Merge passthrough env: server .env.local defaults, then client overrides

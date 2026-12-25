@@ -180,6 +180,9 @@ native("args: goto 127.0.0.1", ["goto", "127.0.0.1:8080"]);
 native("args: tab-new with a boolean flag", ["tab-new", "--headed", "example.org"]);
 native("args: open a file path", ["open", "./page.html"]);
 native("args: tabs and list", ["tabs"]);
+native("args: close after an option", ["-s=s1", "--raw", "close"]);
+native("args: open after options, with a value and without", ["--json", "--browser", "chrome", "open", "example.org"]);
+native("args: another command after an option stays where it is", ["--raw", "eval", "close"]);
 native("args: list", ["list", "--all"]);
 native("args: OPEN is not normalized", ["OPEN", "x.com"]);
 native("args: non-ASCII arguments", ["fill", "e1", "héllo 漢字 😀"], BYTES);
@@ -209,6 +212,8 @@ native("answer: a lone surrogate and non-ASCII", ["snapshot"], { ...BYTES, ...wi
 native("answer: invalid UTF-8 in the body", ["snapshot"], { ...BYTES, ...withStub({ "*": [{ status: 200, rawBase64: Buffer.concat([Buffer.from('{"status":0,"stdout":"x'), Buffer.from([0xff, 0xc3]), Buffer.from('\\n"}')]).toString("base64") }] }) });
 native("answer: existing session, open with a URL becomes goto", ["open", "example.com"], withStub({ open: [ok("", "", 0, { existingSession: true })], goto: [ok("navigated\n")] }));
 native("answer: existing session without a URL", ["open"], withStub({ open: [ok("tabs\n", "", 0, { existingSession: true })] }));
+native("answer: existing session, open with options but no URL", ["-s=s1", "--raw", "open"], withStub({ open: [ok("tabs\n", "", 0, { existingSession: true })] }));
+native("answer: existing session, open with the session behind it", ["open", "-s=s1"], withStub({ open: [ok("tabs\n", "", 0, { existingSession: true })] }));
 native("answer: existing session on another command", ["tab-list"], withStub({ "*": [ok("- 0: a\n", "", 0, { existingSession: true })] }));
 const usage = "Unknown command: clik\n\nUsage: playwright-cli <command>\n  click <ref>     click\n  close           close\n  snapshot  x\n";
 native("answer: an unknown command gets the hint", ["clik", "e1"], withStub({ "*": [ok("", usage, 1)] }));

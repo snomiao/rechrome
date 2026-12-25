@@ -71,7 +71,7 @@ for (let i = 0; i < 400; i++) {
   const target = text([...WORDS, "LOCALHOST", "[::1]", "[", "]", "127.0.0.1", ".", "/", ":", "?", "#", "c:", "\\", "~", "a+b", "\u212a", "\u0130", "\u00e9", "80"], 6);
   add("scheme", [target, withDefaultScheme(target)]);
 }
-const ARG = ["open", "goto", "tab-new", "tabs", "list", "OPEN", "x.com", "localhost:1", "--headed", "--profile", "--profile=a", "--isolate", "--isolate=n1", "--isolated=x y", "--isolate=", "-s=a", "-s=b", "pw", "playwright", "--", "--x", "-y", "a=b", "./f", "", "p q", "\u00e9"];
+const ARG = ["open", "goto", "tab-new", "tabs", "list", "close", "--raw", "--json", "--keep-tabs", "OPEN", "x.com", "localhost:1", "--headed", "--profile", "--profile=a", "--isolate", "--isolate=n1", "--isolated=x y", "--isolate=", "-s=a", "-s=b", "pw", "playwright", "--", "--x", "-y", "a=b", "./f", "", "p q", "\u00e9"];
 for (let i = 0; i < 500; i++) {
   const args = Array.from({ length: Math.floor(rand() * 6) }, () => pick(ARG));
   add("args", [args, rechSeparatorIndex(args), normalizeCommandArgs(args), (() => { try { return extractGlobalProfileArg(args); } catch (e) { return { error: (e as Error).message }; } })(),

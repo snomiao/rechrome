@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { editorWire, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { commandFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
 import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
@@ -2171,18 +2171,15 @@ export async function probeSetupBridge(
   }
 }
 
-const BOOLEAN_OPEN_FLAGS = new Set(["--headed", "--persistent", "--in-memory", "--extension"]);
-
 export function normalizeCommandArgs(args: string[]): string[] {
-  const normalized = [...args];
+  const normalized = commandFirst(args);
   if (normalized[0] === "tabs" || normalized[0] === "list") normalized[0] = "tab-list";
   // `rech open hello.com`: profile-scoped listeners accept only HTTP(S)/about:blank targets, so
   // give a bare host an https:// scheme the way a browser address bar would.
   if (["open", "goto", "tab-new"].includes(normalized[0])) {
     // The target is the first positional. A token after a `--flag` without `=` is that flag's
     // value (`open --profile my-profile url`), unless the flag is a known boolean.
-    const takesValue = (flag: string) => flag.startsWith("-") && !flag.includes("=") && !BOOLEAN_OPEN_FLAGS.has(flag);
-    const i = normalized.findIndex((a, idx) => idx > 0 && !a.startsWith("-") && !takesValue(normalized[idx - 1]!));
+    const i = operandIndex(normalized);
     if (i > 0) normalized[i] = withDefaultScheme(normalized[i]!);
   }
   return normalized;
@@ -2512,7 +2509,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     return run(url, args, overrideEnv, { ...opts, bridgeRetried: true });
   }
 
-  const isOpenWithUrl = args[0] === "open" && args.length > 1;
+  const isOpenWithUrl = args[0] === "open" && operandIndex(args) > 0;
   if (existingSession && isOpenWithUrl) {
     return run(url, ["goto", ...args.slice(1)], overrideEnv, opts);
   }

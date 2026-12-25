@@ -83,17 +83,45 @@ pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result
     Ok(rest)
 }
 
-const BOOLEAN_OPEN_FLAGS: [&str; 4] = ["--headed", "--persistent", "--in-memory", "--extension"];
+/// The CLI's options without a value (editor-input.ts VALUELESS).
+const VALUELESS: [&str; 12] = ["--raw", "--json", "--all", "--headed", "--persistent", "--in-memory", "--extension", "--keep-tabs", "--help", "-h", "--version", "-v"];
+
+fn takes_next(option: &str) -> bool {
+    option.starts_with('-') && !option.contains('=') && !VALUELESS.contains(&option)
+}
+
+/// `commandFirst(argv)`: `--raw close` -> `close --raw`, for the commands
+/// rech acts on by their first word. A session option in front stays there.
+pub fn command_first(args: &[String]) -> Vec<String> {
+    let lead = args.iter().take_while(|arg| arg.starts_with("-s=")).count();
+    let mut at = lead;
+    while at < args.len() && args[at] != "--" && args[at].starts_with('-') {
+        at += if takes_next(&args[at]) { 2 } else { 1 };
+    }
+    let moves = args.get(at).is_some_and(|word| matches!(word.as_str(), "open" | "goto" | "tab-new" | "close" | "tabs" | "list"));
+    if at == lead || !moves {
+        return args.to_vec();
+    }
+    let mut out = args[..lead].to_vec();
+    out.push(args[at].clone());
+    out.extend_from_slice(&args[lead..at]);
+    out.extend_from_slice(&args[at + 1..]);
+    out
+}
+
+/// `operandIndex(argv)`: a command's first operand (the address of `open`),
+/// skipping options and their values.
+pub fn operand_index(args: &[String]) -> Option<usize> {
+    (1..args.len()).find(|&i| !args[i].starts_with('-') && !(i > 1 && takes_next(&args[i - 1])))
+}
 
 pub fn normalize_command_args(args: &[String]) -> Vec<String> {
-    let mut normalized = args.to_vec();
+    let mut normalized = command_first(args);
     if matches!(normalized.first().map(String::as_str), Some("tabs" | "list")) {
         normalized[0] = "tab-list".into();
     }
     if matches!(normalized.first().map(String::as_str), Some("open" | "goto" | "tab-new")) {
-        let takes_value = |flag: &str| flag.starts_with('-') && !flag.contains('=') && !BOOLEAN_OPEN_FLAGS.contains(&flag);
-        let i = (1..normalized.len()).find(|&idx| !normalized[idx].starts_with('-') && !takes_value(&normalized[idx - 1]));
-        if let Some(i) = i {
+        if let Some(i) = operand_index(&normalized) {
             normalized[i] = with_default_scheme(&normalized[i]);
         }
     }
