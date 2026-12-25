@@ -14,6 +14,7 @@ import { randomBytes } from "crypto";
 import { join } from "path";
 import { ExtensionLinks } from "./extension-link.ts";
 import { provisionExtensionToken } from "./rechrome.ts";
+import { extensionSessionId } from "./session-tabs.ts";
 
 const REPO = import.meta.dir;
 const CLI = join(REPO, "vendor/playwright-cli/playwright-cli.js");
@@ -391,7 +392,10 @@ test.skipIf(!enabled)("over the link, the extension reloads itself for a newer v
     expect(text).toContain(`"${version}"`);
     await writeFile(path, text.replaceAll(`"${version}"`, `"${newer}"`));
   }
-  expect(await links.reload(token, newer)).toBeUndefined();
+  // The session goes on after that, but the extension only knows it from the daemon.
+  expect(await links.reload(token, newer)).toBe("Another client is connected");
+  const session = /\(session=([0-9a-f]+-first)\)/.exec(h.daemonLog())![1]!;
+  expect(await links.reload(token, newer, [extensionSessionId(join(h.root, "s", "cli"), session)])).toBeUndefined();
   expect(links.status(token)).toMatchObject({ version: newer, manifest: newer });
   links.stop();
   await h.restart();

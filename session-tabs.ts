@@ -225,18 +225,23 @@ export function describeCloseTabs(r: CloseTabsReport): string {
 export const TAB_GRACE_DEFAULT_MS = 2 * 60_000;
 
 /**
- * What the extension needs to know about a session, in the address of its connect page. The id is
- * the same each time this daemon opens the session, so the session can take its tabs back, and it
- * says nothing about the session: the address ends up in Chrome's history. Without an id tabs are
- * to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no list. `fresh`: the
- * session was closed after it got lost, so it does not get the tabs back that still wait to be closed.
- * `background`: the user keeps the tab they have in front.
+ * What the extension knows a session by. It is the same each time this daemon opens the session, so
+ * the session can take its tabs back, and it says nothing about it: it ends up in Chrome's history.
+ */
+export function extensionSessionId(socketRoot: string, session: string): string {
+  return createHash("sha256").update(`${socketRoot}\0${session}`).digest("hex").slice(0, 20);
+}
+
+/**
+ * What the extension needs to know about a session, in the address of its connect page. Without an
+ * id, its tabs are to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no
+ * list. `fresh`: the session was closed after it got lost, so it does not get the tabs back that still
+ * wait to be closed. `background`: the user keeps the tab they have in front.
  */
 export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean; background?: boolean }): string | undefined {
   const listed = o.policy !== "off" && o.graceMs > 0;
   if (!listed && !o.background) return undefined;
-  const session = createHash("sha256").update(`${o.socketRoot}\0${o.session}`).digest("hex").slice(0, 20);
-  return JSON.stringify({ ...(listed ? { session, graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) } : {}), ...(o.background ? { background: true } : {}) });
+  return JSON.stringify({ ...(listed ? { session: extensionSessionId(o.socketRoot, o.session), graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) } : {}), ...(o.background ? { background: true } : {}) });
 }
 
 export type SessionEnd = {

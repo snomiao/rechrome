@@ -86,11 +86,16 @@ predictability contract: a human can tell which browser they're driving from whe
   - A profile that isn't open has no link. When it had one before, the daemon answers "closed", and the relay has Chrome
     load the profile with `--no-startup-window`, then asks again. Without a window Chrome only stays when it is running
     already, or on macOS.
-  - Not every first window may be the extension's. Pinned tabs, the windows of other profiles and the offer to restore
-    after a crash come only with Chrome's own start, and when a window closes that came without the pinned tabs, Chrome
-    forgets them. So the extension answers "windowless", and opens a window only when the relay says that it may
-    (`firstWindow`). The relay looks into Chrome's files (`chromeProfile.ts` in the fork), which are up to 10 s behind.
-    When in doubt: the connect page.
+  - Not every first window may be the extension's. Pinned tabs and, after a crash, the offer to restore the tabs come only
+    with Chrome's own start, and when a window closes that came without the pinned tabs, Chrome forgets them. So the
+    extension answers "windowless", and opens a window only when the relay says that it may (`firstWindow`). The relay
+    looks into Chrome's files (`chromeProfile.ts` in the fork), which are up to 10 s behind. When in doubt: the connect
+    page.
+  - After a crash, a profile may be loaded and have no window: with several, Chrome first only asks who is using it. If
+    the extension opened the first one, Chrome would take that as the user's answer, and the tabs from before the crash
+    would be gone. In the connect page's window, the offer would close with the session. So the relay starts Chrome as
+    from its icon, and the session's tab opens behind the user's. `exit_type` says "Crashed" for every profile that is
+    loaded: only the notes in `sessions.event_log` tell whether the offer is still to come.
   - The first window that opens in a profile brings back the user's tabs from last time, if they chose that in Chrome's
     settings. It has to: otherwise they'd be gone. Chrome adds them to rech's window and leaves rech's tab in front, so
     the extension puts theirs in front (`giveWay` in `frontTabs.ts`). Except on macOS, Chrome also raises that window.
@@ -106,6 +111,8 @@ predictability contract: a human can tell which browser they're driving from whe
     daemon doesn't use it yet). Copy the manifest last: the worker takes it as the sign that all files are there. Which
     version runs, only `workerVersion()` knows, which is built into the worker: after a restart of Chrome, the old worker
     runs with the new manifest. Never for a profile with `loadExtension`, whose extension doesn't come back from a reload.
+    A reload ends every connection in the profile, so the worker refuses while one is up that isn't among the sessions the
+    daemon names (`extensionSessionId`): a second daemon, or plain Playwright.
   Test with `extension-link.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts -t link`.
   A test that starts Chrome again: newer versions (seen in 159) forget at the next start an extension that came over the
   debugging port (`INSTALLED_VIA_CDP` in its `creation_flags`). One that was loaded by hand stays.

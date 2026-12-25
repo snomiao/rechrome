@@ -145,23 +145,27 @@ export class ExtensionLinks {
   }
 
   /**
-   * Has the extension of this profile reload itself for `version`, which must be in its folder by now. That ends the
-   * sessions in the profile; their tabs wait for them (RECH_TAB_GRACE). Returns what went wrong, or nothing once the
-   * new one has its link. Sessions that open meanwhile wait for that.
+   * Has the extension of this profile reload itself for `version`, which must be in its folder by now. That ends every
+   * connection in the profile. `sessions` are those that open again after it, by their `extensionSessionId`: their tabs
+   * wait for them (RECH_TAB_GRACE). The extension refuses while anybody else is connected, such as a second daemon or
+   * plain Playwright, or waits for the user to let it in. Returns what went wrong, or nothing once the new one has its
+   * link. Sessions that open meanwhile wait for that.
    */
-  async reload(token: string, version: string): Promise<string | undefined> {
+  async reload(token: string, version: string, sessions: string[] = []): Promise<string | undefined> {
     const { id } = this._linkOf(token);
     if (this._reloads.has(id)) return "it is reloading already";
-    const reloading = this._reload(id, version);
+    // What it asks of the extension could come after the reload. The extension says so when one has got there.
+    if (this._running > this._reloads.size) return "A session is just starting";
+    const reloading = this._reload(id, version, sessions);
     this._reloads.set(id, reloading);
     this._running++;
     try { return await reloading; } finally { this._reloads.delete(id); this._running--; }
   }
 
-  private async _reload(id: string, version: string): Promise<string | undefined> {
+  private async _reload(id: string, version: string, sessions: string[]): Promise<string | undefined> {
     const ws = this._only(id);
     if (!ws) return "it has no link";
-    const { error } = await this._call(ws, "reload", { version });
+    const { error } = await this._call(ws, "reload", { version, sessions });
     if (error && error !== BROKE) return error;
     this._onClose(ws);
     ws.close();
@@ -257,7 +261,11 @@ export class ExtensionLinks {
     if (message.method === "hello" && !peer.id && typeof id === "string" && typeof nonce === "string") {
       peer.id = id;
       const key = this._keys.get(id) ?? (await this._o.tokens()).map(token => this._linkOf(token)).find(link => link.id === id)?.key;
-      if (!key) return void ws.close(UNKNOWN_KEY, "unknown key");
+      if (!key) {
+        // The extension forgets the link at that, so no session needs to wait for it.
+        if (id in this._state.seen && delete this._state.seen[id]) this._save();
+        return void ws.close(UNKNOWN_KEY, "unknown key");
+      }
       Object.assign(peer, { key, theirs: nonce, version: String(version ?? "").slice(0, 20), manifest: String(manifest ?? version ?? "").slice(0, 20) });
       ws.send(JSON.stringify({ method: "hello", params: { nonce: peer.nonce, signature: signLink(this._peerLink(peer), "daemon", [nonce, peer.nonce]) } }));
       return;

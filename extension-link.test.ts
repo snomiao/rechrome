@@ -35,7 +35,7 @@ function makeProfile() {
 
 type Reply = { error?: string; windowless?: boolean } | void;
 /** What the extension does, in this `profile`. `sign` and `origin` are there to do it wrong. */
-function connect(link: Link, o: { origin?: string; sign?: (nonces: string[]) => string; onOpen?: (url: string, firstWindow: boolean) => Reply | Promise<Reply>; version?: string; onReload?: (version: string) => Reply; profile?: ReturnType<typeof makeProfile> } = {}) {
+function connect(link: Link, o: { origin?: string; sign?: (nonces: string[]) => string; onOpen?: (url: string, firstWindow: boolean) => Reply | Promise<Reply>; version?: string; onReload?: (version: string, sessions: string[]) => Reply; onProve?: () => Promise<void>; profile?: ReturnType<typeof makeProfile> } = {}) {
   const ws = new WebSocket(link.url, { headers: { Origin: o.origin ?? ORIGIN } } as any);
   cleanups.push(() => ws.close());
   const mine = "nonce-of-the-extension";
@@ -61,8 +61,8 @@ function connect(link: Link, o: { origin?: string; sign?: (nonces: string[]) => 
       if (method === "open") {
         reply = await o.onOpen?.(params.url, params.firstWindow);
         if (!reply?.windowless) state.opened.push(params.url);
-      } else if (method === "prove") { state.proofs++; o.profile?.store(params.proof); }
-      else if (method === "reload") reply = o.onReload?.(params.version);
+      } else if (method === "prove") { state.proofs++; await o.onProve?.(); o.profile?.store(params.proof); }
+      else if (method === "reload") reply = o.onReload?.(params.version, params.sessions);
       const { error, ...result } = reply ?? {};
       ws.send(JSON.stringify({ id, ...(error ? { error } : { result }) }));
     };
@@ -113,13 +113,15 @@ test("the extension reloads for a newer version, and sessions wait for the new o
   const { links, session } = startLinks();
   const { opener, ticket, link } = session();
   expect(await links.reload(TOKEN, "0.2.7")).toBe("it has no link");
-  const first = connect(link, { onReload: version => version === "0.2.7" ? undefined : { error: "Version 0.2.7 is in the folder" } });
+  const first = connect(link, { onReload: (version, sessions) =>
+    version !== "0.2.7" ? { error: "Version 0.2.7 is in the folder" } : sessions.includes("mine") ? undefined : { error: "Another client is connected" } });
   await first.up;
   expect(await links.reload(TOKEN, "0.2.8")).toBe("Version 0.2.7 is in the folder");
+  expect(await links.reload(TOKEN, "0.2.7")).toBe("Another client is connected");
   expect(links.status(TOKEN)?.version).toBe("0.2.6");
 
   // Not even one that opens before the extension has answered goes to the old one.
-  const reloading = links.reload(TOKEN, "0.2.7"), opening = ask(opener, ticket);
+  const reloading = links.reload(TOKEN, "0.2.7", ["mine"]), opening = ask(opener, ticket);
   expect(await links.reload(TOKEN, "0.2.7")).toBe("it is reloading already");
   expect(links.busy).toBe(true);
   await Bun.sleep(100);
@@ -146,6 +148,27 @@ test("the extension reloads for a newer version, and sessions wait for the new o
   await Bun.sleep(100);
   await connect(link, { version: "0.2.8" }).up;
   expect(await again).toBe("0.2.8 is still running");
+});
+
+test("no reload while a session is on its way to the extension", async () => {
+  const { links, session } = startLinks(), { opener, ticket, link } = session(), profile = makeProfile();
+  const order: string[] = [];
+  let stored!: () => void;
+  const extension = connect(link, { profile, onProve: () => new Promise(resolve => { stored = resolve; }), onOpen: () => { order.push("open"); }, onReload: () => { order.push("reload"); } });
+  await extension.up;
+  const opening = ask(opener, ticket, undefined, { folder: profile.folder });
+  while (!extension.proofs) await Bun.sleep(5);
+  expect(await links.reload(TOKEN, "0.2.7")).toBe("A session is just starting");
+  stored();
+  expect(await opening).toEqual(OPENED);
+  expect(order).toEqual(["open"]);
+
+  // Another profile that is just reloading is not in the way.
+  const other = session("synthetic-token-of-profile-b");
+  await connect(other.link).up;
+  const reloads = [links.reload(TOKEN, "0.2.7"), links.reload("synthetic-token-of-profile-b", "0.2.7")];
+  expect(await Promise.all(reloads)).toEqual(["it didn't come back", "it didn't come back"]);
+  expect(order).toEqual(["open", "reload"]);
 });
 
 test("only the extension, with the right key, gets a link", async () => {
@@ -290,6 +313,19 @@ test("after a restart the same link works, and a session waits for it to come ba
   await Bun.sleep(50);
   expect(await second.links.open(TOKEN, "chrome-extension://x/connect.html")).toBe(true);
   expect([extension.opened.length, copy.opened.length]).toEqual([1, 1]);
+});
+
+test("after a restart, no session waits for a link whose token only a session had", async () => {
+  const before = startLinks({ tokens: [] }), { link, opener, ticket } = before.session();
+  await connect(link).up;
+  expect(await ask(opener, ticket)).toEqual(OPENED);
+  before.links.stop();
+
+  // The extension is back before the next session, and forgets the link when it hears that.
+  const after = startLinks({ file: before.file, tokens: [] });
+  expect(await connect(link).up.catch(e => e.message)).toContain("closed 4401");
+  const next = after.session();
+  expect(await ask(next.opener, next.ticket)).toEqual(NO);
 });
 
 test("a new token ends the old link, and a taken port moves the daemon", async () => {

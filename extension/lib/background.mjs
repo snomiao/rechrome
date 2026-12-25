@@ -344,7 +344,6 @@ class RelayConnection {
       this._ws.send(JSON.stringify(message));
   }
 }
-const WAIT_MS = 3e4;
 class EagerPending {
   constructor(connection) {
     __publicField(this, "_connection");
@@ -365,6 +364,10 @@ class EagerPending {
   close(reason) {
     this._connection.close(reason);
   }
+  // rechrome: it is off the list as soon as its client is gone.
+  async isGone() {
+    return false;
+  }
 }
 class DeferredPending {
   constructor(_mcpRelayUrl, _protocolVersion) {
@@ -376,22 +379,40 @@ class DeferredPending {
   }
   close(_reason) {
   }
+  // rechrome: whether nobody listens at the client's port any more. A relay that is there lets everybody in, and sends
+  // them away again when they come for another path.
+  async isGone() {
+    const socket = new WebSocket(new URL("/", this._mcpRelayUrl));
+    const isGone = await new Promise((resolve) => {
+      socket.onopen = () => resolve(false);
+      socket.onerror = () => resolve(true);
+      setTimeout(resolve, 1e3, false);
+    });
+    socket.close();
+    return isGone;
+  }
 }
 class PendingConnections {
   constructor() {
     __publicField(this, "_map", /* @__PURE__ */ new Map());
-    __publicField(this, "_lastAt", 0);
+    __publicField(this, "_gone", /* @__PURE__ */ new WeakSet());
     chrome.tabs.onRemoved.addListener(this._onTabRemoved.bind(this));
   }
-  // Whether a client may still connect through one of the pages.
+  // rechrome: whether a client may still connect through one of the pages. How long that takes is up to the user.
   get isWaiting() {
-    return !!this._map.size && Date.now() < this._lastAt + WAIT_MS;
+    return [...this._map.values()].some((entry) => !this._gone.has(entry));
+  }
+  // rechrome: a page doesn't hear that its client is gone, and stays open.
+  async findGone() {
+    await Promise.all([...this._map.values()].map(async (entry) => {
+      if (await entry.isGone())
+        this._gone.add(entry);
+    }));
   }
   // v1 opens the relay WS eagerly — the daemon expects a prompt connection.
   // v2 records only the descriptor; the WS opens lazily in `take` once the
   // user clicks Allow.
   async create(selectorTabId, mcpRelayUrl, protocolVersion) {
-    this._lastAt = Date.now();
     if (protocolVersion !== 1) {
       this._map.set(selectorTabId, new DeferredPending(mcpRelayUrl, protocolVersion));
       return;
@@ -1508,16 +1529,20 @@ async function sign(link, what, parts) {
 }
 class DaemonLinks {
   // `_open` starts the session that a connect page with this address would start. If it needs a window for that and
-  // there is none, it says so, unless it may open the first one. `_isConnecting`: a session is just starting.
+  // there is none, it says so, unless it may open the first one. `_inTheWay`: why the extension can't reload now. That
+  // ends every connection, and only these sessions open again after it. `_findGone`: looks which of the clients
+  // that wait for the user are gone.
   // Listeners must be added while the worker's script runs, or the event that woke it is lost.
-  constructor(_open, _isConnecting) {
+  constructor(_open, _inTheWay, _findGone = async () => {
+  }) {
     __publicField(this, "_links", []);
     // The connections, also those that are not up yet. By link id.
     __publicField(this, "_sockets", /* @__PURE__ */ new Map());
     __publicField(this, "_retries", /* @__PURE__ */ new Map());
     __publicField(this, "_ready");
     this._open = _open;
-    this._isConnecting = _isConnecting;
+    this._inTheWay = _inTheWay;
+    this._findGone = _findGone;
     chrome.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === ALARM)
         void this._ready.then(() => this._links.forEach((link) => this._connect(link)));
@@ -1649,7 +1674,7 @@ class DaemonLinks {
     if (method === "prove")
       await chrome.storage.local.set({ [PROOF_KEY]: params.proof });
     else if (method === "reload")
-      await this._reload(params.version);
+      await this._reload(params.version, params.sessions ?? []);
     else
       throw new Error(`Unknown method: ${method}`);
     return {};
@@ -1657,7 +1682,7 @@ class DaemonLinks {
   async _reloadedFor() {
     return (await chrome.storage.local.get(RELOAD_KEY))[RELOAD_KEY];
   }
-  async _reload(version) {
+  async _reload(version, sessions) {
     if (version === workerVersion())
       throw new Error(`Version ${version} is running`);
     const inFolder = (await (await fetch(chrome.runtime.getURL("manifest.json"))).json()).version;
@@ -1665,10 +1690,13 @@ class DaemonLinks {
       throw new Error(`Version ${inFolder} is in the folder`);
     if (await this._reloadedFor() === version)
       throw new Error(`After a reload for ${version}, ${workerVersion()} was still running`);
-    if (this._isConnecting())
-      throw new Error("A session is just starting");
+    await this._findGone();
     await chrome.storage.local.set({ [RELOAD_KEY]: version });
-    setTimeout(() => chrome.runtime.reload(), 100);
+    const problem = this._inTheWay(sessions);
+    if (!problem)
+      return chrome.runtime.reload();
+    await chrome.storage.local.remove(RELOAD_KEY);
+    throw new Error(problem);
   }
   _onLost(link, code) {
     if (code === UNKNOWN_KEY || Date.now() > (link.lostAt ?? Infinity) + FORGET_MS) {
@@ -1725,8 +1753,10 @@ class PlaywrightExtension {
     // notes that there are none.
     __publicField(this, "_lastClosed", { at: 0, pinned: false });
     // rechrome: the daemon opens sessions over these, without the connect page.
-    __publicField(this, "_daemonLinks", new DaemonLinks((connectUrl, firstWindow) => this._openForDaemon(connectUrl, firstWindow), () => !!this._connecting.size || !!this._comingBack.size || this._pendingConnections.isWaiting));
+    __publicField(this, "_daemonLinks", new DaemonLinks((connectUrl, firstWindow) => this._openForDaemon(connectUrl, firstWindow), (sessions) => this._inTheWay(sessions), () => this._pendingConnections.findGone()));
     __publicField(this, "_tokenChanges", 0);
+    // rechrome: the connections of `rech session leftovers`.
+    __publicField(this, "_listing", /* @__PURE__ */ new Set());
     chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
     chrome.tabs.onCreated.addListener((tab) => {
       if (asksNothing(tab.pendingUrl || tab.url))
@@ -1864,11 +1894,6 @@ class PlaywrightExtension {
     const relayUrl = params.get("mcpRelayUrl") ?? "";
     if (!["127.0.0.1", "[::1]"].includes(new URL(relayUrl).hostname))
       throw new Error("Only programs on this computer can connect");
-    if (task === "leftovers") {
-      await this._cleanedUp();
-      await this._listLeftovers(await openRelayConnection(relayUrl, 2));
-      return {};
-    }
     const clientName = JSON.parse(params.get("client") ?? "{}").name;
     let opened;
     const connecting = [];
@@ -1877,6 +1902,10 @@ class PlaywrightExtension {
       this._comingBack.add(session);
     try {
       await this._cleanedUp();
+      if (task === "leftovers") {
+        await this._listLeftovers(await openRelayConnection(relayUrl, 2));
+        return {};
+      }
       const back = session ? await this._takeBack(session, relayUrl) : [];
       if (!back.length) {
         opened = await this._openTab(!background, firstWindow);
@@ -1924,6 +1953,14 @@ class PlaywrightExtension {
     for (const end = Date.now() + 5e3; tab.url !== url && Date.now() < end; tab = await chrome.tabs.get(tab.id))
       await new Promise((resolve) => setTimeout(resolve, 20));
     return tab;
+  }
+  // rechrome: why the extension can't reload now. A client that the daemon doesn't name, such as one of plain Playwright
+  // or of another daemon, would lose its connection for good.
+  _inTheWay(sessions) {
+    if (this._connecting.size || this._comingBack.size || this._pendingConnections.isWaiting)
+      return "A session is just starting";
+    const isKnown = (group) => !!group.owner && sessions.includes(group.owner.session.session);
+    return [...this._activeGroups].every(isKnown) && !this._listing.size ? void 0 : "Another client is connected";
   }
   // rechrome: takes the link that a client leaves, as long as the token is the one that let it in.
   _linkTaker() {
@@ -2015,11 +2052,16 @@ class PlaywrightExtension {
     if (selectorTabId !== void 0) {
       behind = await this._frontTabs.before(selectorTabId);
       await this._frontTabs.giveBack(selectorTabId);
-      connection.onclose = () => void chrome.tabs.remove(selectorTabId).catch(() => {
-      });
-      if (connection.closed)
-        return connection.onclose();
     }
+    this._listing.add(connection);
+    connection.onclose = () => {
+      this._listing.delete(connection);
+      if (selectorTabId !== void 0)
+        void chrome.tabs.remove(selectorTabId).catch(() => {
+        });
+    };
+    if (connection.closed)
+      return connection.onclose();
     connection.oncommand = async (method, { close }) => {
       if (method !== "rechrome.leftovers")
         throw new Error(`Unknown method: ${method}`);

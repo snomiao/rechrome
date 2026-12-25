@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
-  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
+  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionId, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
   keepSessionTabs, leftoverTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
   type CloseTabsOptions, type SessionEnd,
 } from "./session-tabs.ts";
@@ -340,7 +340,8 @@ describe("what the extension is told about a session", () => {
   const o = { socketRoot: "/tmp/pw-1/cli", session: "a1b2c3d4-work", policy: "auto" as const, graceMs: 120_000 };
   test("an id that stays the same, differs per session and daemon, and says nothing about them", () => {
     const param = extensionSessionParam(o)!;
-    expect(JSON.parse(param)).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto" });
+    expect(JSON.parse(param)).toEqual({ session: extensionSessionId(o.socketRoot, o.session), graceMs: 120_000, policy: "auto" });
+    expect(JSON.parse(param).session).toMatch(/^[0-9a-f]{20}$/);
     expect(extensionSessionParam(o)).toBe(param);
     expect(param).not.toContain("a1b2c3d4");
     expect(param).not.toContain("work");
