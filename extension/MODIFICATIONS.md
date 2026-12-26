@@ -11,6 +11,7 @@ Modified by rechrome contributors:
 - `src/ownedTabs.ts` (added): the list of tabs a rech session opened; closes them after
   a grace period when the session is lost, and gives them back when it returns, also after a
   reload of the extension.
+- `src/projectGroups.ts` (added): one tab group for all sessions of a project.
 - `src/frontTabs.ts` (added): which tab the user has in front, so that they keep it when a
   session works in the background.
 - `src/downloads.ts` (added): where Chrome puts a file that a session's page downloads.

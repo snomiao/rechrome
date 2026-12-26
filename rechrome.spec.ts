@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { parseUrl, authCheck, DEFAULT_PORT, ENV_KEY, deriveIdentity, normalizeRemote, normalizeCommandArgs, withDefaultScheme, resolveChromeProfileSelector, resolveGlobalProfile, extractGlobalProfileArg } from "./rechrome.ts";
-import { isUnderDir, splitCommand, groupLabel, isIsoSession } from "./serve.ts";
+import { isUnderDir, splitCommand, groupLabel, projectOf, isIsoSession } from "./serve.ts";
 import { sandboxConnectionWarning } from "./rechrome.ts";
 
 describe("sandbox connection warning", () => {
@@ -292,6 +292,11 @@ describe("groupLabel", () => {
     expect(groupLabel("github.com/o/repo#dir@feat/x")).toBe("repo:feat/x");
     expect(groupLabel("github.com/o/repo#repo")).toBe("repo");
     expect(groupLabel("dir@master")).toBe("dir");
+    // A "#" in the branch, or in the folder.
+    expect(groupLabel("github.com/o/repo#main@fix/#12")).toBe("repo:fix/#12");
+    expect(groupLabel("dir@fix/#12")).toBe("dir:fix/#12");
+    expect(groupLabel("github.com/o/repo#fix-#12@main")).toBe("repo");
+    expect(groupLabel("fix-#12@main")).toBe("fix-#12");
   });
   test("older clients and folders without git", () => {
     expect(groupLabel("https://github.com/o/repo/tree/branch")).toBe("repo:branch");
@@ -299,6 +304,45 @@ describe("groupLabel", () => {
     expect(groupLabel("mac:/path/to/user@dir")).toBe("user@dir");
     expect(groupLabel("192.168.0.7")).toBe("192.168.0.7");
     expect(groupLabel("")).toBe("");
+  });
+});
+
+describe("projectOf", () => {
+  const socketRoot = "/tmp/pw-1/cli", remote = "github.com/o/repo";
+  const of = (label: string, key: string, more: { scope?: string; share?: string } = {}) => projectOf({ label, key, socketRoot, ...more });
+  const at = (root: string, branch: string, remote?: string) => {
+    const { label, key } = deriveIdentity({ mode: "worktree", host: "mac", cwd: root, root, branch, remote });
+    return of(label, key);
+  };
+  test("the worktrees of a repository are one project", () => {
+    const main = at("/ws/repo/tree/main", "main", remote);
+    expect(main).toEqual({ key: expect.stringMatching(/^[0-9a-f]{20}$/), name: "repo" });
+    expect(at("/ws/repo/tree/fix", "fix/#12", remote)).toEqual(main);
+    expect(at("/ws/repo/tree/fix-#12", "a@b", remote)).toEqual(main);
+    expect(of(`https://${remote}/tree/fix/#12`, `https://${remote}/tree/fix/#12`)).toEqual(main); // an older client
+    expect(at("/ws/repo/tree/main", "main", "github.com/other/repo").key).not.toBe(main.key);
+    expect(projectOf({ label: `${remote}#main@main`, key: "worktree:/ws", socketRoot: "/tmp/pw-2/cli" }).key).not.toBe(main.key);
+  });
+  test("without a repository's address, the folder is the project", () => {
+    const [a, b] = [at("/ws/a/tree/main", "main"), at("/ws/b/tree/main", "main")];
+    expect(a.name).toBe("main");
+    expect(b.key).not.toBe(a.key);
+    expect(at("/ws/a", "main", "../origin").key).not.toBe(at("/ws/b", "main", "../origin").key);
+    expect(at("/ws/user@dir", "main").name).toBe("user@dir");
+    expect(of("mac:/tmp/x", "worktree:/tmp/x").name).toBe("x");
+    // Older clients send no key of their own.
+    expect(of("mac:/tmp/x", "mac:/tmp/x").key).not.toBe(of("mac:/tmp/y", "mac:/tmp/y").key);
+    expect(of("mac:/", "worktree:/").name).not.toBe("");
+    expect(of("a", `worktree:/${"n".repeat(100)}`).name).toHaveLength(64);
+  });
+  test("a guest never shares the owner's, nor another guest's", () => {
+    const label = `${remote}#main@main`, key = "worktree:/ws/repo";
+    const guest = (device: string, claims: string, key: string) => of(claims, `share:s1:${device}:${key}`, { scope: `share:s1:${device}`, share: "alice" });
+    const all = [of(label, key), of(label, `scoped:${key}`, { scope: "listener:lan" }), guest("d1", "alice", key), guest("d2", "alice", key)];
+    expect(new Set(all.map(project => project.key)).size).toBe(4);
+    // Whatever it says that it works on.
+    expect(guest("d1", label, "worktree:/elsewhere")).toEqual(all[2]!);
+    expect(all[2]!.name).toBe("alice");
   });
 });
 

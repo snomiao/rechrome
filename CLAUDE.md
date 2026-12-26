@@ -24,6 +24,11 @@ predictability contract: a human can tell which browser they're driving from whe
   `<remote>#<basename>@<branch>` *label* is render-only (logs, `identity:` line, tab-group name via
   `groupLabel`, which prefers the session's own name). Never key on the label. Profile is mixed into the hash via a NUL separator, kept
   out of the label.
+- **The sessions of a project share a tab group** (extension 0.3.0). The daemon says which project (`projectOf` in `serve.ts`,
+  `project: { key, name }` in `extensionSessionParam`): the repository's remote, which all its worktrees have, else the
+  session's key. Never a label without a remote: `main@main` is the name of many. The key has in it whose sessions they are
+  (`scope`). A guest's client can say any label, so without that it would get into the owner's group. Only a session whose
+  tabs are recorded has a project. Without one (`RECH_TAB_GRACE=0`, plain Playwright) it has a group of its own, as before.
 - **`RECH_IDENTITY`** selects the mode: `worktree` (default) | `branch` (legacy opt-in, restores the old
   key) | `cwd`. Don't hard-flip the default — changing the key orphans live sessions.
 - **`rech --isolate <args>`** is sugar for `-s=<random>` — a throwaway session for fragile single-shot
@@ -39,8 +44,12 @@ predictability contract: a human can tell which browser they're driving from whe
 - **A lost session's tabs are closed by the extension alone** (#184, `ownedTabs.ts` in the fork's
   `packages/extension`): when the session's process, the daemon or the connection is gone, nothing else is
   left that knows them. It keeps the list in `storage.local` (a reload empties `storage.session`), waits
-  `RECH_TAB_GRACE` in a grey "closing" group, and gives the tabs back to a connection with the same session
+  `RECH_TAB_GRACE` in a grey "closing" group of the session's own, and gives the tabs back to a connection with the same session
   id (`extensionSessionParam`, in the connect page's address). Rules that are easy to break:
+  - The Chrome group doesn't say whose a tab is: other sessions of the project have theirs in it too. Ask the list.
+  - Known limit: a popup with a window of its own has no group yet, and Chrome names the tab in front as its opener. When that
+    belongs to a session without a project (opened before 0.3.0, or plain Playwright), that session attaches to the popup, and the one
+    that opened it still closes it. Two sessions without a project always did so. It ends when the older one is opened again.
   - A tab is the session's only if the session created it or one of its pages opened it while the session
     was acting. Anything else in the group is the user's and is never closed. Chrome puts a popup straight
     into its opener's group, and `openerTabId` names the tab in front, not the page that opened it, so only
