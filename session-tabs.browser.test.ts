@@ -5,6 +5,7 @@
 //
 // Opt in:  RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts
 //          Only with RECH_TEST_HEADED=1 as well do those run that need a Chrome with windows, on the screen.
+//          RECH_TEST_CHROME=<path>: with another Chrome for Testing, such as the newest, which most people have.
 // Needs:   vendor/ (bun install) and Playwright's Chromium (bunx playwright install chromium).
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync } from "fs";
@@ -54,7 +55,7 @@ function willForget(profile: string): boolean {
  */
 async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false } = {}) {
   const { chromium } = await import(PW);
-  const bin: string = chromium.executablePath();
+  const bin: string = process.env.RECH_TEST_CHROME || chromium.executablePath();
   if (!existsSync(bin)) throw new Error(`no Chromium at ${bin}: bunx playwright install chromium`);
   const dist = join(root, "extension");
   if (!before) cpSync(join(REPO, "extension"), dist, { recursive: true }); // a disposable copy
@@ -322,7 +323,9 @@ test.skipIf(!enabled)("a lost session: its tabs wait, go back to it or close, an
   await only("the tabs of a session lost to a reload of the extension closed", "/popup");
   await until("the log says why", () => /session \S+-a ended: extension-gone/.test(h.daemonLog()));
 
-  // Several at once. One the user is looking at waits until they leave it.
+  // Several at once. One the user is looking at waits until they leave it. Nobody looks when nobody is at the computer, which
+  // may well be so while this runs.
+  await cdp((await browser.worker())!, "Runtime.evaluate", { expression: "chrome.idle.queryState = async () => 'active'" });
   for (const name of ["b", "c", "d"]) await h.openAndLose(name, url(`/${name}`));
   await browser.show((await browser.page(url("/d")))!);
   await until("the two in the background closed", async () => !(await browser.pages()).some(u => /\/[bc]$/.test(u)), 60_000);
