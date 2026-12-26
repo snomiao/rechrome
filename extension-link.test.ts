@@ -100,14 +100,18 @@ test("after a reload of the extension, a session comes back with the key of the 
   const asked = askAgain(opener, link, seal(link, { folder: profile.folder }));
   await Bun.sleep(200);
   const seen: unknown[] = [];
-  let noTabs = false;
-  const extension = connect(link, { profile, onOpen: (url, firstWindow, again) => { seen.push([url, firstWindow, again]); return { noTabs }; } });
+  let noTabs = false, problem: string | undefined;
+  const extension = connect(link, { profile, onOpen: (url, firstWindow, again) => { seen.push([url, firstWindow, again]); return problem ? { error: problem } : { noTabs }; } });
   expect(await asked).toEqual({ opened: true, noTabs: false });
   expect(seen).toEqual([["chrome-extension://x/connect.html?mcpRelayUrl=1", false, true]]);
   noTabs = true;
   expect(await askAgain(opener, link, seal(link, { folder: profile.folder }))).toEqual({ opened: false, noTabs: true });
-  // Any other session opens as before.
   noTabs = false;
+  // It is there and has still to do with an earlier try: the session may wait longer than for one that is gone.
+  problem = "An earlier connection is just taking the tabs";
+  expect(await askAgain(opener, link, seal(link, { folder: profile.folder }))).toEqual({ opened: false, noTabs: false, busy: true });
+  problem = undefined;
+  // Any other session opens as before.
   await links.open(TOKEN, "chrome-extension://x/connect.html?mcpRelayUrl=2");
   expect(seen.at(-1)).toEqual(["chrome-extension://x/connect.html?mcpRelayUrl=2", false, undefined]);
   extension.ws.close();

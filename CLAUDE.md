@@ -126,6 +126,8 @@ predictability contract: a human can tell which browser they're driving from whe
   - Such a session's tab starts at the extension's `session.html` and goes on only when Chrome has got there: `leftovers`
     knows rech's tabs by the first entry in their history. It has to be a page of the extension, because Chrome refuses
     the debugger on `about:blank#something`, and then the session opens a second tab.
+  - After the worker was away, all sessions want their tabs back at once. On a busy computer that took over 40 s, and sessions that gave
+    up lost their tabs. The daemon answers `busy` while the extension is there and not done, and the relay then waits up to 100 s.
   - The extension knows one address. The daemon keeps its port (`~/.rechrome/extension-link.json`).
   - Messages every 20 s keep the worker awake. If it was stopped anyway, an alarm brings it back within 8 s, and a session
     waits 10 s for that. Nothing else wakes it: a start without a window doesn't in a profile that is open.

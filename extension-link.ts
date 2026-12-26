@@ -58,9 +58,9 @@ const START_MS = 20_000;
 const WAIT_MS = { first: 0, started: 10_000, once: 4_000, again: 10_000 };
 /**
  * `closed`: there was a link before, but not now. The profile may not be open. `windowless`: it is, but has no window.
- * `noTabs`: the session that wants to come back has none left there.
+ * `noTabs`: the session that wants to come back has none left there. `busy`: the extension is there and hasn't got to it yet.
  */
-type Opened = "opened" | "closed" | "windowless" | "noTabs" | "failed";
+type Opened = "opened" | "closed" | "windowless" | "noTabs" | "busy" | "failed";
 /** `folder` is the session's profile. Without one, Chrome would pick it: then only the token tells. `signal`: nobody waits any more. */
 type Asked = { folder?: string; firstWindow?: boolean; how: keyof typeof WAIT_MS; signal?: AbortSignal };
 type Answer = { error?: string; result?: { windowless?: boolean; noTabs?: boolean } };
@@ -273,7 +273,7 @@ export class ExtensionLinks {
           const asked = await this._unseal(link, await req.text());
           if (typeof asked?.url !== "string") return new Response(null, { status: 403 });
           const result = await this._open(link, asked.url, { folder: typeof asked.folder === "string" ? asked.folder : undefined, how: "again", signal: req.signal });
-          return Response.json({ opened: result === "opened", noTabs: result === "noTabs" });
+          return Response.json({ opened: result === "opened", noTabs: result === "noTabs", ...(result === "busy" ? { busy: true } : {}) });
         }
         if (pathname === "/open" && req.method === "POST") {
           const ticket = this._tickets.get(req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "");
@@ -405,7 +405,8 @@ export class ExtensionLinks {
     if (!ws || signal?.aborted) return "failed";
     const { error, result } = await this._call(ws, "open", { url: address.href, firstWindow, ...(isAgain ? { again: true } : {}) });
     if (error) this._o.log(`extension link: ${id.slice(0, 8)} could not ${isAgain ? "take a session back" : "open a session"} (${String(error).split("\n")[0]!.slice(0, 200)})${isAgain ? "" : "; opening the connect page instead"}`);
-    if (error) return "failed";
+    // On a busy computer it takes a while to get all sessions back after the worker was away. They then wait longer for it.
+    if (error) return isAgain && error !== BROKE ? "busy" : "failed";
     if (result?.windowless) return "windowless";
     if (result?.noTabs) return "noTabs";
     if (folder) this._starts.delete(folder);
