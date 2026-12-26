@@ -31,11 +31,14 @@ type Log = (msg: string) => void;
 // ---- runtime: node-datachannel ---------------------------------------------------------
 // A native module. Inside this repo it is a (trusted) dev dependency; a global `bun i -g
 // rechrome` can't run its postinstall, so on first use we install it once into
-// ~/.rechrome/webrtc, where our own package.json marks it trusted.
+// ~/.rechrome/webrtc, where our own package.json marks it trusted. A failure is not kept: this
+// process may outlive it (a bridge, the client daemon, serve), and the next use finds what
+// another command has installed since.
 export const WEBRTC_RUNTIME_DIR = join(homedir(), ".rechrome", "webrtc");
 let rtcModule: Promise<any> | undefined;
 export function loadRTC(log: Log = m => console.error(m)): Promise<{ RTCPeerConnection: any }> {
-  return rtcModule ??= (async () => {
+  if (rtcModule) return rtcModule;
+  const loading: Promise<any> = (async () => {
     try { return await import("node-datachannel/polyfill"); } catch { /* fall through to the runtime dir */ }
     // Without a node_modules there, bun would fetch the package itself, with this process's settings.
     const entry = () => { if (!existsSync(join(WEBRTC_RUNTIME_DIR, "node_modules"))) return null; try { return Bun.resolveSync("node-datachannel/polyfill", WEBRTC_RUNTIME_DIR); } catch { return null; } };
@@ -54,6 +57,9 @@ export function loadRTC(log: Log = m => console.error(m)): Promise<{ RTCPeerConn
     if (status !== 0 || !path) throw new Error(`Could not install WebRTC support (node-datachannel): ${stderr.trim().slice(-400) || `bun install exited ${status}`}`);
     return import(path);
   })();
+  rtcModule = loading;
+  loading.catch(() => { if (rtcModule === loading) rtcModule = undefined; });
+  return loading;
 }
 
 export function iceServersFromEnv(env = process.env): IceServer[] {
@@ -426,10 +432,13 @@ export async function liveBridge(token: string, dir = BRIDGE_DIR): Promise<(Brid
 const speaksOurs = (bridge: { peer: PeerVersion }) => bridge.peer.protocol === undefined || bridge.peer.protocol === PROTOCOL;
 
 /** Start a detached bridge process (`rech bridge`) and wait for it to answer. A bridge that speaks
- *  another protocol (another rech version's) is left to exit when idle; a new one takes its file. */
+ *  another protocol (another rech version's) is left to exit when idle; a new one takes its file.
+ *  WebRTC support is installed here first: a bridge keeps the settings of the directory it was
+ *  started in, and is used from every other one, so a refusal must not leave one behind. */
 export async function spawnBridge(token: string, signal: string, entry: string[], dir = BRIDGE_DIR): Promise<BridgeInfo> {
   const existing = await liveBridge(token, dir);
   if (existing && speaksOurs(existing)) return existing;
+  await loadRTC();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const logPath = join(dir, `${roomOf(token)}.log`);
   // The token goes through the environment, not argv, so `ps` never shows it.

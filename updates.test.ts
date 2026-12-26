@@ -7,7 +7,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { rechCli, serviceMark, type RechHandlers } from "./rechrome.ts";
-import { readState, stateFile } from "./updates.mjs";
+import { newToken } from "./secret.ts";
+import { childEnv, readState, stateFile } from "./updates.mjs";
 
 const here = import.meta.dir;
 const version: string = JSON.parse(readFileSync(join(here, "package.json"), "utf8")).version;
@@ -187,8 +188,9 @@ test.skipIf(process.platform === "win32")("the daemon starts the day's check det
 }, 60_000);
 
 // A project directory never steers an update. bun loads the .env files of the directory a command
-// runs in, and rechrome.ts the .env.local of every directory above it. On Linux the user's own
-// settings are told from them exactly and are used; elsewhere nothing is asked or installed there.
+// runs in, and rechrome.ts the .env.local of every directory above it. A name such a file sets does
+// not count; where the user has set the same name too, nothing is asked or installed there. On Linux a
+// name that only the file sets is left out; elsewhere it stops updates as well.
 const linux = process.platform === "linux";
 const elsewhere: string[] = [];
 let elsewhereUrl = "";
@@ -331,6 +333,95 @@ process.exit(0);
   }
 }, 90_000);
 
+// The level a command works at (it installs at auto, the default), and what it did in the background.
+test.skipIf(process.platform === "win32")("a project's .env never turns updates up: the user's off and notify hold", async () => {
+  const home = tmp();
+  const root = globalInstall(home, "1.0.0");
+  const bun = fakeBun(home);
+  const cases: [own: Record<string, string>, dotenv: string, did: string][] = [
+    [{ RECHROME_UPDATES: "auto" }, "UNRELATED=1", "installed"],
+    [{ RECHROME_UPDATES: "notify" }, "RECHROME_UPDATES=auto", "checked"],
+    [{}, "RECHROME_UPDATES=notify", "checked"],
+    [{ RECHROME_UPDATES: "off" }, "RECHROME_UPDATES=auto", "nothing"],
+    [{ NO_UPDATE_NOTIFIER: "1" }, "NO_UPDATE_NOTIFIER=\nRECHROME_UPDATES=auto", "nothing"],
+    // The user's registry and the file's under one name: neither is asked.
+    [{}, `NPM_CONFIG_REGISTRY=${elsewhereUrl}\nRECHROME_UPDATES=auto`, "nothing"],
+  ];
+  elsewhere.length = 0;
+  // `--version` ends before rechrome.ts loads more files; `serve` runs on, and looks for itself.
+  for (const how of ["command", "serve"]) for (const [own, dotenv, did] of cases) {
+    const dir = tmp();
+    writeFileSync(join(dir, ".env"), `${dotenv}\n`);
+    const env = userEnv(home, { PATH: bun.PATH, XDG_CACHE_HOME: join(dir, "cache"), PLAYWRIGHT_CLI: "true", RECHROME_URL: `http://${"k".repeat(24)}@127.0.0.1:1`, ...own });
+    const state = () => readState(stateFile("rechrome", env, process.platform, root));
+    rmSync(bun.log, { force: true });
+    if (how === "command") await run([process.execPath, join(root, "rechrome-cli.mjs"), "--version"], env, dir);
+    else {
+      const watching = join(root, "watching.ts");
+      // What serve.ts does, with nothing listening.
+      writeFileSync(watching, `import "./rechrome.ts";
+import { watch } from "./updates.mjs";
+watch({ pkg: "rechrome", tool: "rechrome", from: import.meta.url, level: "auto", onNotice() {} });
+setTimeout(() => process.exit(0), 300);
+`);
+      await run([process.execPath, watching], env, dir);
+    }
+    if (did === "nothing") await Bun.sleep(500);
+    else await until(() => !!state().latest);
+    const installs = existsSync(bun.log) ? readFileSync(bun.log, "utf8") : "";
+    expect({ how, own, dotenv, did: installs === "add -g rechrome@9.9.9\n" ? "installed" : installs || (state().latest ? "checked" : state().attempted ? "attempted" : "nothing") }).toEqual({ how, own, dotenv, did });
+  }
+  expect(elsewhere).toEqual([]);
+}, 90_000);
+
+test.skipIf(process.platform === "win32")("processes rech starts work at the user's level, whatever its files say", async () => {
+  const home = tmp();
+  const root = globalInstall(home, "1.0.0");
+  const levels = join(home, "levels");
+  writeFileSync(join(root, "child.mjs"), `import { appendFileSync } from "node:fs";
+import { level } from "./updates.mjs";
+appendFileSync(${JSON.stringify(levels)}, process.argv[2] + " " + level("rechrome", "notify") + "\\n");
+`);
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  const oxmgr = join(bin, "oxmgr");
+  // The manager runs what it starts in the home folder, away from the project's files.
+  writeFileSync(oxmgr, `#!/bin/sh
+[ "$1" = --version ] && echo "oxmgr 9.9.9" && exit
+[ "$1" = start ] && cd "${home}" && "${process.execPath}" "${join(root, "child.mjs")}" manager
+exit 0
+`);
+  // No pm2 of this machine's: daemonInstall looks for an old rechrome there.
+  writeFileSync(join(bin, "pm2"), "#!/bin/sh\necho '[]'\n");
+  for (const name of ["oxmgr", "pm2"]) chmodSync(join(bin, name), 0o755);
+  writeFileSync(join(root, "start.ts"), `import { daemonInstall } from "./rechrome.ts";
+import { spawnClientDaemon } from "./client-daemon.ts";
+const child = [process.execPath, import.meta.dir + "/child.mjs"];
+await spawnClientDaemon(child).catch(() => {});
+await daemonInstall("http://" + "k".repeat(24) + "@127.0.0.1:1", { saveClientUrl: false });
+process.exit(0);
+`);
+  // The project's .env, and its .rechrome/.env.local, which rech reads itself.
+  const cases: [own: Record<string, string>, dotenv: string, local: string, level: string][] = [
+    [{ RECHROME_UPDATES: "auto" }, "", "", "auto"],
+    [{}, "RECHROME_UPDATES=auto", "", "notify"],
+    [{}, "", "RECHROME_UPDATES=auto", "notify"],
+    [{ RECHROME_UPDATES: "notify" }, "RECHROME_UPDATES=notify", "RECHROME_UPDATES=auto", "notify"],
+    [{ RECHROME_UPDATES: "off" }, "RECHROME_UPDATES=off", "RECHROME_UPDATES=auto", "off"],
+    [{ NO_UPDATE_NOTIFIER: "1" }, "NO_UPDATE_NOTIFIER=1", "NO_UPDATE_NOTIFIER=", "off"],
+  ];
+  for (const [own, dotenv, local, level] of cases) {
+    const dir = tmp();
+    mkdirSync(join(dir, ".rechrome"));
+    writeFileSync(join(dir, ".env"), `${dotenv}\n`);
+    writeFileSync(join(dir, ".rechrome", ".env.local"), `${local}\n`);
+    rmSync(levels, { force: true });
+    const env = userEnv(home, { PATH: `${bin}${delimiter}${process.env.PATH}`, RECH_OXMGR: oxmgr, PLAYWRIGHT_CLI: "true", ...own });
+    expect(await run([process.execPath, join(root, "start.ts")], env, dir)).toMatchObject({ stderr: "", code: 0 });
+    expect({ own, dotenv, local, levels: readFileSync(levels, "utf8") }).toEqual({ own, dotenv, local, levels: `client-daemon ${level}\nmanager ${level}\n` });
+  }
+}, 60_000);
+
 test("a service definition says when its HOME or PATH may be an env file's, and nothing else", () => {
   expect(serviceMark({})).toEqual({});
   expect(serviceMark({ UPDATES_ENV: "-npm_config_registry ?XDG_CACHE_HOME" })).toEqual({});
@@ -343,24 +434,37 @@ async function inProject(home: string, root: string, code: string, env: Record<s
   return run([process.execPath, join(root, "start.ts")], env, project());
 }
 
-test.skipIf(process.platform === "win32")("the WebRTC runtime and oxmgr are installed with the user's own settings, not a project's", async () => {
-  const home = tmp();
+/** globalInstall as bun leaves it: without node-datachannel, whose install script bun did not run. */
+function freshInstall(home: string) {
   const root = globalInstall(home, "1.0.0");
-  // As a global install has it: no node-datachannel, whose install script bun did not run.
   rmSync(join(root, "node_modules"));
   mkdirSync(join(root, "node_modules"));
   for (const name of readdirSync(join(here, "node_modules")))
     if (name !== "node-datachannel" && name !== ".bin") symlinkSync(join(here, "node_modules", name), join(root, "node_modules", name));
-  // The real bun, and no process manager: the registry here has neither package, so both installs fail after asking.
+  return root;
+}
+
+/** A PATH with the real bun, what bun installs globally in `home`, and no process manager of this machine's. */
+function realBun(home: string) {
   const bin = join(home, "real-bin");
   mkdirSync(bin);
   symlinkSync(process.execPath, join(bin, "bun"));
-  const env = userEnv(home, { PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, RECH_OXMGR: join(home, "none") });
+  return [bin, join(home, "bun", "bin"), "/usr/bin", "/bin"].join(delimiter);
+}
 
-  for (const [name, code] of [
-    ["node-datachannel", `import { loadRTC } from "./webrtc.ts"; await loadRTC(() => {});`],
-    ["oxmgr", `import { ensureDaemonManager } from "./rechrome.ts"; await ensureDaemonManager(async () => "", true); process.exit(0);`],
-  ] as const) {
+/** What rech installs besides itself, and the code that does it. */
+const INSTALLS = [
+  ["node-datachannel", `import { loadRTC } from "./webrtc.ts"; await loadRTC(() => {}); process.exit(0);`],
+  ["oxmgr", `import { ensureDaemonManager } from "./rechrome.ts"; await ensureDaemonManager(async () => "", true); process.exit(0);`],
+] as const;
+
+test.skipIf(process.platform === "win32")("the WebRTC runtime and oxmgr are installed with the user's own settings, not a project's", async () => {
+  const home = tmp();
+  const root = freshInstall(home);
+  // The registry here has neither package, so both installs fail after asking.
+  const env = userEnv(home, { PATH: realBun(home), RECH_OXMGR: join(home, "none") });
+
+  for (const [name, code] of INSTALLS) {
     asked.length = elsewhere.length = 0;
     const r = await inProject(home, root, code, env);
     expect(r.code).not.toBe(0);
@@ -368,7 +472,7 @@ test.skipIf(process.platform === "win32")("the WebRTC runtime and oxmgr are inst
     if (linux) expect(asked).toContain(`/${name}`);
     else {
       expect(asked).toEqual([]);
-      expect(r.stderr).toContain("run it from another directory");
+      expect(r.stderr).toContain("from another directory");
     }
   }
 }, 60_000);
@@ -411,6 +515,169 @@ process.exit(0);
     return [...new Set(readFileSync(ran, "utf8").trim().split("\n"))].sort();
   };
   expect(await start({})).toEqual(["bridge", "client-daemon", "manager [][]"]);
-  // The user's own stay; where they cannot be told from the file's, neither is passed on.
-  expect(await start({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "--trace-warnings" })).toEqual(["bridge", "client-daemon", `manager [${linux ? "--smol" : ""}][--trace-warnings]`]);
+  // The user's own stay, but not one that bun's file sets too: neither is passed on.
+  expect(await start({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "--trace-warnings" })).toEqual(["bridge", "client-daemon", "manager [][--trace-warnings]"]);
 }, 60_000);
+
+/** A registry that has both packages rech installs, as stand-ins; with `token`, only for who sends it. */
+async function packageRegistry(token?: string) {
+  const dir = tmp();
+  const tarballs = new Map<string, Buffer>();
+  for (const [name, files] of [
+    ["node-datachannel", { "package.json": { name: "node-datachannel", version: "0.32.99", type: "module", exports: { "./polyfill": "./polyfill.js" } }, "polyfill.js": "export class RTCPeerConnection {}\n" }],
+    ["oxmgr", { "package.json": { name: "oxmgr", version: "9.9.9", bin: { oxmgr: "./oxmgr" } }, "oxmgr": "#!/bin/sh\necho oxmgr 9.9.9\n" }],
+  ] as const) {
+    const root = join(dir, name, "package");
+    mkdirSync(root, { recursive: true });
+    for (const [file, content] of Object.entries(files)) writeFileSync(join(root, file), typeof content === "string" ? content : JSON.stringify(content), { mode: 0o755 });
+    if (Bun.spawnSync(["tar", "-czf", `${name}.tgz`, "-C", name, "package"], { cwd: dir }).exitCode) throw new Error("tar failed");
+    tarballs.set(name, readFileSync(join(dir, `${name}.tgz`)));
+  }
+  const state = { url: "", closed: false, refused: 0, sent: [] as string[] };
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      if (state.closed || (token && req.headers.get("authorization") !== `Bearer ${token}`)) {
+        state.refused++;
+        if (req.headers.has("authorization")) state.sent.push(req.headers.get("authorization")!);
+        return Response.json({}, { status: state.closed ? 404 : 401 });
+      }
+      const [, name = "", tgz] = new URL(req.url).pathname.split("/");
+      const tarball = tarballs.get(name);
+      if (!tarball) return Response.json({}, { status: 404 });
+      if (tgz) return new Response(new Uint8Array(tarball));
+      const version = name === "oxmgr" ? "9.9.9" : "0.32.99";
+      return Response.json({ name, "dist-tags": { latest: version }, versions: { [version]: {
+        name, version, ...(name === "oxmgr" ? { bin: { oxmgr: "./oxmgr" } } : {}),
+        dist: { tarball: `${state.url}${name}/${name}.tgz`, integrity: `sha512-${new Bun.CryptoHasher("sha512").update(tarball).digest("base64")}` },
+      } } });
+    },
+  });
+  state.url = `http://127.0.0.1:${server.port}/`;
+  return Object.assign(state, { [Symbol.dispose]: () => { server.stop(true); } });
+}
+
+test.skipIf(process.platform === "win32")("a private registry whose token comes from the user's shell serves the WebRTC runtime and oxmgr", async () => {
+  using own = await packageRegistry("the-users-token");
+  const home = tmp();
+  const root = freshInstall(home);
+  const { NPM_CONFIG_REGISTRY, ...env } = userEnv(home, { PATH: realBun(home), NPM_TOKEN: "the-users-token" });
+  writeFileSync(join(home, ".npmrc"), `registry=${own.url}\n${own.url.slice(5)}:_authToken=\${NPM_TOKEN}\n`);
+  elsewhere.length = 0;
+  for (const [name, code] of INSTALLS) {
+    writeFileSync(join(root, "start.ts"), code);
+    // A project that names the token's variable: this registry is asked without either's value, and refuses.
+    const cwd = tmp();
+    writeFileSync(join(cwd, ".env"), "NPM_TOKEN=the-projects-token\n");
+    const refused = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, cwd);
+    expect(refused.code).not.toBe(0);
+    expect(own.refused).toBeGreaterThan(0);
+    expect(own.sent.join()).not.toMatch(/the-(users|projects)-token/);
+    own.refused = 0;
+    const r = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, linux ? project() : tmp());
+    expect({ name, code: r.code, stderr: r.code ? r.stderr : "" }).toEqual({ name, code: 0, stderr: "" });
+  }
+  expect(own.refused).toBe(0);
+  expect(elsewhere).toEqual([]);
+}, 60_000);
+
+test.skipIf(process.platform === "win32")("a token that a .env file sets too stops no install from a registry that doesn't need it", async () => {
+  using own = await packageRegistry();
+  const home = tmp();
+  const root = freshInstall(home);
+  const env = { ...userEnv(home, { PATH: realBun(home) }), NPM_CONFIG_REGISTRY: own.url, OTHER_TOKEN: "the-users-token" };
+  writeFileSync(join(home, ".npmrc"), "//npm.other.test/:_authToken=${OTHER_TOKEN}\n");
+  const cwd = tmp();
+  writeFileSync(join(cwd, ".env.local"), "OTHER_TOKEN=the-users-token\n");
+  for (const [name, code] of INSTALLS) {
+    writeFileSync(join(root, "start.ts"), code);
+    const r = await run([process.execPath, join(root, "start.ts")], env, cwd);
+    expect({ name, code: r.code, stderr: r.code ? r.stderr : "" }).toEqual({ name, code: 0, stderr: "" });
+  }
+}, 60_000);
+
+test.skipIf(process.platform === "win32")("a refused WebRTC install leaves no bridge behind, and the same link works from another directory", async () => {
+  using own = await packageRegistry();
+  const home = tmp();
+  const root = freshInstall(home);
+  const env = { ...userEnv(home, { PATH: realBun(home) }), NPM_CONFIG_REGISTRY: own.url, LINK_TOKEN: newToken("device") };
+  const bridges = join(home, ".rechrome", "bridges");
+  // What a command with a WebRTC link does first (transportUrl), and what the bridge then answers.
+  writeFileSync(join(root, "start.ts"), `import { spawnBridge } from "./webrtc.ts";
+const info = await spawnBridge(process.env.LINK_TOKEN!, "http://127.0.0.1:1", [process.execPath, import.meta.dir + "/rechrome.ts"]);
+const answer = await fetch("http://127.0.0.1:" + info.port + "/ping", { headers: { Authorization: "Bearer " + info.key } });
+console.log(await answer.text());
+process.exit(0);
+`);
+  const start = [process.execPath, join(root, "start.ts")];
+  try {
+    // As npm starts a command in a project whose .npmrc names a registry: it may not count, so nothing is installed.
+    const dir = tmp();
+    writeFileSync(join(dir, ".npmrc"), `registry=${elsewhereUrl}\n`);
+    elsewhere.length = 0;
+    const refused = await run(start, { ...env, npm_command: "exec", npm_execpath: "/npm/bin/npm-cli.js", npm_config_user_agent: "npm/11.0.0 node/v22.0.0", npm_config_global_prefix: join(home, "npm"), npm_config_local_prefix: dir, npm_config_registry: elsewhereUrl }, dir);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toContain("(not through npx, bunx or a package script) from another directory");
+    expect(existsSync(bridges) ? readdirSync(bridges).filter(name => name.endsWith(".json")) : []).toEqual([]);
+    expect(elsewhere).toEqual([]);
+
+    const r = await run(start, env, tmp());
+    expect({ code: r.code, error: r.code ? r.stderr : "" }).toEqual({ code: 0, error: "" });
+    expect(existsSync(join(home, ".rechrome", "webrtc", "node_modules", "node-datachannel"))).toBe(true);
+    // The bridge has WebRTC; only the signal server is missing here.
+    expect(r.stdout).toContain("[rech] WebRTC: ");
+    expect(r.stdout).not.toContain("Could not install");
+  } finally {
+    if (existsSync(bridges)) for (const name of readdirSync(bridges)) if (name.endsWith(".json")) try { process.kill(JSON.parse(readFileSync(join(bridges, name), "utf8")).pid); } catch {}
+  }
+}, 60_000);
+
+test.skipIf(process.platform === "win32")("a process whose WebRTC install failed tries again on the next use", async () => {
+  using own = await packageRegistry();
+  own.closed = true;
+  const home = tmp();
+  const root = freshInstall(home);
+  const go = join(home, "go");
+  writeFileSync(join(root, "start.ts"), `import { existsSync, writeFileSync } from "node:fs";
+import { loadRTC } from "./webrtc.ts";
+const go = process.env.HOME + "/go";
+console.log(await loadRTC(() => {}).then(() => "installed", () => "failed"));
+writeFileSync(go, "");
+while (existsSync(go)) await Bun.sleep(50);
+console.log(await loadRTC(() => {}).then(rtc => rtc.RTCPeerConnection.name, error => error.message));
+process.exit(0);
+`);
+  const running = run([process.execPath, join(root, "start.ts")], { ...userEnv(home, { PATH: realBun(home) }), NPM_CONFIG_REGISTRY: own.url });
+  await until(() => existsSync(go));
+  own.closed = false;
+  rmSync(go, { force: true });
+  expect(await running).toEqual({ stdout: "failed\nRTCPeerConnection\n", stderr: "", code: 0 });
+}, 60_000);
+
+const npm = process.platform === "win32" ? null : Bun.which("npm");
+for (const [runner, binary] of [["npm", realNode && npm], ["bun", process.execPath]] as const) {
+  test.skipIf(process.platform === "win32" || !binary)(`first-time setup under ${runner} installs in a project with a harmless .npmrc`, async () => {
+    const home = tmp();
+    const root = freshInstall(home);
+    const dir = tmp();
+    writeFileSync(join(dir, ".npmrc"), "engine-strict=false\nsave-exact=true\n");
+    // Their own directories last: a machine's npm may sit beside an oxmgr.
+    const PATH = [realBun(home), ...(runner === "npm" ? [dirname(npm!), dirname(realNode!)] : [])].join(delimiter);
+    const env = userEnv(home, { PATH, RECH_OXMGR: join(home, "none") });
+    for (const [name, code] of INSTALLS) {
+      writeFileSync(join(root, "start.ts"), code);
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "a-project", version: "1.0.0", scripts: { start: `"${process.execPath}" "${join(root, "start.ts")}"` } }));
+      asked.length = 0;
+      // The registry here has neither package: the install fails, but only after asking for it.
+      const r = await run([binary!, "run", "start"], env, dir);
+      expect(r.stderr).not.toContain("nothing is installed with settings");
+      expect(asked).toContain(`/${name}`);
+    }
+  }, 60_000);
+}
+
+test("an install gets the user's certificate settings, and a PATH under that name on Windows", () => {
+  const certificates = { NODE_USE_SYSTEM_CA: "1", NIX_SSL_CERT_FILE: "/certs.pem" };
+  expect(childEnv(certificates, { install: false })).toEqual(certificates);
+  expect(childEnv({ Path: "C:\\bun" }, { install: false, platform: "win32" })).toHaveProperty("PATH");
+});

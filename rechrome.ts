@@ -204,6 +204,10 @@ const inheritedEnvKeys = new Set(Object.keys(process.env).filter(key => !bunLoad
 // and gives it to everything it runs), but with UPDATES_ENV, which Bun.spawn leaves out.
 const managerEnv: Record<string, string | undefined> = ownOptions(markEnv());
 
+// What turns updates off. A file never undoes one that is set, not even where the folder's .env gives
+// it too, which makes it look like a file's (bunAutoloadedKeys).
+const UPDATES_OFF = /^(CI|NODE_ENV|SUDO_USER|(RECHROME_)?NO_UPDATE_NOTIFIER)$/;
+
 /** Where RECHROME_URL came from: "environment", an env file's path, or undefined when unset. */
 export let rechromeUrlSource: string | undefined;
 
@@ -218,7 +222,7 @@ export async function loadNearestEnv(extraFallbacks: string[] = [GLOBAL_ENV_FILE
     for (const line of raw.split("\n")) {
       const m = line.match(/^\s*([^#=\s][^#=]*?)\s*=\s*(.*?)\s*$/);
       if (!m || m[1].startsWith("#")) continue;
-      if (seen.has(m[1])) continue;
+      if (seen.has(m[1]) || (UPDATES_OFF.test(m[1]) && process.env[m[1]])) continue;
       seen.add(m[1]);
       if (m[1] === ENV_KEY) rechromeUrlSource = path;
       process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");

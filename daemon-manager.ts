@@ -221,26 +221,22 @@ $desktops=@(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-
 
 /**
  * The environment to install a package with: the user's own registry, proxy, certificate and
- * package manager settings, and nothing else of this process's. Start the install outside the
+ * package manager settings, the variables their own npm configuration names (a registry token,
+ * say), and nothing else of this process's. Start the install outside the
  * current directory too, whose .npmrc and bunfig.toml count otherwise. Throws where a setting may
  * be a file's.
  */
 export function installEnv(): Record<string, string> {
   const { env, blocked } = updateEnv();
-  if (blocked) throw new Error(`nothing is installed with settings that may be this directory's (${blocked}); run it from another directory`);
+  if (blocked) throw new Error(`nothing is installed with settings that may be this directory's (${blocked}); run it by itself (not through npx, bunx or a package script) from another directory, such as your home directory`);
   return childEnv(env);
 }
 
 const OPTIONS = ["BUN_OPTIONS", "NODE_OPTIONS"];
 
-// The user's own values. Linux keeps the environment this process was started with; elsewhere an
-// option that one of the files bun loads names counts as the file's.
+// The user's own values. An option that one of the files bun loads names counts as the file's: a
+// bun that started this one hands a file's values on like the user's.
 const ownEnv: Map<string, string | undefined> = (() => {
-  if (process.platform === "linux") {
-    try {
-      return new Map(readFileSync("/proc/self/environ", "utf8").split("\0").map(entry => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)] as const));
-    } catch {}
-  }
   const text = ["", ".development", ".production", ".test"].flatMap(mode => [`.env${mode}`, `.env${mode}.local`]).map(name => {
     try { return readFileSync(name, "latin1"); } catch { return ""; }
   }).join("\n");
