@@ -549,3 +549,9 @@ export function idleSessions(activity: ReadonlyMap<string, number>, now: number,
     .sort((a, b) => a[1] - b[1])
     .map(([session]) => session);
 }
+
+/** Whether a `tab-list` shows tabs, and none of them has a page: only blank ones, the extension's own, or Chrome's "can't be reached". */
+export function onlyBlankTabs(list: string): boolean {
+  const tabs = list.split("\n").filter(line => /^- \d+: /.test(line));
+  return !!tabs.length && tabs.every(line => /\]\((?:|:|about:blank(?:#.*)?|chrome-error:.*|chrome-extension:\/\/[a-p]{32}\/(?:connect|session)\.html.*)\)$/.test(line));
+}

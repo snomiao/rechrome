@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compareVersion, isDeprecatedPm2Fallback, launchdArguments, listsProcess, oxmgrHasWinfix, oxmgrInstallCommand, pickDaemonManager, startsAgain } from "./daemon-manager.ts";
+import { isRechromeApp, compareVersion, isDeprecatedPm2Fallback, launchdArguments, listsProcess, oxmgrHasWinfix, oxmgrInstallCommand, pickDaemonManager, startsAgain } from "./daemon-manager.ts";
 
 describe("listsProcess", () => {
   const jlist = JSON.stringify([{ name: "rech-local-shim", pm2_env: { pm_cwd: "/home/u/ws/rechrome/tree/main", args: ["rechrome"] } }]);
@@ -152,4 +152,12 @@ describe("oxmgrInstallCommand", () => {
     expect(oxmgrInstallCommand({ npm_config_user_agent: "bun/1.4.2", npm_execpath: "/bin/npm" })).toEqual(["bun", "i", "-g", "oxmgr"]);
     expect(oxmgrInstallCommand({})).toEqual(["bun", "i", "-g", "oxmgr"]);
   });
+});
+
+test("a daemon that rechrome.app starts belongs to the app's launchd job", () => {
+  const app = "/Users/me/Applications/rechrome.app/Contents/MacOS/rechrome";
+  expect(isRechromeApp(42, () => `    1 ${app}\n`)).toBe(true);
+  expect(isRechromeApp(42, () => `  777 ${app}\n`)).toBe(false); // started by hand
+  expect(isRechromeApp(42, () => "    1 /opt/homebrew/bin/oxmgr\n")).toBe(false);
+  expect(isRechromeApp(1, () => `    0 ${app}\n`)).toBe(false);
 });

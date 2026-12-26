@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
   buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionId, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
-  keepSessionTabs, leftoverTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
+  keepSessionTabs, leftoverTabs, onlyBlankTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
   type CloseTabsOptions, type SessionEnd,
 } from "./session-tabs.ts";
 import { liveRechSessions, sessionTtlMs } from "./serve.ts";
@@ -566,4 +566,13 @@ describe("the last tab", () => {
     expect(describeCloseTabs({ total: 2, closed: 1, failed: 0, visible: 0, blanked: true, ended: false })).toBe("closed 1 tab, kept the last one on about:blank");
     expect(describeCloseTabs({ total: 2, closed: 0, failed: 2, visible: 0, blanked: false, ended: false })).toBe("closed 0 tabs, 2 tabs did not close");
   });
+});
+
+test("a failed open leaves only blank tabs, unless something had loaded", () => {
+  const ext = `chrome-extension://${"m".repeat(32)}`;
+  for (const url of ["about:blank", "about:blank#blocked", "", "chrome-error://chromewebdata/", `${ext}/connect.html?token=x`, `${ext}/session.html?opened=1`]) expect(onlyBlankTabs(`### Result\n- 0: (current) [](${url})\n`)).toBe(true);
+  expect(onlyBlankTabs("- 0: (current) [](about:blank)\n- 1: [Shop](https://example.com/)\n")).toBe(false);
+  expect(onlyBlankTabs("- 0: (current) [](https://example.com/slow)")).toBe(false);
+  expect(onlyBlankTabs(`- 0: (current) [Status](${ext}/status.html)`)).toBe(false);
+  expect(onlyBlankTabs("The browser 'x' is not open")).toBe(false);
 });

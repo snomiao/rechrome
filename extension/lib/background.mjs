@@ -1160,10 +1160,10 @@ function connectTime(value) {
     return void 0;
   }
 }
-const workerVersion = () => "0.2.8";
+const workerVersion = () => "0.2.9";
 const PLAYWRIGHT_GROUP_TITLE = "pw";
 const PLAYWRIGHT_GROUP_COLOR = "green";
-const MAX_GROUP_TITLE_LEN = 7;
+const MAX_GROUP_TITLE_LEN = 24;
 const NON_DEBUGGABLE_SCHEMES = ["chrome:", "edge:", "devtools:"];
 const CONNECTED_BADGE = { text: "✓", color: "#4CAF50", title: "Connected to Playwright client" };
 function isNonDebuggableUrl(url) {

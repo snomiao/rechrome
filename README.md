@@ -11,7 +11,7 @@ rechrome bundles a patched Playwright CLI built from [snomiao/playwright](https:
 ## Features
 
 - **Your signed-in Chrome, anywhere** — drive real logged-in Chrome profiles from scripts, agents, or remote machines
-- **Automatic session isolation** — each git worktree gets its own tab group; `--isolate` creates throwaway or named sessions
+- **Automatic session isolation** — each git worktree gets its own tab group, named after the session or the project; `--isolate` creates throwaway or named sessions
 - **Per-project files** — screenshots, snapshots, downloads, and tab recordings save to `<project>/.rechrome/output/`
 - **Zero-config or proxied sharing** — peer-to-peer WebRTC invites (`rech share`) or reverse proxies (Tailscale Serve, Caddy, nginx, `cloudflared`)
 - **Online agents, nothing to install** — an invite link opens a control page that an AI agent with a real browser can drive ([how](#let-an-online-agent-use-your-chrome))

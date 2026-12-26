@@ -9,7 +9,7 @@ import { WebrtcHost } from "./webrtc.ts";
 import { appendAudit, auditArgs, maskAddresses, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
 import { createConnection } from "node:net";
-import { launchdJob, windowsSessionWarning } from "./daemon-manager.ts";
+import { isRechromeApp, launchdJob, windowsSessionWarning } from "./daemon-manager.ts";
 import { createHash, randomBytes, X509Certificate } from "crypto";
 import { mkdirSync, mkdtempSync, lstatSync, statSync, chmodSync, unlinkSync, rmSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
 import { basename, join, resolve, relative, isAbsolute, sep } from "path";
@@ -56,34 +56,30 @@ import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as w
 import { PROTOCOL, compareVersions, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
 import { ExtensionLinks, linkPort } from "./extension-link.ts";
 import { ExtensionUpdate, type ExtensionProfile, type OpenSession } from "./extension-update.ts";
-import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, holdSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, releaseSession, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
+import { onlyBlankTabs, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, holdSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, releaseSession, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
 
-// Short label for a client identity, used as the Chrome tab-group name (the tab strip is
-// space-constrained, so cap at 7 chars). Handles the current label shape and the legacy gitUrl:
-//   "host/owner/repo#<basename>@<branch>" -> "bas:bra" (3+3)   (current)
-//   "host/owner/repo/tree/branch"         -> "rep:bra" (3+3)   (legacy gitUrl)
-//   "host:/path/to/dir"                   -> "dir"             (non-git)
-//   bare host/IP                          -> as-is
-export const MAX_GROUP_LABEL_LEN = 7;
-export function shortClientLabel(raw: string): string {
-  if (!raw) return raw;
-  const join3 = (a: string, b?: string) => (b ? `${a.slice(0, 3)}:${b.slice(0, 3)}` : a);
-  // Current label: "[remote#]<worktree-basename>[@<branch>]"
-  if (raw.includes("#") || (raw.includes("@") && !raw.startsWith("http"))) {
-    const afterHash = raw.includes("#") ? raw.slice(raw.indexOf("#") + 1) : raw;
-    const [base, branch] = afterHash.split("@");
-    return join3(base, branch).slice(0, MAX_GROUP_LABEL_LEN);
-  }
-  // Legacy gitUrl: ".../owner/repo/tree/branch"
-  const git = raw.match(/^https?:\/\/[^/]+\/[^/]+\/([^/]+?)(?:\/tree\/(.+))?$/);
-  if (git) return join3(git[1], git[2]).slice(0, MAX_GROUP_LABEL_LEN);
-  // "host:/path/to/dir" -> basename
-  const hostCwd = raw.match(/^[^:]+:(.+)$/);
-  const label = hostCwd ? (hostCwd[1].split("/").filter(Boolean).pop() || raw) : raw;
-  return label.slice(0, MAX_GROUP_LABEL_LEN);
+// The name of a session's tab group in Chrome: what tells it from the others there. That is the name somebody gave the
+// session (`--isolate=login`, `-s=login`), else the project it works for:
+//   "host/owner/repo#main@main"     -> "repo"            (a checkout in tree/main says nothing)
+//   "host/owner/repo#dir@feature"   -> "repo:feature"
+//   "host/owner/repo/tree/branch"   -> "repo:branch"     (older clients)
+//   "host:/path/to/dir"             -> "dir"             (no git)
+export const MAX_GROUP_LABEL_LEN = 24; // the extension cuts at the same length (connectedTabGroup.ts in the fork)
+const PLAIN_BRANCHES = new Set(["main", "master"]);
+export function groupLabel(client: string, session = ""): string {
+  const cut = (label: string) => label.length > MAX_GROUP_LABEL_LEN ? `${label.slice(0, MAX_GROUP_LABEL_LEN - 1)}…` : label;
+  const name = session.replace(/^iso_/, "");
+  if (name && !isIsoSession(session)) return cut(name);
+  const of = (project: string, branch?: string) => cut(branch && !PLAIN_BRANCHES.has(branch) ? `${project}:${branch}` : project);
+  const lastOf = (path: string) => path.split("/").filter(Boolean).pop() ?? "";
+  const url = client.match(/^https?:\/\/[^/]+\/[^/]+\/([^/]+?)(?:\/tree\/(.+))?$/);
+  if (url) return of(url[1]!, url[2]);
+  const git = client.match(/^(?:(.*)#)?([^#@:/]*)(?:@(.+))?$/);
+  if (git && (git[1] || git[3])) return of(lastOf(git[1] ?? "") || git[2]!, git[3]);
+  return cut(lastOf(client.replace(/^[^:/]+:(?=.)/, "")) || client);
 }
 
 // Idle sessions are reaped on a TTL (#183): a client that stops sending commands (it finished or
@@ -99,6 +95,7 @@ const REAP_INTERVAL_MS = envDurationMs(process.env.RECH_REAP_INTERVAL_MS, 60_000
 // Last command per live session (namespaced), for the reaper. Not capped like sessionOwners:
 // an entry goes when its session ends.
 const sessionActivity = new Map<string, number>();
+const BLANK_TAB_MS = Number(process.env.RECH_BLANK_TAB_MS) || 60_000; // how long one waits for its first page, when nobody uses it
 // /run commands in flight per session: never reaped mid-command.
 const sessionBusy = new Map<string, number>();
 // The Chrome each session drives (its user-data dir, "" for the default Chrome), so closing one
@@ -933,7 +930,7 @@ export async function serve() {
   let orphaned = false;
   let idleSince = Date.now();
   const markActivity = () => { idleSince = Date.now(); };
-  const startPpid = process.ppid;
+  const startPpid = isRechromeApp(process.ppid) ? 1 : process.ppid; // the app only stands between launchd and this
   const managed = isManagedServe(startPpid);
   if (managed) log("serve is supervised (launchd, a process manager, or RECH_SERVE_MANAGED=1) — idle self-exit disabled");
   setInterval(() => {
@@ -2018,7 +2015,7 @@ export async function serve() {
       }
 
       const childEnv: Record<string, string | undefined> = {
-        ...(clientName ? { PLAYWRIGHT_MCP_CLIENT_NAME: shortClientLabel(clientName) } : {}),
+        ...(clientName ? { PLAYWRIGHT_MCP_CLIENT_NAME: groupLabel(clientName, clientSession) } : {}),
         ...passthroughEnv,
         // Which session the extension is connecting (session-tabs.ts). Without an address, a session
         // that takes its tabs back stays on the page it was on.
@@ -2225,6 +2222,25 @@ export async function serve() {
           if (watch) endedSessions.delete(namespacedSession);
         } else if (ended && !timedOut && !isOpenCmd) {
           tabsNote = `[rech] this session ended at ${clock(ended.at)}: ${ended.detail}\n`;
+        }
+      }
+      // Its first page didn't open, and whoever asked for it often doesn't come back: the blank tab would stay for good.
+      const itsWatch = watches.get(namespacedSession), tookBack = itsWatch && itsWatch !== "starting" && itsWatch.tookBack;
+      if (isOpenCmd && filteredArgs[0] === "open" && status !== 0 && !isOpenNoUrl && !tookBack) {
+        const nothingLoaded = async () => {
+          const tabList = ["tab-list", sessionOption];
+          const list = readCommand ? await runOnSession(tabList, namespacedSession, runWorkDir, 5_000, { aside: true }) : await runCli(tabList, runWorkDir, 5_000);
+          return !!list && onlyBlankTabs(list.stdout);
+        };
+        const end = async () => await nothingLoaded() && await endSession(namespacedSession, "its first page did not open");
+        // An address that is a download ends as ERR_ABORTED, and the file is still on its way.
+        const isDownload = /net::ERR_ABORTED|Download is starting/.test(rawOutput), isCertain = /net::ERR_/.test(rawOutput);
+        if (isCertain && !isDownload) {
+          if (await end().catch(() => false)) tabsNote += "[rech] nothing had loaded, so the session and its blank tab are closed. `open` starts it again\n";
+        } else if (!isDownload) {
+          // After a timeout the page may still come, and whoever asked may go on with it.
+          const since = Date.now();
+          setTimeout(() => { if ((sessionActivity.get(namespacedSession) ?? Infinity) < since + 1_000) void end().catch(() => {}); }, BLANK_TAB_MS).unref();
         }
       }
       // A new session's tab comes to the front while it connects.

@@ -22,7 +22,7 @@ predictability contract: a human can tell which browser they're driving from whe
   looped) so submodule work shares the parent worktree's browser. This is deliberate (monorepo workflow).
 - **KEY is decoupled from LABEL.** The server hashes the *key* (path-based); the pretty
   `<remote>#<basename>@<branch>` *label* is render-only (logs, `identity:` line, tab-group name via
-  `shortClientLabel`). Never key on the label. Profile is mixed into the hash via a NUL separator, kept
+  `groupLabel`, which prefers the session's own name). Never key on the label. Profile is mixed into the hash via a NUL separator, kept
   out of the label.
 - **`RECH_IDENTITY`** selects the mode: `worktree` (default) | `branch` (legacy opt-in, restores the old
   key) | `cwd`. Don't hard-flip the default — changing the key orphans live sessions.
