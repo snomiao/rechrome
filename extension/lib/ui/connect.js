@@ -6,7 +6,8 @@ const SUPPORTED_PROTOCOL_VERSION = 2;
 const BACKGROUND_RESPONSE_TIMEOUT_MS = 1e4;
 async function retireExpiredAttempt(originalUrl) {
   const params = new URL(originalUrl).searchParams;
-  if (!/^[0-9a-f-]{36}$/.test(params.get("attempt") || "")) return;
+  if (!/^[0-9a-f-]{36}$/.test(params.get("attempt") || ""))
+    return;
   const tab = await chrome.tabs.getCurrent();
   if ((tab == null ? void 0 : tab.id) !== void 0 && tab.url === originalUrl)
     await chrome.tabs.remove(tab.id);
@@ -43,8 +44,9 @@ const ConnectApp = () => {
     };
     window.addEventListener("bridge-connected", onConnected);
     const expiryTimer = Number.isFinite(expiry) && expiry > 0 ? setTimeout(() => {
-      if (!connected) void retireExpiredAttempt(originalUrl).catch(() => {
-      });
+      if (!connected)
+        void retireExpiredAttempt(originalUrl).catch(() => {
+        });
     }, Math.max(0, Math.min(expiry - Date.now(), 2147483647))) : void 0;
     const runAsync = async () => {
       const params = new URLSearchParams(window.location.search);

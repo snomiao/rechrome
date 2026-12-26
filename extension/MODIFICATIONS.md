@@ -9,12 +9,13 @@ Modified by rechrome contributors:
   of a lost session (storage, alarms, idle, scripting, webNavigation), and for finding
   the files that a session's pages download (downloads).
 - `src/ownedTabs.ts` (added): the list of tabs a rech session opened; closes them after
-  a grace period when the session is lost, and gives them back when it returns.
+  a grace period when the session is lost, and gives them back when it returns, also after a
+  reload of the extension.
 - `src/frontTabs.ts` (added): which tab the user has in front, so that they keep it when a
   session works in the background.
 - `src/downloads.ts` (added): where Chrome puts a file that a session's page downloads.
 - `src/daemonLink.ts` (added): a standing link to the rech daemon, over which a session opens
-  without a start of Chrome.
+  without a start of Chrome, and the extension reloads itself for a newer version.
 - `src/ui/session.html` (added): the empty page where such a session's tab starts.
 - `src/version.ts` (added): which version of the worker runs. `vite.sw.config.mts` builds it in.
 - `src/background.ts`, `src/connectedTabGroup.ts`, `src/pendingConnection.ts`,
