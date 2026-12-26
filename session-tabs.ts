@@ -265,6 +265,12 @@ export type SessionWatch = {
   tookBack: number;
   /** Its process can keep secrets for the daemon after this one (fill-secret.ts `keptInSession`). */
   keepsSealed: boolean;
+  /** It drives tabs of the user's Chrome, over the extension. */
+  inExtension: boolean;
+  /** How often it has gone on after that. */
+  timesBack: number;
+  /** Over which link it does, where it asks for that, and what the extension knows it by. Undefined when it would end instead. */
+  comesBack?: { link: string; session: string; opener: string };
   stop(): void;
 };
 
@@ -275,21 +281,22 @@ const END_CAUSES = new Set(["command", "tab-closed", "disconnected", "extension-
  * A connection that closes without that word means the process itself is gone. Undefined when the
  * session is not running.
  */
-export async function watchSession(target: Omit<SessionTarget, "cwd">, onEnd: (end: SessionEnd) => void): Promise<SessionWatch | undefined> {
+export async function watchSession(target: Omit<SessionTarget, "cwd">, onEnd: (end: SessionEnd) => void, onBack?: (awayMs: number) => void): Promise<SessionWatch | undefined> {
   for (const path of new Set([...sessionSocketCandidates(target.socketRoot, target.session), ...daemonSessionSockets(target.session)])) {
-    const watch = await watchSocket(path, onEnd);
+    const watch = await watchSocket(path, onEnd, onBack);
     if (watch) return watch;
   }
   return undefined;
 }
 
-function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<SessionWatch | undefined> {
+function watchSocket(path: string, onEnd: (end: SessionEnd) => void, onBack?: (awayMs: number) => void): Promise<SessionWatch | undefined> {
   return new Promise(resolve => {
     const sock = connect(path);
-    let buf = "", answered = false, stopped = false, old = false;
+    let buf = "", answered = false, stopped = false, old = false, awaySince = 0;
+    let watch: SessionWatch | undefined;
     let end: SessionEnd | undefined;
     const stop = () => { stopped = true; sock.destroy(); };
-    const answer = (watch?: SessionWatch) => { clearTimeout(timer); if (!answered) { answered = true; resolve(watch); } };
+    const answer = () => { clearTimeout(timer); if (!answered) { answered = true; resolve(watch); } };
     const timer = setTimeout(() => { stop(); answer(); }, 5_000);
     sock.setEncoding("utf8");
     sock.on("connect", () => sock.write(`${JSON.stringify({ id: 1, method: "watch", params: {} })}\n`));
@@ -301,8 +308,18 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
         buf = buf.slice(nl + 1);
         if (message?.id === 1) {
           old = !!message.error;
-          const { graceMs, tookBack } = message.result?.extension ?? {};
-          answer({ ...(typeof graceMs === "number" ? { graceMs } : {}), tookBack: Number(tookBack) || 0, keepsSealed: message.result?.keepsSealed === true, stop });
+          const { extension, keepsSealed, comesBack } = message.result ?? {}, { graceMs, tookBack } = extension ?? {};
+          awaySince = Date.now();
+          watch = {
+            ...(typeof graceMs === "number" ? { graceMs } : {}), tookBack: Number(tookBack) || 0, keepsSealed: keepsSealed === true,
+            inExtension: !!extension, timesBack: 0, ...(comesBack ? { comesBack } : {}), stop,
+          };
+          answer();
+        } else if (message?.method === "away" && watch) {
+          awaySince = Date.now();
+        } else if (message?.method === "back" && watch) {
+          watch.timesBack++;
+          onBack?.(Date.now() - awaySince);
         } else if (message?.method === "ended") {
           const { cause, detail } = message.params ?? {};
           end = { cause: END_CAUSES.has(cause) ? cause : "unknown", detail: String(detail).slice(0, 200) };
@@ -315,6 +332,23 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
       if (!stopped) onEnd(end ?? (old ? { cause: "unknown", detail: "its process is from an older rechrome and does not say why" } : { cause: "process-gone", detail: "its process was killed or crashed" }));
     });
   });
+}
+
+// ---------- while the extension is reloaded (extension-update.ts) ----------
+
+/** What a session says before a reload (`Hold` in the fork's extensionAway.ts). `inUse` ends by itself, `wouldLose` was set up to stay. */
+export type Hold = { isHeld: boolean; inUse: string[]; wouldLose: string[] };
+
+/** Has the session's commands wait until the extension was reloaded, for `ms` at most, unless something speaks against it. */
+export async function holdSession(target: Omit<SessionTarget, "cwd">, ms: number, evenIfLost: boolean): Promise<Hold> {
+  const answer = await callSession({ ...target, cwd: "" }, "holdForReload", { ms, evenIfLost }, 10_000);
+  if (answer.ended) throw new Error("the session has ended");
+  const { isHeld, inUse, wouldLose } = answer.reply.result ?? {}, listed = (items: unknown) => Array.isArray(items) ? items.map(String) : [];
+  return { isHeld: isHeld === true, inUse: listed(inUse), wouldLose: listed(wouldLose) };
+}
+
+export async function releaseSession(target: Omit<SessionTarget, "cwd">): Promise<void> {
+  await callSession({ ...target, cwd: "" }, "release", {}, 5_000);
 }
 
 // ---------- in front of the user (`rech focus`, `--fg`) ----------

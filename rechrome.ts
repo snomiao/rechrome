@@ -1152,7 +1152,7 @@ export async function findChromeUserDataDir(): Promise<string | null> {
 
 // Bundled extension dist (shipped via package.json `files`). `import.meta.dir` resolves to the install
 // location at runtime — under local dev that's the repo root, under bunx/npm it's the package dir.
-const BUNDLED_EXTENSION_DIST_DIR = join(import.meta.dir, "extension");
+export const BUNDLED_EXTENSION_DIST_DIR = join(import.meta.dir, "extension");
 // The legacy submodule path (pre-1.12). Kept for backwards-compat with users who installed from there.
 const LEGACY_EXTENSION_DIST_DIR = join(import.meta.dir, "lib/playwright-multi-tab/lib/playwright-mcp/packages/extension/dist");
 
@@ -1184,12 +1184,15 @@ function extensionManifest(dir: string): { name?: string; version?: string } | u
   try { return JSON.parse(readFileSync(path, "utf8")); } catch { return {}; } // damaged, so there was one
 }
 
-/** Copies the files that differ, and says whether there were any. Leaves unchanged and other files alone. */
+/**
+ * Copies the files that differ, and says whether there were any. Leaves unchanged and other files alone. The manifest
+ * comes last: an extension that is to reload itself takes it as the sign that all files are there.
+ */
 export function syncExtensionDist(source: string, dest: string): boolean {
   // Not by the manifest: workers and pages can change without it.
   let changed = false;
   mkdirSync(dest, { recursive: true });
-  for (const name of readdirSync(source)) {
+  for (const name of readdirSync(source).sort((a, b) => Number(a === "manifest.json") - Number(b === "manifest.json"))) {
     const from = join(source, name), to = join(dest, name);
     if (statSync(from).isDirectory()) {
       changed = syncExtensionDist(from, to) || changed;
@@ -1234,6 +1237,7 @@ export async function extensionReloadNote(dist = EXTENSION_DIST_DIR): Promise<st
   const files = readdirSync(dist, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && !entry.name.startsWith("."));
   const changedAt = Math.max(...files.map(entry => statSync(join(entry.parentPath, entry.name)).ctimeMs));
   const reload: string[] = [], elsewhere: string[] = [];
+  let reloadsItself = false;
   for (const [dir, { user_name, name }] of Object.entries(cache)) {
     const record = (await extensionRecords(userDataDir, dir))[EXTENSION_ID];
     if (!record?.path || record.state === 0) continue;
@@ -1241,11 +1245,15 @@ export async function extensionReloadNote(dist = EXTENSION_DIST_DIR): Promise<st
     const worker = record.service_worker_registration_info?.version;
     const loadedAt = Number(record.last_update_time) / 1000 - 11_644_473_600_000;
     if (real(record.path) !== real(dist)) elsewhere.push(`${who}: ${record.path}`);
-    else if ((worker && worker !== manifest.version) || loadedAt < changedAt) reload.push(who);
+    else if ((worker && worker !== manifest.version) || loadedAt < changedAt) {
+      reload.push(who);
+      reloadsItself ||= !!worker && worker !== manifest.version && (compareVersions(worker, "0.2.6") ?? -1) >= 0;
+    }
   }
   const notes: string[] = [];
   if (reload.length) notes.push(`Reload "${manifest.name}" at chrome://extensions in ${reload.join(", ")}. Until then Chrome runs the old version there, also after a restart. `
-    + "Reloading ends the rech sessions open in that profile.");
+    + "Sessions opened with an older rechrome end with a reload, newer ones go on."
+    + (reloadsItself ? " In a global install that updates itself, the extension (from 0.2.6 on) also reloads itself once its sessions are idle: `rech status` says what it waits for." : ""));
   // Not "remove it first": that would delete the token that this profile is registered with.
   if (elsewhere.length) notes.push(`These profiles run the extension from another place, so updates don't reach them. Load unpacked ${dist} there, on top of the one it has:\n`
     + elsewhere.map(line => `  ${line}`).join("\n"));
