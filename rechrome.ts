@@ -3329,7 +3329,7 @@ export async function ensureDaemonManager(ask: (q: string, def?: string) => Prom
   }
   console.log(`      Installing oxmgr: ${command.join(" ")}`);
   // With the user's own settings, and not in the current directory: its files may name another registry.
-  const env = installEnv();
+  const { env, failureNote } = installEnv();
   const installer = Bun.which(command[0], { PATH: env.PATH }) ?? (command[0] === "bun" ? process.execPath : null);
   if (!installer) throw new Error(`${command[0]} is not on PATH. Install it or run \`${command.join(" ")}\` in your terminal, then rerun setup.`);
   const proc = Bun.spawn([installer, ...command.slice(1)], {
@@ -3337,7 +3337,7 @@ export async function ensureDaemonManager(ask: (q: string, def?: string) => Prom
     stdin: "inherit", stdout: "inherit", stderr: "inherit", windowsHide: true,
   });
   const code = await proc.exited;
-  if (code !== 0) throw new Error(`\`${command.join(" ")}\` failed (exit code ${code}). Resolve the installation error, then rerun setup.`);
+  if (code !== 0) throw new Error(`\`${command.join(" ")}\` failed (exit code ${code}). Resolve the installation error, then rerun setup.${failureNote}`);
   if (!findWorkingOxmgr()) {
     throw new Error("oxmgr was installed but is not on PATH. Add the package manager's global bin directory to PATH, then rerun setup.");
   }

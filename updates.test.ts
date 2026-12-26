@@ -571,6 +571,8 @@ test.skipIf(process.platform === "win32")("a private registry whose token comes 
     writeFileSync(join(cwd, ".env"), "NPM_TOKEN=the-projects-token\n");
     const refused = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, cwd);
     expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toContain("npm sign-in variable because ./.env sets NPM_TOKEN");
+    expect(refused.stderr).not.toMatch(/the-(users|projects)-token/);
     expect(own.refused).toBeGreaterThan(0);
     expect(own.sent.join()).not.toMatch(/the-(users|projects)-token/);
     own.refused = 0;
@@ -593,6 +595,7 @@ test.skipIf(process.platform === "win32")("a token that a .env file sets too sto
     writeFileSync(join(root, "start.ts"), code);
     const r = await run([process.execPath, join(root, "start.ts")], env, cwd);
     expect({ name, code: r.code, stderr: r.code ? r.stderr : "" }).toEqual({ name, code: 0, stderr: "" });
+    expect(r.stderr).not.toContain("npm sign-in variable");
   }
 }, 60_000);
 

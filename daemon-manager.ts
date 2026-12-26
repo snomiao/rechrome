@@ -224,12 +224,14 @@ $desktops=@(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | Where-
  * package manager settings, the variables their own npm configuration names (a registry token,
  * say), and nothing else of this process's. Start the install outside the
  * current directory too, whose .npmrc and bunfig.toml count otherwise. Throws where a setting may
- * be a file's.
+ * be a file's. Keep the reason for an omitted sign-in variable separate
+ * from the child environment and show it only if the install fails.
  */
-export function installEnv(): Record<string, string> {
-  const { env, blocked } = updateEnv();
+export function installEnv(): { env: Record<string, string>; failureNote: string } {
+  const { env, blocked, leftOut } = updateEnv();
   if (blocked) throw new Error(`nothing is installed with settings that may be this directory's (${blocked}); run it by itself (not through npx, bunx or a package script) from another directory, such as your home directory`);
-  return childEnv(env);
+  const failureNote = leftOut ? `\nThe installer ran without an npm sign-in variable because ${leftOut}.` : "";
+  return { env: childEnv(env), failureNote };
 }
 
 const OPTIONS = ["BUN_OPTIONS", "NODE_OPTIONS"];

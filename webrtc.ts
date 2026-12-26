@@ -44,17 +44,17 @@ export function loadRTC(log: Log = m => console.error(m)): Promise<{ RTCPeerConn
     const entry = () => { if (!existsSync(join(WEBRTC_RUNTIME_DIR, "node_modules"))) return null; try { return Bun.resolveSync("node-datachannel/polyfill", WEBRTC_RUNTIME_DIR); } catch { return null; } };
     let path = entry();
     if (path) try { return await import(path); } catch { path = null; }
-    let env;
-    try { env = installEnv(); } catch (error) { throw new Error(`Could not install WebRTC support (node-datachannel): ${(error as Error).message}`); }
+    let install;
+    try { install = installEnv(); } catch (error) { throw new Error(`Could not install WebRTC support (node-datachannel): ${(error as Error).message}`); }
     log(`[rech] one-time setup: installing WebRTC support (node-datachannel) into ${WEBRTC_RUNTIME_DIR}`);
     mkdirSync(WEBRTC_RUNTIME_DIR, { recursive: true });
     writeFileSync(join(WEBRTC_RUNTIME_DIR, "package.json"), JSON.stringify({
       private: true, dependencies: { "node-datachannel": "^0.32.3" }, trustedDependencies: ["node-datachannel"],
     }, null, 2));
-    const proc = Bun.spawn([process.execPath, "install"], { cwd: WEBRTC_RUNTIME_DIR, stdout: "ignore", stderr: "pipe", env: { ...env, BUN_BE_BUN: "1" } });
+    const proc = Bun.spawn([process.execPath, "install"], { cwd: WEBRTC_RUNTIME_DIR, stdout: "ignore", stderr: "pipe", env: { ...install.env, BUN_BE_BUN: "1" } });
     const [status, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
     path = entry();
-    if (status !== 0 || !path) throw new Error(`Could not install WebRTC support (node-datachannel): ${stderr.trim().slice(-400) || `bun install exited ${status}`}`);
+    if (status !== 0 || !path) throw new Error(`Could not install WebRTC support (node-datachannel): ${stderr.trim().slice(-400) || `bun install exited ${status}`}${install.failureNote}`);
     return import(path);
   })();
   rtcModule = loading;
