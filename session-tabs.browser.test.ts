@@ -493,14 +493,18 @@ test.skipIf(!enabled)("a file that a page downloads reaches the client, however 
     const { pathname } = new URL(req.url);
     if (pathname === "/moved") return Response.redirect("/redirected.csv", 302);
     if (pathname === "/slowtab.csv") await Bun.sleep(1_500); // the debugger is there before the answer
+    if (pathname === "/busytab.csv") await Bun.sleep(500); // and here, the page that opened the tab still keeps it from saying anything
     if (pathname === "/slow.csv") return csv("slow.csv", new ReadableStream({ async start(c) { c.enqueue("from "); await Bun.sleep(4_000); c.enqueue("/slow.csv"); c.close(); } }));
     if (pathname === "/endless.csv") return csv("endless.csv", new ReadableStream({ async pull(c) { c.enqueue(new Uint8Array(9)); await Bun.sleep(100); } }));
     if (pathname.endsWith(".csv")) return csv(pathname.slice(1), `from ${pathname}`);
     return new Response(`<title>downloads</title>
       <a id=link href="/link.csv">1</a> <a id=redirected href="/moved">2</a> <a id=blob download="blob.csv">3</a> <a id=data download="data.csv" href="data:text/csv,from /data.csv">4</a>
       <form method=post action="/form.csv"><button id=form>5</button></form>
-      <a id=tab target=_blank href="/tab.csv">6</a> <a id=slowtab target=_blank href="/slowtab.csv">7</a> <a id=slow href="/slow.csv">8</a> <a id=endless href="/endless.csv">9</a>
-      <script>document.getElementById("blob").href = URL.createObjectURL(new Blob(["from /blob.csv"]))</script>`, { headers: { "Content-Type": "text/html" } });
+      <a id=tab target=_blank href="/tab.csv">6</a> <a id=slowtab target=_blank href="/slowtab.csv">7</a> <a id=slow href="/slow.csv">8</a> <a id=endless href="/endless.csv">9</a> <button id=busytab>10</button>
+      <script>
+        document.getElementById("blob").href = URL.createObjectURL(new Blob(["from /blob.csv"]));
+        document.getElementById("busytab").onclick = () => { open("/busytab.csv"); for (const end = Date.now() + 1_500; Date.now() < end;); };
+      </script>`, { headers: { "Content-Type": "text/html" } });
   } });
   cleanups.push(() => server.stop(true));
   const browser = await startBrowser(root);
@@ -511,7 +515,7 @@ test.skipIf(!enabled)("a file that a page downloads reaches the client, however 
   let said = "";
   const run = async (...args: string[]) => { const { stdout, stderr } = await h.run(...args); said = stdout + stderr; if (process.env.SHOW) console.log(`$ rech ${args.join(" ")}\n${said}`); };
   for (const [name, ...command] of [
-    ...["link", "redirected", "blob", "data", "form", "tab", "slowtab", "slow"].map(id => [id, "click", `#${id}`]),
+    ...["link", "redirected", "blob", "data", "form", "tab", "slowtab", "busytab", "slow"].map(id => [id, "click", `#${id}`]),
     ["gone-to", "goto", `http://127.0.0.1:${server.port}/gone-to.csv`],
   ] as [string, ...string[]][]) {
     await run(...command);
