@@ -239,6 +239,7 @@ export function buildFillCode(ref: string, value: string, allowDomains: string[]
  */
 export class SecretMasker {
   private values = new Map<string, number>();
+  private hidden = new Set<string>();
   private added = 0;
   constructor(private ttlMs = SECRET_MASK_TTL_MS, private now = () => Date.now()) {}
   /** Returns whether it is masked from now on. */
@@ -248,6 +249,8 @@ export class SecretMasker {
     this.added++;
     return true;
   }
+  /** For what the next daemon learns by itself, such as a profile's token: masked as well, but nobody has to keep it. */
+  hide(value: string | undefined): void { if (maskable(value)) this.hidden.add(value); }
   /**
    * All of it for the daemon after this one, without a secret on disk: `sealed` stays in the memory of the sessions' processes,
    * and only `key` goes into the restart note (serve.ts `restart`). `isCurrent` tells whether nothing was added since.
@@ -268,7 +271,7 @@ export class SecretMasker {
     if (!text) return text;
     this.prune();
     // Longest first, so a value containing another is masked whole.
-    for (const v of [...this.values.keys()].sort((a, b) => b.length - a.length)) {
+    for (const v of [...this.values.keys(), ...this.hidden].sort((a, b) => b.length - a.length)) {
       text = text.replaceAll(v, SECRET_MASK);
       // The cliDaemon echoes the value as a JS string literal; mask that spelling too.
       const lit = JSON.stringify(v).slice(1, -1);
@@ -993,12 +996,8 @@ export async function readHeadersOnSession(opts: { socketRoot: string; session: 
 // Password inputs, plus fields marked as passwords that a "show password" toggle turned into text.
 const PASSWORD_FIELDS = 'input[type=password], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i], input[name*="pass" i], input[id*="pass" i]';
 const PASSWORD_VALUES_CODE = `async page => {
-  const values = [];
-  let failedFrames = 0;
-  for (const frame of page.frames()) {
-    try { values.push(...await frame.$$eval(${JSON.stringify(PASSWORD_FIELDS)}, els => els.map(e => e.value))); } catch { failedFrames++; }
-  }
-  return { values: values.filter(Boolean), failedFrames };
+  const read = await Promise.all(page.frames().map(frame => frame.$$eval(${JSON.stringify(PASSWORD_FIELDS)}, els => els.map(e => e.value)).catch(() => undefined)));
+  return { values: read.flat().filter(Boolean), failedFrames: read.filter(values => !values).length };
 }`;
 
 /**

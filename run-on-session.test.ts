@@ -214,6 +214,12 @@ test("a daemon answers for an open session without starting the CLI: result, fai
   const answer = lane.answer;
   lane.answer = params => params.args._[0] === "tab-list" ? text("### Error\nTypeError: too late\n### Result\n- 0: (current) [Title](https://a.test/)", true) : answer(params);
   expect(await run("-s=x", "open")).toMatchObject({ existingSession: true });
+  // A tab may still be where it started.
+  lane.answer = () => text("### Result\n- 0: (current) [](chrome-extension://abc/connect.html?token=test-token&client=x)");
+  expect((await run("-s=x", "tab-list")).stdout).toContain("connect.html?token=***&client=x");
+  const opened = await run("-s=x", "open");
+  expect(opened.existingSession).toBe(true);
+  expect(opened.stdout).toContain("connect.html?token=***&client=x");
   lane.answer = answer;
   expect(daemon.startsOfCli()).toBe("");
   // What the CLI has to explain, it still explains.
