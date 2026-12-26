@@ -35,4 +35,5 @@ jobs:
       - name: Sessions, their tabs, and what becomes of them
         env:
           RECH_TEST_TAB_LEAK: '1'
-        run: bun test ./session-tabs.browser.test.ts
+          RECH_TEST_HEADED: '1' # some of them with windows, on a screen that nobody sees
+        run: xvfb-run -a bun test ./session-tabs.browser.test.ts

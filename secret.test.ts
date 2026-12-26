@@ -58,7 +58,7 @@ test("derived values are stable, distinct, and never contain the token", () => {
   expect(roomAuthOf(t)).toMatch(/^[0-9a-f]{64}$/);
   expect(bearerOf(t)).toMatch(/^rb_/);
   for (const v of [roomOf(t), roomAuthOf(t), bearerOf(t)]) expect(v.includes(t.slice(6, 20))).toBe(false);
-  expect(() => roomOf(t.slice(0, -1) + "x")).toThrow(/damaged|Not a rech1_/);
+  expect(() => roomOf(t.slice(0, -1) + (t.endsWith("x") ? "y" : "x"))).toThrow(/damaged|Not a rech1_/);
 });
 
 test("redaction hides tokens and legacy keys; the scanner pattern finds tokens in text", () => {

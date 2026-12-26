@@ -8,7 +8,7 @@ grants. A process started by **launchd** (a LaunchAgent, or a process manager su
 as oxmgr that runs outside a terminal) gets `EPERM` on that folder unless its own
 binary has **Full Disk Access**.
 
-`rech serve` reads that folder at two points:
+`rech serve` reads that folder at three points:
 
 - Resolving a profile email to its folder (`Profile 2`). The daemon now resolves
   registered profiles from `~/.rechrome/profiles.yaml` first, so this step no
@@ -19,6 +19,10 @@ binary has **Full Disk Access**.
   installed. Profiles registered by `rech setup` connect with their token, which
   the extension checks itself, so the relay skips this check for them and they
   connect without the grant.
+- Opening a session behind what you are looking at, over the extension's link to
+  the daemon: before that, the daemon looks into the profile's folder to see that
+  the extension runs there. Without access, the session starts with the
+  extension's connect page, which brings Chrome to the front each time.
 
 When the daemon cannot read the folder, it says so in three places, naming the
 binary that needs the grant:

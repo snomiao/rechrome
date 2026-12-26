@@ -1138,7 +1138,7 @@ export async function resolveGlobalProfile(
   return { email, entry };
 }
 
-async function findChromeUserDataDir(): Promise<string | null> {
+export async function findChromeUserDataDir(): Promise<string | null> {
   for (const statePath of CHROME_LOCAL_STATE_PATHS()) {
     if (!(await file(statePath).exists())) continue;
     return dirname(statePath);
@@ -5562,6 +5562,15 @@ async function status(): Promise<void> {
   if (pingBody?.windowsSessionError) console.log(`session:  ⚠ ${pingBody.windowsSessionError}`);
   if (pingBody?.chromeAccessProblem)
     console.log(`chrome:   ⚠ daemon ${pingBody.chromeAccessProblem}`);
+  if (pingBody?.extensionLinks) {
+    const linked = Object.entries(pingBody.extensionLinks as Record<string, string | null>);
+    const names = (of: string | null) => linked.filter(([, version]) => version === of).map(([name]) => name).join(", ");
+    console.log(`link:     ${[
+      linked.filter(([, version]) => version).map(([name, version]) => `${name} (extension ${version})`).join(", ") || "none",
+      names("") && `not now: ${names("")} (not open in Chrome?)`,
+      names(null) && `not yet: ${names(null)} (the next session there brings Chrome to the front once; it needs extension 0.2.6 or later)`,
+    ].filter(Boolean).join("; ")}`);
+  }
   if (pingBody?.degraded)
     console.log(`relay:    ⚠ degraded (${pingBody.consecutiveTimeouts} consecutive command timeouts) — if it persists, the daemon self-restarts; ${isHost ? `force it now with \`${mgr?.id ?? "oxmgr"} restart ${PM_PROCESS_NAME}\`` : "the daemon host can restart it"}`);
   if (isHost) {

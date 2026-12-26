@@ -39,6 +39,7 @@ import {
   addRtcListenerTo,
   rechromeVersion,
   openExtensionPage,
+  findChromeUserDataDir,
   noteRestart,
   restartNote,
   endRestart,
@@ -50,6 +51,7 @@ import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as watchUpdates } from "./updates.mjs";
 import { PROTOCOL, compareVersions, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
+import { ExtensionLinks, linkPort } from "./extension-link.ts";
 import { closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
@@ -974,6 +976,12 @@ export async function serve() {
   type RestartNote = { sessions: KnownSession[]; secrets?: { key: string; sessions: string[] } };
   const knownSessions = (): KnownSession[] => [...liveSessions()].map(s => [s, { owner: sessionOwners.get(s), lastUse: sessionActivity.get(s), browser: sessionBrowser.get(s), hasSecrets: secretSessions.has(s) }]);
   const inputRoot = join(RECH_DIR, "browser-inputs");
+  let links: ExtensionLinks | undefined;
+  /** For `rech status`: each profile, with the version of its extension, "" when it only had its link before, or null. */
+  const extensionLinks = async () => links && Object.fromEntries(Object.entries(await readTokenRegistry().catch(() => ({}))).map(([name, { token }]) => {
+    const up = links!.status(token);
+    return [name, up ? up.version + (up.manifest === up.version ? "" : `, press Reload for ${up.manifest}`) : links!.known(token) ? "" : null];
+  }));
   const inputSessionLive = async (session: string) => {
     const paths = new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)]);
     for (const path of paths) {
@@ -1284,6 +1292,7 @@ export async function serve() {
     const now = Date.now(), live = liveSessions();
     for (const s of secretSessions) if (live.has(s) && !watches.has(s)) void watchOver(s); // it was too busy to answer, or is gone
     if (use.requests > 0 || ending.size > 0 || webrtc.answering > 0 || [...servers.values()].some(server => server.pendingRequests > 0)) return "a command is running";
+    if (links?.busy) return "a session is just opening over the extension";
     if (recordings.size > 0) return "a recording is running";
     if (audioHandler.isInUse(live)) return "its audio is in use";
     if (uploadsUnderWay()) return "an upload is under way";
@@ -1444,7 +1453,9 @@ export async function serve() {
         if (!entry?.token || !entry.extensionId || (!wanted && Object.keys(registry).length > 1))
           return refuse(`${wanted ? `"${wanted}" is not a registered profile` : "Which profile? Add --profile <name>"}. Registered here: ${Object.keys(registry).join(", ") || "none"}`);
         try {
-          const found = await leftoverTabs({ extensionId: entry.extensionId, token: entry.token, openPage: url => openExtensionPage(entry, url), close });
+          const folder = join(entry.userDataDir || await findChromeUserDataDir() || "", entry.profileDir);
+          const openPage = async (url: string) => { if (!await links?.open(entry.token, url, folder)) await openExtensionPage(entry, url); };
+          const found = await leftoverTabs({ extensionId: entry.extensionId, token: entry.token, openPage, close });
           log(`leftovers: ${found.tabs.length} tab(s) rech left behind${found.report ? `, closed ${found.report.closed}` : ""} (profile ${name})`);
           return Response.json({ profile: name, ...found, ...versionFields(ownVersion) });
         } catch (error) {
@@ -1509,7 +1520,7 @@ export async function serve() {
         if (scoped || !reqUrl.searchParams.get("deep"))
           return Response.json({
             ok: true, bind: listenHost, listener: listener.name, profiles: listener.profiles, multiListener: true, consecutiveTimeouts, degraded, chromeAccessProblem, ...ownFields(),
-            ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError, adminApi: 1 } : {}),
+            ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError, adminApi: 1, extensionLinks: await extensionLinks() } : {}),
             ...(cred ? {
               share: cred.share.label, kind: cred.kind, host: hostname().replace(/\.local$/, ""), ...(cred.kind === "device" ? { device: { id: cred.device.id, name: cred.device.name, approved: cred.device.approved } } : { invite: inviteState(cred.share) }), expiresAt: cred.share.expiresAt,
               profileInfo: await profileInfo(cred.share.profiles), sessions: shareSessions(cred.share, sessionOwners, liveSessions()),
@@ -2003,6 +2014,8 @@ export async function serve() {
         // The session's process never brings a tab to the front by itself, whoever opened the session:
         // what is to be seen, focusSession() shows.
         PLAYWRIGHT_MCP_BACKGROUND: extensionMode ? "1" : undefined,
+        // How it opens its tab without starting Chrome (extension-link.ts).
+        PLAYWRIGHT_MCP_EXTENSION_LINK: extensionMode ? links?.forSession(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN) : undefined,
         PLAYWRIGHT_MCP_EXTENSION_RESUME: isOpenNoUrl ? "1" : undefined,
         // Enable extension bridge when credentials are present
         ...(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_ID && passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN
@@ -2647,6 +2660,16 @@ export async function serve() {
     if (rooms.length || webrtc.size) log(`webrtc: listening for ${creds.length} share credential(s) in ${rooms.length} room(s)`);
   };
   await reload(true);
+  // The extensions' standing links. Without them, sessions open through the connect page. Not before the listeners: a
+  // second daemon, which finds their port taken, must not move the links to a port of its own.
+  try {
+    const port = linkPort(process.env.RECH_LINK_PORT);
+    if (port !== false) {
+      const started = new ExtensionLinks({ file: join(RECH_DIR, "extension-link.json"), tokens: async () => Object.values(await readTokenRegistry()).map(e => e.token).filter(Boolean), log });
+      started.start(port);
+      links = started;
+    }
+  } catch (error) { log(`extension link: off (${error instanceof Error ? error.message : error})`); }
   endRestart(); // commands on this machine may have been waiting for it
   /** Else the computers at the other end go on sending into dead connections for half a minute. */
   const hangUp = async (): Promise<void> => {

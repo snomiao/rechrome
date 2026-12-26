@@ -67,6 +67,8 @@ predictability contract: a human can tell which browser they're driving from whe
   - A check is only good right before the tab goes: closing the others takes seconds, and meanwhile a session
     comes back or the user turns to the tab. `_closeOne` asks again when a tab's turn comes, then checks and
     marks it (`_going`) in one tick, and `takeBack` takes its tabs in one tick too. No `await` in between.
+  - Chrome unloads a profile with its last window, and the worker with it. So a command that closes tabs answers before the
+    profile's last tab goes (`answerInTime`), or `rech close` takes the session for lost. Headless Chrome doesn't unload it.
   - What `leftovers` returns about a tab goes through `shownTab`, errors through `shownText` (`session-tabs.ts`):
     the connect page's address holds the extension's token, and Chrome shows an address as the title of a page without one.
 - **Nothing a session does may take the user's screen** (#186). The daemon starts every extension session with
@@ -80,6 +82,53 @@ predictability contract: a human can tell which browser they're driving from whe
   then, and on macOS an extension can't pass the focus to another app (`Deactivate()` does nothing there in Chromium).
   Test with `tests/extension/background.spec.ts` in the fork. Headless Chrome keeps every window "focused", so windows
   coming to the front need a real window manager to test, such as Xvfb with openbox in a container.
+- **A session opens over the extension's link to the daemon, not through Chrome's command line** (#186,
+  `extension-link.ts`, `daemonLink.ts` in the fork). Starting Chrome with an address always brings it to the front. The
+  first session in a profile goes through the connect page, which checks the token, and its relay hands the extension
+  the link (`rechrome.link`). From then on a relay asks the daemon first (`PLAYWRIGHT_MCP_EXTENSION_LINK`, `POST /open`).
+  - Anything but a clear "opened" must end in the connect page: that is how a session opens with an older extension, in
+    a profile of which only a copy is open, and when Chrome has to be started on Linux or Windows.
+  - The link's key doesn't say where the extension runs: a copied profile has the same one, and a session may come with
+    the token of another profile. So the daemon has the extension write a number to its storage (`prove`) and looks for
+    it in the folder of the session's profile (on macOS it needs Full Disk Access for that, or every session comes through
+    the connect page). It also signs each request, and the extension takes each only once: on
+    macOS, another program can listen at the same port on another address, and pass on what both say.
+  - A profile that isn't open has no link. When it had one before, the daemon answers "closed", and the relay has Chrome
+    load the profile with `--no-startup-window`, then asks again. Without a window Chrome only stays when it is running
+    already, or on macOS.
+  - Not every first window may be the extension's. Pinned tabs and, after a crash, the offer to restore the tabs come only
+    with Chrome's own start, and when a window closes that came without the pinned tabs, Chrome forgets them. So the
+    extension answers "windowless", and opens a window only when the relay says that it may (`firstWindow`). The relay
+    looks into Chrome's files (`chromeProfile.ts` in the fork), which are up to 10 s behind. When in doubt: the connect
+    page.
+  - After a crash, a profile may be loaded and have no window: with several, Chrome first only asks who is using it. If
+    the extension opened the first one, Chrome would take that as the user's answer, and the tabs from before the crash
+    would be gone. In the connect page's window, the offer would close with the session. So the relay starts Chrome as
+    from its icon, and the session's tab opens behind the user's. Each such start opens another window, and sessions
+    come back all at once: so the relay asks for it (`usersWindow`), and the daemon lets one of them do it (`start`).
+    `exit_type` says "Crashed" for every profile that is loaded: only the notes in `sessions.event_log` tell whether the
+    offer is still to come. Chrome puts a new `Preferences` in the old one's place at any time, so its content and its
+    time have to come from one open file.
+  - The first window that opens in a profile brings back the user's tabs from last time, if they chose that in Chrome's
+    settings. It has to: otherwise they'd be gone. Chrome adds them to rech's window and leaves rech's tab in front, so
+    the extension puts theirs in front (`giveWay` in `frontTabs.ts`). Except on macOS, Chrome also raises that window.
+  - A relay takes one connection from the extension in its life. So in `_openForDaemon` whatever can fail comes before
+    `openRelayConnection`, or the connect page is refused afterwards.
+  - Such a session's tab starts at the extension's `session.html` and goes on only when Chrome has got there: `leftovers`
+    knows rech's tabs by the first entry in their history. It has to be a page of the extension, because Chrome refuses
+    the debugger on `about:blank#something`, and then the session opens a second tab.
+  - The extension knows one address. The daemon keeps its port (`~/.rechrome/extension-link.json`).
+  - Messages every 20 s keep the worker awake. If it was stopped anyway, an alarm brings it back within 8 s, and a session
+    waits 10 s for that. Nothing else wakes it: a start without a window doesn't in a profile that is open.
+  - Over the link, the extension can also reload itself for a newer version in its folder (`ExtensionLinks.reload`; the
+    daemon doesn't use it yet). Copy the manifest last: the worker takes it as the sign that all files are there. Which
+    version runs, only `workerVersion()` knows, which is built into the worker: after a restart of Chrome, the old worker
+    runs with the new manifest. Never for a profile with `loadExtension`, whose extension doesn't come back from a reload.
+    A reload ends every connection in the profile, so the worker refuses while one is up that isn't among the sessions the
+    daemon names (`extensionSessionId`): a second daemon, or plain Playwright.
+  Test with `extension-link.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts -t link`.
+  A test that starts Chrome again: newer versions (seen in 159) forget at the next start an extension that came over the
+  debugging port (`INSTALLED_VIA_CDP` in its `creation_flags`). One that was loaded by hand stays.
 - **The relay handles one message per task** (`ExtensionConnection` in the fork's `cdpRelay.ts`). `ws` emits
   messages that arrive together in one go, and there events overtook answers: Playwright then dropped the
   script contexts of a page that was already loaded (a popup, a tab taken back), and every script in it hung

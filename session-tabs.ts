@@ -225,18 +225,23 @@ export function describeCloseTabs(r: CloseTabsReport): string {
 export const TAB_GRACE_DEFAULT_MS = 2 * 60_000;
 
 /**
- * What the extension needs to know about a session, in the address of its connect page. The id is
- * the same each time this daemon opens the session, so the session can take its tabs back, and it
- * says nothing about the session: the address ends up in Chrome's history. Without an id tabs are
- * to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no list. `fresh`: the
- * session was closed after it got lost, so it does not get the tabs back that still wait to be closed.
- * `background`: the user keeps the tab they have in front.
+ * What the extension knows a session by. It is the same each time this daemon opens the session, so
+ * the session can take its tabs back, and it says nothing about it: it ends up in Chrome's history.
+ */
+export function extensionSessionId(socketRoot: string, session: string): string {
+  return createHash("sha256").update(`${socketRoot}\0${session}`).digest("hex").slice(0, 20);
+}
+
+/**
+ * What the extension needs to know about a session, in the address of its connect page. Without an
+ * id, its tabs are to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no
+ * list. `fresh`: the session was closed after it got lost, so it does not get the tabs back that still
+ * wait to be closed. `background`: the user keeps the tab they have in front.
  */
 export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean; background?: boolean }): string | undefined {
   const listed = o.policy !== "off" && o.graceMs > 0;
   if (!listed && !o.background) return undefined;
-  const session = createHash("sha256").update(`${o.socketRoot}\0${o.session}`).digest("hex").slice(0, 20);
-  return JSON.stringify({ ...(listed ? { session, graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) } : {}), ...(o.background ? { background: true } : {}) });
+  return JSON.stringify({ ...(listed ? { session: extensionSessionId(o.socketRoot, o.session), graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) } : {}), ...(o.background ? { background: true } : {}) });
 }
 
 export type SessionEnd = {
@@ -393,11 +398,12 @@ function shownTab(tab: LeftoverTab, mask: (s: string) => string): LeftoverTab {
  * needed: this listens on a loopback port and opens the extension's connect page, which connects
  * back the way it does for a session. Neither the answer nor an error holds a secret.
  */
-export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void; close?: "all" | number[]; timeoutMs?: number; answerMs?: number }): Promise<Leftovers> {
+export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void | Promise<void>; close?: "all" | number[]; timeoutMs?: number; answerMs?: number }): Promise<Leftovers> {
   const mask = (s: string) => o.token ? s.replaceAll(o.token, "[redacted:extension-token]") : s;
   const path = `/extension/${crypto.randomUUID()}`;
   let settle!: { resolve: (value: Leftovers) => void; reject: (error: Error) => void };
   const done = new Promise<Leftovers>((resolve, reject) => { settle = { resolve, reject }; });
+  done.catch(() => {}); // Chrome may quit while the page still opens
   const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Run `rech setup` for this profile, which copies the new extension, reload it at chrome://extensions (even if it shows the new version there), then try again"));
   let ownTab: number | undefined;
   const server = Bun.serve({
@@ -420,7 +426,7 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
       close() { settle.reject(new Error("the extension closed the connection")); },
     },
   });
-  let timer = setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const url = new URL(`chrome-extension://${o.extensionId}/connect.html`);
     url.searchParams.set("mcpRelayUrl", `ws://127.0.0.1:${server.port}${path}`);
@@ -430,7 +436,8 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
     url.searchParams.set("expires", String(Date.now() + 30_000));
     url.searchParams.set("rech", JSON.stringify({ task: "leftovers" }));
     url.searchParams.set("token", o.token);
-    o.openPage(url.href);
+    await o.openPage(url.href);
+    timer ??= setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
     const { tabs, report } = await done;
     return { tabs: tabs.map(tab => shownTab(tab, mask)), report };
   } catch (error) {
