@@ -84,7 +84,11 @@ const PASSES = new Set(["A session is just starting", "it has no link", "it is r
 function hasDeveloperMode(folder: string): boolean | undefined {
   let found: boolean | undefined;
   for (const name of ["Preferences", "Secure Preferences"]) { // it is in one or the other, depending on the platform
-    try { found = JSON.parse(readFileSync(join(folder, name), "utf8")).extensions?.ui?.developer_mode ?? found ?? false; } catch {}
+    try {
+      const all = JSON.parse(readFileSync(join(folder, name), "utf8"));
+      // For who is signed in to Chrome, it is with the settings of the account, and those come first.
+      found = all.account_values?.extensions?.ui?.developer_mode ?? all.extensions?.ui?.developer_mode ?? found ?? false;
+    } catch {}
   }
   return found;
 }

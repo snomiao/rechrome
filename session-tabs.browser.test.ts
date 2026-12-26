@@ -911,3 +911,19 @@ test.skipIf(!enabled || process.env.RECH_TEST_HEADED !== "1")("a session that ha
   // Otherwise the daemon would count on the session to come back.
   expect(h.daemonLog()).toMatch(/session \S+-second ended: command: /);
 }, 240_000);
+
+test.skipIf(!enabled)("a tab group has the session's name, and a failed open leaves no blank tab", async () => {
+  const h = await startLinked();
+  await h.rech("--isolate=check-the-prices", "open", h.url("/named"));
+  const titles = () => h.browser.ask("chrome.tabGroups.query({}).then(groups => groups.map(group => group.title))");
+  await until("the group's name", async () => (await titles()).includes("check-the-prices"));
+  await h.only("two tabs", "/first", "/named");
+
+  const failed = await h.run("--isolate=nobody-there", "open", "http://127.0.0.1:1/");
+  expect(failed.code).not.toBe(0);
+  expect(failed.stderr).toContain("the session and its blank tab are closed");
+  await h.only("no blank tab", "/first", "/named");
+  // One that is open already keeps what it shows.
+  expect((await h.run("--isolate=check-the-prices", "open", "http://127.0.0.1:1/")).code).not.toBe(0);
+  expect(await h.rech("session", "ls")).toContain("check-the-prices");
+}, 120_000);

@@ -240,7 +240,12 @@ test("without Developer mode the extension is left alone, and the log says what 
   await h.later(6 * MINUTE);
   expect(h.said.at(-1)).toContain("this daemon can't see whether Developer mode is on");
   expect(h.reloads).toEqual([]);
-  h.developerMode("work", true, "Secure Preferences");
+  // For who is signed in to Chrome, the account's setting comes first.
+  const folder = h.developerMode("work", true), account = (isOn: boolean) => writeFileSync(join(folder, "Secure Preferences"), JSON.stringify({ account_values: { extensions: { ui: { developer_mode: isOn } } }, extensions: { ui: { developer_mode: !isOn } } }));
+  account(false);
+  await h.later(6 * MINUTE);
+  expect(h.reloads).toEqual([]);
+  account(true);
   await h.later(6 * MINUTE);
   expect(h.reloads).toHaveLength(1);
 });

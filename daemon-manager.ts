@@ -127,6 +127,11 @@ export function launchdJob(startPpid: number, env: Record<string, string | undef
   return startPpid === 1 && label && label !== "0" && !label.startsWith("application.") ? label : undefined;
 }
 
+/** Whether this parent is rechrome.app, started by launchd: macOS gives its privacy permissions to the app, and it starts `rech serve`. */
+export function isRechromeApp(ppid: number, ps = (pid: number): string => process.platform === "darwin" ? Bun.spawnSync(["/bin/ps", "-o", "ppid=,comm=", "-p", String(pid)]).stdout.toString() : ""): boolean {
+  return ppid > 1 && /^\s*1\s+\/.*\/rechrome\.app\/Contents\/MacOS\/rechrome\s*$/.test(ps(ppid));
+}
+
 /** The program and arguments of a job, from `launchctl print`. */
 export function launchdArguments(printed: string): string[] {
   return printed.match(/^\targuments = \{\n([\s\S]*?)^\t\}/m)?.[1]!.split("\n").map(line => line.trim()).filter(Boolean) ?? [];

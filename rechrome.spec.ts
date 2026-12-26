@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { parseUrl, authCheck, DEFAULT_PORT, ENV_KEY, deriveIdentity, normalizeRemote, normalizeCommandArgs, withDefaultScheme, resolveChromeProfileSelector, resolveGlobalProfile, extractGlobalProfileArg } from "./rechrome.ts";
-import { isUnderDir, splitCommand, shortClientLabel, isIsoSession } from "./serve.ts";
+import { isUnderDir, splitCommand, groupLabel, isIsoSession } from "./serve.ts";
 import { sandboxConnectionWarning } from "./rechrome.ts";
 
 describe("sandbox connection warning", () => {
@@ -280,18 +280,25 @@ describe("deriveIdentity", () => {
   });
 });
 
-describe("shortClientLabel", () => {
-  test("current label -> basename:branch", () => {
-    expect(shortClientLabel("github.com/o/repo#main@feature")).toBe("mai:fea");
+describe("groupLabel", () => {
+  test("a session with a name shows that", () => {
+    expect(groupLabel("github.com/o/repo#main@main", "iso_login")).toBe("login");
+    expect(groupLabel("github.com/o/repo#main@main", "checkout")).toBe("checkout");
+    expect(groupLabel("github.com/o/repo#main@main", "iso_check-the-prices-of-tomorrow")).toBe("check-the-prices-of-tom…");
   });
-  test("current label without branch -> basename", () => {
-    expect(shortClientLabel("github.com/o/repo#repo")).toBe("repo");
+  test("any other one shows its project", () => {
+    expect(groupLabel("github.com/o/repo#main@main")).toBe("repo");
+    expect(groupLabel("github.com/o/repo#main@main", "iso-deadbeef")).toBe("repo");
+    expect(groupLabel("github.com/o/repo#dir@feat/x")).toBe("repo:feat/x");
+    expect(groupLabel("github.com/o/repo#repo")).toBe("repo");
+    expect(groupLabel("dir@master")).toBe("dir");
   });
-  test("legacy gitUrl still parses", () => {
-    expect(shortClientLabel("https://github.com/o/repo/tree/branch")).toBe("rep:bra");
-  });
-  test("host:cwd -> basename", () => {
-    expect(shortClientLabel("mac:/path/to/dir")).toBe("dir");
+  test("older clients and folders without git", () => {
+    expect(groupLabel("https://github.com/o/repo/tree/branch")).toBe("repo:branch");
+    expect(groupLabel("mac:/path/to/dir")).toBe("dir");
+    expect(groupLabel("mac:/path/to/user@dir")).toBe("user@dir");
+    expect(groupLabel("192.168.0.7")).toBe("192.168.0.7");
+    expect(groupLabel("")).toBe("");
   });
 });
 
