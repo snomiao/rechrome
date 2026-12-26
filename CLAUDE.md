@@ -120,15 +120,38 @@ predictability contract: a human can tell which browser they're driving from whe
   - The extension knows one address. The daemon keeps its port (`~/.rechrome/extension-link.json`).
   - Messages every 20 s keep the worker awake. If it was stopped anyway, an alarm brings it back within 8 s, and a session
     waits 10 s for that. Nothing else wakes it: a start without a window doesn't in a profile that is open.
-  - Over the link, the extension can also reload itself for a newer version in its folder (`ExtensionLinks.reload`; the
-    daemon doesn't use it yet). Copy the manifest last: the worker takes it as the sign that all files are there. Which
-    version runs, only `workerVersion()` knows, which is built into the worker: after a restart of Chrome, the old worker
-    runs with the new manifest. Never for a profile with `loadExtension`, whose extension doesn't come back from a reload.
-    A reload ends every connection in the profile, so the worker refuses while one is up that isn't among the sessions the
-    daemon names (`extensionSessionId`): a second daemon, or plain Playwright.
+  - Over the link, the extension also reloads itself for a newer version (`extension-update.ts`, `ExtensionLinks.reload`).
+    Copy the manifest last: the worker takes it as the sign that all files are there. Which version runs, only
+    `workerVersion()` knows, which is built into the worker: after a restart of Chrome, the old worker runs with the new
+    manifest. Never for a profile with `loadExtension`, whose extension doesn't come back from a reload. A reload breaks every
+    connection in the profile, so the worker refuses while one is up that isn't among the sessions the daemon names
+    (`extensionSessionId`): a second daemon, or plain Playwright.
+  - The daemon asks all sessions of the profile first (`holdForReload`). Each has its commands wait for 20 s at most, and the
+    extension leaves the reload alone after 12 s (`until`), so that none runs into it. A version that goes wrong in one
+    profile isn't tried in the others, and not put into the folder again (`~/.rechrome/extension-failed.json`).
   Test with `extension-link.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts -t link`.
   A test that starts Chrome again: newer versions (seen in 159) forget at the next start an extension that came over the
   debugging port (`INSTALLED_VIA_CDP` in its `creation_flags`). One that was loaded by hand stays.
+- **A session outlives a reload of the extension**, by the daemon or the user, and a stop of its worker (`extensionAway.ts` and
+  `_comeBack` in `cdpRelay.ts` in the fork). Chrome keeps the tabs, but the debugger leaves them: for Playwright every page
+  closes, and the same tabs come back as new pages. The session keeps its own `Tab` objects and exchanges the pages in them
+  (`goOnWith`), and commands wait for that. Easy to break:
+  - Nothing that a client still knows may mean something else afterwards. The tabs keep their numbers, and refs count on
+    (`refsAfter`): an old one is refused, and never names another element.
+  - What Playwright's server knows about a page (init scripts, headers, media, size, console messages, the place of the mouse)
+    goes over in `Page.goOnFrom`. When upstream adds something of that kind, it has to go in there.
+  - What a script has set on a page object (`page.route()`, a listener) is gone. `leftOnPage` finds it by comparing with what a
+    page has by itself (`traitsOf`), so nothing in the fork may add fields or listeners to a page later on. A session with any
+    of it says no to a planned reload. After another one, its next commands are refused until somebody can have read why: a
+    script sends the next one right away.
+  - Chrome closes every tab at a page of the extension with it. So a tab that is still where it started (`session.html`) goes on
+    to a blank page before a planned reload (`leaveStartPage`). When nothing else would stay open, the extension opens a blank
+    tab for that time (`_getReadyToReload`): with its last window, the profile would be gone.
+  - It never starts Chrome, and opens no connect page: the user has just reloaded the extension, or turned it off. Its ticket
+    for the daemon is old by then, so it seals what it asks with the link's key.
+  - A command that has waited doesn't run once its client is gone, or the client's second try would do it twice.
+  Test with `comeback.test.ts` and `extension-away.test.ts` in the fork, and with `RECH_TEST_TAB_LEAK=1 bun test
+  ./session-tabs.browser.test.ts -t reload`.
 - **The relay handles one message per task** (`ExtensionConnection` in the fork's `cdpRelay.ts`). `ws` emits
   messages that arrive together in one go, and there events overtook answers: Playwright then dropped the
   script contexts of a page that was already loaded (a popup, a tab taken back), and every script in it hung
@@ -150,8 +173,9 @@ predictability contract: a human can tell which browser they're driving from whe
   - Chrome crashes when an extension sends a tab to `about:version` (seen in 148 and 159). It keeps the extension out of a tab
     for good at `view-source:…` (159) and `about:blank#x` (148). The relay refuses `view-source:` and every address with `about:`
     but the plain one.
-  - A session that ends may leave its last tab open, at a blank page. The way there needs the session: `endTabs` in
-    `cdpRelay.ts` waits until the tab has arrived.
+  - A session that ends may have to leave a tab open, at a blank page. Since extension 0.2.8, a new tab takes its place
+    (`_replaceWithBlank` in `ownedTabs.ts`), as `chrome.tabs.create` opens a page that belongs to nobody. An older extension
+    sends the tab itself there, which takes the session: `endTabs` in `cdpRelay.ts` waits until it has arrived.
   Test with `blank-page.test.ts` in the fork, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts
   -t blank`, also with the newest Chrome. It takes two sites (`a.localhost`, `b.localhost`): on 127.0.0.1 alone, nothing
   ever crashed.

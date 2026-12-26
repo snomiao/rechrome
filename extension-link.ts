@@ -20,9 +20,12 @@
 // - The key doesn't say where the extension runs: a copied profile has the same one, and a session may come with the
 //   token of another profile. So the extension also proves that it runs in the folder of the session's profile, by
 //   writing a number there that it was just told. If not, the connect page opens, as it does without a link.
+// - After a reload of the extension, each session comes back over the link: its relay asks with `Link <id>`. By then its
+//   ticket is too old, so it seals the request with the link's key. Then Chrome is not started, and no page is opened.
 // - Loopback only, on a port of its own that serves these two paths. A web page can reach it as well, so /link wants
-//   an extension's Origin (a page can't choose its own) and /open a ticket that only the session's process has.
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
+//   an extension's Origin (a page can't choose its own) and /open a ticket or a sealed request that only the session's
+//   process can have.
+import { createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 
@@ -42,25 +45,43 @@ const TICKET_MS = 2 * 60_000;
 const ANSWER_MS = 15_000;
 const PROOF_MS = 5_000;
 const RELOAD_MS = 30_000;
+/** How old a sealed request may be. */
+const SEALED_MS = 60_000;
 /** How long a window that Chrome was started for may take. By then, the relays that wait for it have given up. */
 const START_MS = 20_000;
 /**
  * How long to wait for a known link that is not up. The relay asks a `first` time, starts Chrome if there was no link,
  * and asks again (`started`): if only the extension's worker had stopped, an alarm brings it back within 8 s. Others ask
- * once: after a restart of this daemon, the extension is back within 4 s.
+ * once: after a restart of this daemon, the extension is back within 4 s. A session that comes back after a reload of the
+ * extension (`again`) goes on asking for 40 s, each time for 15 s at most.
  */
-const WAIT_MS = { first: 0, started: 10_000, once: 4_000 };
-/** `closed`: there was a link before, but not now. The profile may not be open. `windowless`: it is, but has no window. */
-type Opened = "opened" | "closed" | "windowless" | "failed";
-/** `folder` is the session's profile. Without one, Chrome would pick it: then only the token tells. */
-type Asked = { folder?: string; firstWindow?: boolean; how: keyof typeof WAIT_MS };
-type Answer = { error?: string; result?: { windowless?: boolean } };
+const WAIT_MS = { first: 0, started: 10_000, once: 4_000, again: 10_000 };
+/**
+ * `closed`: there was a link before, but not now. The profile may not be open. `windowless`: it is, but has no window.
+ * `noTabs`: the session that wants to come back has none left there.
+ */
+type Opened = "opened" | "closed" | "windowless" | "noTabs" | "failed";
+/** `folder` is the session's profile. Without one, Chrome would pick it: then only the token tells. `signal`: nobody waits any more. */
+type Asked = { folder?: string; firstWindow?: boolean; how: keyof typeof WAIT_MS; signal?: AbortSignal };
+type Answer = { error?: string; result?: { windowless?: boolean; noTabs?: boolean } };
 
 const sameText = (a: string, b: unknown) => typeof b === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 /** `daemonLink.ts` signs the same text. `what` is a side's proof that it has the key, or a request of the daemon's. */
 export function signLink(link: Link, what: "daemon" | "extension" | "request", parts: string[]): string {
   return createHmac("sha256", link.key).update(["rech-link", what, link.id, link.url, ...parts].join("\n")).digest("hex");
+}
+
+/** What a session's process has sealed (`sealFor` in the fork's extensionLink.ts), unless it is from another time. */
+export function openSealed({ id, key }: Pick<Link, "id" | "key">, sealed: string): { [name: string]: unknown } | undefined {
+  try {
+    const data = Buffer.from(sealed, "base64url");
+    const decipher = createDecipheriv("aes-256-gcm", createHmac("sha256", key).update("rech-link-open").digest(), data.subarray(0, 12), { authTagLength: 16 });
+    decipher.setAAD(Buffer.from(id));
+    decipher.setAuthTag(data.subarray(12, 28));
+    const request = JSON.parse(Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString());
+    return Math.abs(Date.now() - request.at) < SEALED_MS ? request : undefined;
+  } catch { return undefined; }
 }
 
 /** Whether the extension's storage in this profile holds `text`. Chrome adds what is new to a log, as it is. */
@@ -88,6 +109,8 @@ export class ExtensionLinks {
   private _answers = new Map<number, { ws: Socket; done: (answer: Answer) => void }>();
   private _waiting = new Set<() => void>();
   private _reloads = new Map<string, Promise<unknown>>();
+  /** Sealed requests that were here already, and since when. Whoever got hold of one can't send it again. */
+  private _sealed = new Map<string, number>();
   /** When a session was last told to start Chrome for a window of the user's, by the profile's folder. */
   private _starts = new Map<string, number>();
   private _nextId = 1;
@@ -117,6 +140,9 @@ export class ExtensionLinks {
     this._server = undefined;
   }
 
+  /** Where a session's process asks for a tab. It changes with the port, and a process keeps the one that it began with. */
+  get opener(): string | undefined { return this._server && `http://127.0.0.1:${this._server.port}/open`; }
+
   /** For a session's process (PLAYWRIGHT_MCP_EXTENSION_LINK): how it asks for a tab, and the link for the extension. */
   forSession(token: string | undefined): string | undefined {
     if (!this._server || !token) return undefined;
@@ -125,8 +151,11 @@ export class ExtensionLinks {
     for (const [ticket, { until }] of this._tickets) if (until < now) this._tickets.delete(ticket);
     const ticket = randomBytes(24).toString("base64url");
     this._tickets.set(ticket, { id: link.id, until: now + TICKET_MS });
-    return JSON.stringify({ opener: `http://127.0.0.1:${this._server.port}/open`, ticket, link });
+    return JSON.stringify({ opener: this.opener, ticket, link });
   }
+
+  /** By what a session's process names the link of the profile with this token (`comesBack`). */
+  idOf(token: string): string { return this._linkOf(token).id; }
 
   /** Whether the profile with this token had a link before. Then it can be loaded without a window. */
   known(token: string): boolean { return this._linkOf(token).id in this._state.seen; }
@@ -152,24 +181,24 @@ export class ExtensionLinks {
    * Has the extension of this profile reload itself for `version`, which must be in its folder by now. That ends every
    * connection in the profile. `sessions` are those that open again after it, by their `extensionSessionId`: their tabs
    * wait for them (RECH_TAB_GRACE). The extension refuses while anybody else is connected, such as a second daemon or
-   * plain Playwright, or waits for the user to let it in. Returns what went wrong, or nothing once the new one has its
-   * link. Sessions that open meanwhile wait for that.
+   * plain Playwright, or waits for the user to let it in, and after `until`. Returns what went wrong, or nothing once the
+   * new one has its link. Sessions that open meanwhile wait for that.
    */
-  async reload(token: string, version: string, sessions: string[] = []): Promise<string | undefined> {
+  async reload(token: string, version: string, sessions: string[] = [], until?: number): Promise<string | undefined> {
     const { id } = this._linkOf(token);
     if (this._reloads.has(id)) return "it is reloading already";
     // What it asks of the extension could come after the reload. The extension says so when one has got there.
     if (this._running > this._reloads.size) return "A session is just starting";
-    const reloading = this._reload(id, version, sessions);
+    const reloading = this._reload(id, version, sessions, until);
     this._reloads.set(id, reloading);
     this._running++;
     try { return await reloading; } finally { this._reloads.delete(id); this._running--; }
   }
 
-  private async _reload(id: string, version: string, sessions: string[]): Promise<string | undefined> {
+  private async _reload(id: string, version: string, sessions: string[], until: number | undefined): Promise<string | undefined> {
     const ws = this._only(id);
     if (!ws) return "it has no link";
-    const { error } = await this._call(ws, "reload", { version, sessions });
+    const { error } = await this._call(ws, "reload", { version, sessions, until });
     if (error && error !== BROKE) return error;
     this._onClose(ws);
     ws.close();
@@ -185,15 +214,18 @@ export class ExtensionLinks {
     return sockets.length === 1 ? sockets[0] : undefined;
   }
 
-  private async _in(id: string, folder: string | undefined): Promise<Socket | undefined> {
+  private async _in(id: string, folder: string | undefined, how: Asked["how"]): Promise<Socket | undefined> {
     if (!folder) return this._only(id);
     const sockets = [...this._sockets.get(id) ?? []];
     const proven = await Promise.all(sockets.map(ws => this._runsIn(ws, folder)));
-    if (sockets.length && !proven.includes(true)) this._o.log(`extension link: ${id.slice(0, 8)} didn't show that it runs in the session's profile; opening the connect page instead`);
+    // A session that comes back only gets what it had, and no other extension has that.
+    if (how === "again" && sockets.length === 1 && proven[0] === undefined) return sockets[0];
+    if (sockets.length && !proven.includes(true)) this._o.log(`extension link: ${id.slice(0, 8)} didn't show that it runs in the session's profile${how === "again" ? "" : "; opening the connect page instead"}`);
     return sockets[proven.indexOf(true)];
   }
 
-  private async _runsIn(ws: Socket, folder: string): Promise<boolean> {
+  /** Undefined when this daemon can't look into the folder. */
+  private async _runsIn(ws: Socket, folder: string): Promise<boolean | undefined> {
     const { extension, folders } = ws.data;
     let problem: { code?: string; message: string } | undefined;
     // Chrome's log has a mark every 32 kB, which may fall into the first number.
@@ -203,8 +235,9 @@ export class ExtensionLinks {
       try { if (isStoredIn(folder, extension, proof)) folders.add(folder); } catch (error) { problem = error as Error; }
     }
     // If it is just not there, this isn't the extension's profile. On macOS, a daemon may need Full Disk Access to look.
-    if (problem && problem.code !== "ENOENT" && !folders.has(folder)) this._o.log(`extension link: can't look into the session's profile (${problem.message})`);
-    return folders.has(folder);
+    if (!problem || problem.code === "ENOENT" || folders.has(folder)) return folders.has(folder);
+    this._o.log(`extension link: can't look into the session's profile (${problem.message})`);
+    return undefined;
   }
 
   private _linkOf(token: string): Link {
@@ -227,13 +260,21 @@ export class ExtensionLinks {
 
   private _listen(port: number) {
     const server = Bun.serve<Peer>({
-      hostname: "127.0.0.1", port,
+      hostname: "127.0.0.1", port, maxRequestBodySize: 64 * 1024,
       fetch: async (req, server) => {
         const { pathname } = new URL(req.url);
         if (req.headers.get("host") !== `127.0.0.1:${server.port}`) return new Response(null, { status: 403 });
         const extension = /^chrome-extension:\/\/([a-p]{32})$/.exec(req.headers.get("origin") ?? "")?.[1];
         if (pathname === "/link" && extension
           && server.upgrade(req, { data: { nonce: randomBytes(16).toString("hex"), extension, folders: new Set() } })) return undefined;
+        const link = /^Link ([0-9a-f]{32})$/.exec(req.headers.get("authorization") ?? "")?.[1];
+        if (pathname === "/open" && req.method === "POST" && link) {
+          server.timeout(req, 60);
+          const asked = await this._unseal(link, await req.text());
+          if (typeof asked?.url !== "string") return new Response(null, { status: 403 });
+          const result = await this._open(link, asked.url, { folder: typeof asked.folder === "string" ? asked.folder : undefined, how: "again", signal: req.signal });
+          return Response.json({ opened: result === "opened", noTabs: result === "noTabs" });
+        }
         if (pathname === "/open" && req.method === "POST") {
           const ticket = this._tickets.get(req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "");
           if (!ticket || ticket.until < Date.now()) return new Response(null, { status: 403 });
@@ -271,7 +312,7 @@ export class ExtensionLinks {
     const { id, nonce, version, manifest, signature } = message.params ?? {};
     if (message.method === "hello" && !peer.id && typeof id === "string" && typeof nonce === "string") {
       peer.id = id;
-      const key = this._keys.get(id) ?? (await this._o.tokens()).map(token => this._linkOf(token)).find(link => link.id === id)?.key;
+      const key = await this._keyOf(id);
       if (!key) {
         // The extension forgets the link at that, so no session needs to wait for it.
         if (id in this._state.seen && delete this._state.seen[id]) this._save();
@@ -290,6 +331,21 @@ export class ExtensionLinks {
     this._save();
     this._o.log(`extension link: ${peer.id!.slice(0, 8)} is up (extension ${peer.version})${all.size > 1 ? `, in ${all.size} Chromes: a copied profile?` : ""}`);
     for (const check of this._waiting) check();
+  }
+
+  private async _keyOf(id: string): Promise<string | undefined> {
+    return this._keys.get(id) ?? (await this._o.tokens()).map(token => this._linkOf(token)).find(link => link.id === id)?.key;
+  }
+
+  private async _unseal(id: string, sealed: string) {
+    const key = await this._keyOf(id), request = key && openSealed({ id, key }, sealed), now = Date.now();
+    if (!request) return undefined;
+    for (const [other, at] of this._sealed) if (now - at > 2 * SEALED_MS) this._sealed.delete(other);
+    // The same bytes can be written in more than one way.
+    const same = Buffer.from(sealed, "base64url").toString("base64url");
+    if (this._sealed.has(same)) return undefined;
+    this._sealed.set(same, now);
+    return request;
   }
 
   private _peerLink = (peer: Peer): Link => ({ id: peer.id!, url: `ws://127.0.0.1:${this._server!.port}/link`, key: peer.key! });
@@ -332,7 +388,7 @@ export class ExtensionLinks {
     try { return await this._openNow(id, url, asked); } finally { this._running--; }
   }
 
-  private async _openNow(id: string, url: string, { folder, firstWindow = false, how }: Asked): Promise<Opened> {
+  private async _openNow(id: string, url: string, { folder, firstWindow = false, how, signal }: Asked): Promise<Opened> {
     if (!URL.canParse(url)) return "failed";
     // The extension's token is for the connect page only.
     const address = new URL(url);
@@ -344,12 +400,14 @@ export class ExtensionLinks {
       // Not even with Chrome started for it, so the next session needn't wait. It is known again once it is back.
       if (how === "started" && !this._sockets.has(id) && delete this._state.seen[id]) this._save();
     }
-    const ws = await this._in(id, folder);
-    if (!ws) return "failed";
-    const { error, result } = await this._call(ws, "open", { url: address.href, firstWindow });
-    if (error) this._o.log(`extension link: ${id.slice(0, 8)} could not open a session (${String(error).split("\n")[0]!.slice(0, 200)}); opening the connect page instead`);
+    const ws = await this._in(id, folder, how), isAgain = how === "again";
+    // It has asked once more since, and must not come back twice.
+    if (!ws || signal?.aborted) return "failed";
+    const { error, result } = await this._call(ws, "open", { url: address.href, firstWindow, ...(isAgain ? { again: true } : {}) });
+    if (error) this._o.log(`extension link: ${id.slice(0, 8)} could not ${isAgain ? "take a session back" : "open a session"} (${String(error).split("\n")[0]!.slice(0, 200)})${isAgain ? "" : "; opening the connect page instead"}`);
     if (error) return "failed";
     if (result?.windowless) return "windowless";
+    if (result?.noTabs) return "noTabs";
     if (folder) this._starts.delete(folder);
     return "opened";
   }
