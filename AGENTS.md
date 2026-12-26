@@ -306,6 +306,14 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   starved downloads until the client saw ECONNRESET. A failed download fails the command only when the file is its purpose
   (`wantsFile` in `editor-input.ts`, and its Rust copy). A command that runs for long and writes no unchecked text (`record`,
   `read-headers`) leaves `runsInFlight` at its start, or the clicks that it films wait for its end.
+- **A file that arrives late waits in the session's process** until an answer hands it over (`handsOver`, and `takeDownloaded` for `close`), however
+  long that takes: never judge it by its age. What rech asks a session for itself goes with `aside: true`. Without it, such a question
+  eats what the user's next command should say: files, failed downloads, console messages, a changed title.
+- **A page's download in the user's own Chrome** (#200): Playwright has the browser put files into a folder of its own, and an extension can't.
+  The debugger says that a tab starts a download, Chrome's list of downloads says where the file is, and only the order links them: the
+  entry comes right after the event, with the same final address (`downloads.ts` in the fork's `packages/extension`). For a link with
+  target=_blank there is no such event, and the entry has the new tab's first address. The relay (`downloads.ts` in the fork's
+  `tools/mcp`) copies the file to where Playwright looks for it. The user's own copy stays.
 - **A fetched download stays for 30 s**, for a client whose connection broke off (`fetchedDownloads` in `serve.ts`). Meanwhile
   no answer lists it again, its name is free, and its timer deletes only that very file: a page exports the next one under the
   same name.

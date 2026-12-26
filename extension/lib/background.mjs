@@ -167,6 +167,8 @@ class RelayConnection {
     __publicField(this, "ontabcreated");
     // rechrome: whether this is the client's own tab group.
     __publicField(this, "isOurGroup");
+    // rechrome: a tab has started a download, with what the debugger says about it.
+    __publicField(this, "ondownload");
     // rechrome: commands of our own, `rechrome.*`.
     __publicField(this, "oncommand");
     this._ws = ws;
@@ -280,10 +282,13 @@ class RelayConnection {
   // Filters chrome.* events to attached tabs, delegates wire formatting to the
   // handler, then runs shared detach bookkeeping.
   _onChromeEvent(fullMethod, args) {
+    var _a;
     const tabId = this._tabIdForEventArgs(fullMethod, args);
     if (tabId === void 0 || !this._attachedTabs.has(tabId))
       return;
     this._handler.forwardChromeEvent(fullMethod, args);
+    if (fullMethod === "chrome.debugger.onEvent" && args[1] === "Page.downloadWillBegin")
+      (_a = this.ondownload) == null ? void 0 : _a.call(this, tabId, args[2]);
     if (fullMethod === "chrome.debugger.onDetach") {
       this._notifyTabDetached(tabId);
       this._checkLastTabDetached(args[1] === "canceled_by_user" ? "debugging was cancelled in Chrome" : this._removing.has(tabId) ? "its last tab was closed by command" : "its last tab was closed in Chrome");
@@ -346,6 +351,10 @@ class RelayConnection {
       }
     }
     this._sendMessage(response);
+  }
+  // rechrome: an event of our own. A client that doesn't know it takes no notice.
+  notify(method, ...params) {
+    this._sendMessage({ method, params });
   }
   _sendError(code, message) {
     this._sendMessage({
@@ -478,7 +487,7 @@ async function openRelayConnection(mcpRelayUrl, protocolVersion) {
     clearTimeout(timer);
   }
 }
-const workerVersion = () => "0.2.6";
+const workerVersion = () => "0.2.7";
 const PLAYWRIGHT_GROUP_TITLE = "pw";
 const PLAYWRIGHT_GROUP_COLOR = "green";
 const MAX_GROUP_TITLE_LEN = 7;
@@ -540,6 +549,7 @@ class ConnectedTabGroup {
     this._connection.ontabcreated = (tabId) => this._recordTab(tabId);
     this._connection.ontabattached = (tabId) => this._onTabAttached(tabId);
     this._connection.ontabdetached = (tabId) => this._onTabDetached(tabId);
+    this._connection.ondownload = (tabId, download) => this._onDownload(tabId, download);
     this._onTabUpdatedListener = this._onTabUpdated.bind(this);
     this._onTabRemovedListener = this._onTabRemoved.bind(this);
     this._onPageOpenedTabListener = this._onPageOpenedTab.bind(this);
@@ -627,13 +637,34 @@ class ConnectedTabGroup {
   // A page opened a tab: a popup, or a link with target=_blank. Chrome puts it in the page's own group,
   // so it looks like one the user dragged in, and names the tab in front as its opener, so only this
   // event says where it came from.
-  _onPageOpenedTab({ sourceTabId, tabId }) {
+  _onPageOpenedTab({ sourceTabId, tabId, url }) {
     var _a;
     if (!this._connection.attachedTabs.has(sourceTabId) || !this._connection.isActing)
       return;
+    void this._onTabForDownload(sourceTabId, tabId, url);
     this._recordTab(tabId);
     void this._noticeGroup(tabId);
     void ((_a = this._options.frontTabs) == null ? void 0 : _a.giveBack(tabId, sourceTabId));
+  }
+  // Playwright gets a file from the browser itself, which an extension can't have. So the client is told where Chrome puts it.
+  _onDownload(tabId, download) {
+    const { downloads } = this._options;
+    if (!downloads)
+      return;
+    void this._tellDownload(tabId, download, downloads.ofTab(tabId, download.url).then((id) => downloads.fileOf(id, () => this._closed)));
+  }
+  async _onTabForDownload(sourceTabId, tabId, url) {
+    const { downloads } = this._options;
+    const id = await (downloads == null ? void 0 : downloads.ofNewTab(tabId, url));
+    if (!downloads || id === void 0)
+      return;
+    const suggestedFilename = await downloads.nameOf(id, () => this._closed).catch(() => "download");
+    await this._tellDownload(sourceTabId, { guid: crypto.randomUUID(), url, suggestedFilename }, downloads.fileOf(id, () => this._closed));
+  }
+  async _tellDownload(tabId, download, file) {
+    this._connection.notify("rechrome.downloadStarted", { tabId, ...download });
+    const end = await file.then((path) => ({ path }), (error) => ({ error: error.message }));
+    this._connection.notify("rechrome.downloadEnded", { guid: download.guid, ...end });
   }
   // A tab that Chrome creates right in the group need not get an event about it, or got it before it was recorded.
   async _noticeGroup(tabId) {
@@ -1436,6 +1467,95 @@ function connectTime(value) {
     return void 0;
   }
 }
+const EXPECT_MS = 1e4;
+const ASK_MS = 2e4;
+const HELD_BACK = ["file", "url", "content", "uncommon", "host", "unwanted", "accountCompromise", "promptForScanning", "promptForLocalPasswordScanning"];
+function question(item) {
+  if (!item.filename)
+    return "where to save it";
+  if (item.totalBytes > 0 && item.bytesReceived === item.totalBytes && !/^async/.test(item.danger))
+    return "whether to keep it";
+}
+class Downloads {
+  constructor(_expectMs = EXPECT_MS, _askMs = ASK_MS) {
+    __publicField(this, "_expected", []);
+    __publicField(this, "_watchers", /* @__PURE__ */ new Set());
+    this._expectMs = _expectMs;
+    this._askMs = _askMs;
+    const onChange = (id) => this._watchers.forEach((watcher) => watcher(id));
+    chrome.downloads.onCreated.addListener((item) => {
+      const index = this._expected.findIndex((expected) => expected.isIt(item));
+      if (index !== -1)
+        this._expected.splice(index, 1)[0].found(item.id);
+    });
+    chrome.downloads.onChanged.addListener(({ id }) => onChange(id));
+    chrome.downloads.onErased.addListener(onChange);
+  }
+  /** The download that a tab's event has just announced. */
+  async ofTab(tabId, finalUrl) {
+    this._expected = this._expected.filter((expected) => expected.newTab !== tabId);
+    const id = await this._next({ isIt: (item) => item.finalUrl === finalUrl });
+    if (id === void 0)
+      throw new Error("Chrome does not have it in its list of downloads");
+    return id;
+  }
+  /** The download that a tab was opened for, if it was. */
+  async ofNewTab(tabId, url) {
+    return await this._next({ newTab: tabId, isIt: (item) => item.url === url });
+  }
+  /** What Chrome calls the file. */
+  async nameOf(id, isOver) {
+    return (await this._when(id, (item) => !!item.filename, isOver)).filename.split(/[\\/]/).pop();
+  }
+  /** Where the file is, once it is complete. */
+  async fileOf(id, isOver) {
+    return (await this._when(id, (item) => item.state === "complete", isOver)).filename;
+  }
+  _next(expected) {
+    return new Promise((resolve) => {
+      const entry = { ...expected, found: resolve };
+      this._expected.push(entry);
+      setTimeout(() => {
+        this._expected = this._expected.filter((other) => other !== entry);
+        resolve(void 0);
+      }, this._expectMs);
+    });
+  }
+  async _when(id, isTrue, isOver) {
+    let asksSince;
+    while (!isOver()) {
+      const changed = this._change(id);
+      const [item] = await chrome.downloads.search({ id });
+      if (!item)
+        throw new Error("it was removed from the list of downloads in Chrome");
+      if (item.state === "interrupted")
+        throw new Error(item.error === "USER_CANCELED" ? "it was canceled in Chrome" : `Chrome could not finish it (${item.error})`);
+      if (isTrue(item))
+        return item;
+      if (HELD_BACK.includes(item.danger))
+        throw new Error("Chrome takes it for dangerous and asks on its screen whether to keep it");
+      const asks = question(item);
+      asksSince = asks ? asksSince ?? Date.now() : void 0;
+      if (Date.now() >= asksSince + this._askMs)
+        throw new Error(`Chrome asks on its screen ${asks}`);
+      await changed;
+    }
+    throw new Error("the session has ended");
+  }
+  /** Something about this download changes, or a second has gone by. */
+  _change(id) {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this._watchers.delete(watcher);
+        resolve();
+      };
+      const watcher = (changed) => changed === id && done();
+      const timer = setTimeout(done, 1e3);
+      this._watchers.add(watcher);
+    });
+  }
+}
 const STORE_KEY$1 = "rechFrontTabs";
 const REMEMBER = 10;
 const RESTORE_MS = 3e4;
@@ -1783,6 +1903,8 @@ class PlaywrightExtension {
     __publicField(this, "_ownedTabs", new OwnedTabs((tabId) => this._isConnected(tabId), (session) => [...this._comingBack].some((s) => s.session === session)));
     // rechrome: what the user looks at, for the sessions that work in the background.
     __publicField(this, "_frontTabs", new FrontTabs());
+    // rechrome: where the files go that the sessions' pages download. Chrome has no such list without the permission.
+    __publicField(this, "_downloads", chrome.downloads ? new Downloads() : void 0);
     // rechrome: while the first window of the profile opens: other sessions that start meanwhile go there.
     __publicField(this, "_firstWindow");
     // rechrome: when the last window closed, and whether it may have had pinned tabs. If only its last tab closed, Chrome
@@ -2038,6 +2160,7 @@ class PlaywrightExtension {
       pickedByUser,
       tookBack,
       frontTabs: background ? this._frontTabs : void 0,
+      downloads: this._downloads,
       // Whoever has the token may open sessions anyway. A user who allows one tab doesn't allow more than that.
       takeLink: pickedByUser ? void 0 : takeLink
     });

@@ -46,7 +46,7 @@ import {
   supervisorRestart,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, ownFilesOf, keptInSession, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, ownFilesOf, takeDownloaded, keptInSession, type DownloadedFile, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as watchUpdates } from "./updates.mjs";
@@ -378,7 +378,7 @@ function sessionAnswers(session: string): Promise<boolean> {
   }), Promise.resolve(false));
 }
 
-type CommandResult = { status: number; stdout: string; stderr: string; timedOut?: boolean };
+type CommandResult = { status: number; stdout: string; stderr: string; timedOut?: boolean; downloaded?: DownloadedFile[] };
 const commandTimedOut = (timeoutMs: number): CommandResult => ({ status: 1, stdout: "", stderr: `Command timed out after ${Math.round(timeoutMs / 100) / 10}s\n`, timedOut: true });
 /** The time for a command that starts `usedMs` after its request came in: the client gives up after 70 s and then blames the connection. */
 export const commandTime = (usedMs: number): number => Math.min(60_000, Math.max(15_000, 66_000 - usedMs));
@@ -418,17 +418,18 @@ export function loadReadCommand(entry = playwrightCliArgv().at(-1)!): ReadComman
  * but seconds on a busy one. Undefined when nothing was sent and the CLI has to run: for its own commands (open, close,
  * …), for a session that isn't open, and for a mistake, which it explains.
  */
-export async function runOnSession(args: string[], session: string, cwd: string, timeoutMs: number, read = readCommand): Promise<CommandResult | undefined> {
+export async function runOnSession(args: string[], session: string, cwd: string, timeoutMs: number, opts: { handsOver?: boolean; aside?: boolean; read?: ReadCommand } = {}): Promise<CommandResult | undefined> {
+  const { handsOver, aside, read = readCommand } = opts;
   let request: SessionRequest | undefined;
   try { request = read?.(args); } catch { return; }
   if (request?.session !== session) return;
   // Beside the arguments, as rech's own scripts have it: a session that an older version opened refuses the option there.
   const { wait, ...rest } = request.args, isBeside = wait === "none" && ["eval", "run-code"].includes(String((rest._ as unknown[])[0]));
-  const params = { args: isBeside ? rest : request.args, ...(isBeside ? { wait } : {}), cwd: realpathSync(cwd), raw: request.raw, json: request.json };
+  const params = { args: isBeside ? rest : request.args, ...(isBeside ? { wait } : {}), handsOver, aside, cwd: realpathSync(cwd), raw: request.raw, json: request.json };
   for (const path of new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)])) {
     try {
       const { error, result } = await socketRequest(path, "run", params, timeoutMs);
-      return error === undefined ? { status: result?.isError ? 1 : 0, stdout: `${result?.text}\n`, stderr: "" } : { status: 1, stdout: "", stderr: `${error}\n` };
+      return error === undefined ? { status: result?.isError ? 1 : 0, stdout: `${result?.text}\n`, stderr: "", downloaded: result?.downloaded } : { status: 1, stdout: "", stderr: `${error}\n` };
     } catch (error) {
       if (!(error instanceof UnansweredError)) continue; // nobody listens there any more
       return error.timedOut ? commandTimedOut(timeoutMs) : { status: 1, stdout: "", stderr: "Session closed\n" };
@@ -1532,7 +1533,7 @@ export async function serve() {
         if (!target)
           return Response.json({ ok: true, bind: listenHost, relay: "idle", consecutiveTimeouts, degraded, chromeAccessProblem, ...ownFields() });
         const probe = ["tab-list", `-s=${target}`];
-        const { timedOut } = await runOnSession(probe, target, workDir, 5000) ?? await runCli(probe, workDir, 5000);
+        const { timedOut } = await runOnSession(probe, target, workDir, 5000, { aside: true }) ?? await runCli(probe, workDir, 5000);
         const healthy = !timedOut;
         return Response.json({
           ok: healthy, bind: listenHost, relay: healthy ? "healthy" : "degraded",
@@ -1981,7 +1982,7 @@ export async function serve() {
           // that is fine can take longer than 5 s, so one whose process is known to run gets more time.
           const running = watches.has(namespacedSession), patience = running ? 20_000 : 5_000;
           const tabList = ["tab-list", `-s=${namespacedSession}`];
-          const list = readCommand ? await runOnSession(tabList, namespacedSession, runWorkDir, patience) : await runCli(tabList, runWorkDir, patience);
+          const list = readCommand ? await runOnSession(tabList, namespacedSession, runWorkDir, patience, { aside: true }) : await runCli(tabList, runWorkDir, patience);
           if (list?.timedOut && running) log(`session ${namespacedSession} is running but did not list its tabs in ${patience / 1000}s; starting its browser again`);
           if (list && (list.status === 0 ? list.stdout.trim() : listsTabs(list.stdout))) {
             if (isOpenNoUrl) {
@@ -2022,8 +2023,8 @@ export async function serve() {
           ? { PLAYWRIGHT_MCP_EXTENSION: "1" }
           : {}),
       };
-      const runCommand = async (args: string[], timeoutMs: number) =>
-        await runOnSession(args, namespacedSession, runWorkDir, timeoutMs) ?? await runCli(args, runWorkDir, timeoutMs, childEnv);
+      const runCommand = async (args: string[], timeoutMs: number, handsOver = false) =>
+        await runOnSession(args, namespacedSession, runWorkDir, timeoutMs, { handsOver }) ?? await runCli(args, runWorkDir, timeoutMs, childEnv);
       const runFileCommand = async (uploadArgs: string[]) => {
         const { timedOut, ...result } = await runCommand([...uploadArgs, `-s=${namespacedSession}`], 60_000);
         if (timedOut) throw new Error("Upload command timed out");
@@ -2069,11 +2070,13 @@ export async function serve() {
       let tabsNote = "";
       let tabsLeftOpen = false; // `close` then exits TABS_LEFT_EXIT
       let tabsNotAsAsked = false; // the same for --keep-tabs, when they will be closed
+      let lateDownloads: DownloadedFile[] = []; // arrived since the last command, and gone with the session
       // What became of the session before this command, if it is not running any more.
       let ended = watches.has(namespacedSession) ? undefined : endedSessions.get(namespacedSession);
       if (isPlainClose(filteredArgs)) {
         // Opened again since, by an `open` that failed or timed out: it runs, but nobody watches it.
         if (ended && await sessionAnswers(namespacedSession)) ended = undefined;
+        lateDownloads = await takeDownloaded({ socketRoot: tmpSocketRoot(), session: namespacedSession });
         const keep = filteredArgs.indexOf("--keep-tabs");
         const why = (error: unknown) => String(error instanceof Error ? error.message : error).split("\n")[0];
         // Lost earlier, and the extension is about to close its tabs.
@@ -2137,9 +2140,9 @@ export async function serve() {
       const runStartedAt = Date.now(); // downloads must be newer than this
       const sessionOption = `-s=${namespacedSession}`;
       const cliArgs = filteredArgs.includes("--") ? [sessionOption, ...filteredArgs] : [...filteredArgs, sessionOption];
-      const answer = runCommand(cliArgs, commandTime(Date.now() - started));
+      const answer = runCommand(cliArgs, commandTime(Date.now() - started), true);
       if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => answer.catch(() => {}));
-      const { stderr: rawStderr, timedOut, ...ran } = await answer;
+      const { stderr: rawStderr, timedOut, downloaded, ...ran } = await answer;
       let { status, stdout } = ran;
 
       const configuredHandshakeTimeout = Number(childEnv.PWMCP_TEST_CONNECTION_TIMEOUT);
@@ -2270,18 +2273,19 @@ export async function serve() {
         }
       }
 
-      // Browser downloads, whatever their type: forwarded to the client and logged.
-      const toDelete = new Set<string>();
-      for (const { name, rel } of reportedDownloads(rawOutput)) {
-        if (!isUnderDir(runWorkDir, rel)) continue;
-        const path = resolve(runWorkDir, rel);
+      // Browser downloads, whatever their type: forwarded to the client and logged. The session says which ones
+      // nobody has got yet, however long ago they arrived. One that is older than that only has the text.
+      const toDelete = new Set<string>(), realWorkDir = realpathSync(runWorkDir);
+      const arrived: (DownloadedFile & { isText?: true })[] = [...lateDownloads, ...downloaded
+        ?? reportedDownloads(rawOutput).filter(({ rel }) => isUnderDir(runWorkDir, rel)).map(({ name, rel }) => ({ name, path: resolve(runWorkDir, rel), isText: true as const }))];
+      for (const { name, path, isText } of arrived) {
         if (!existsSync(path)) continue;
         // Only a regular file really inside the work dir: never follow a link to delete elsewhere.
         const real = realpathSync(path);
-        if (!isUnderDir(realpathSync(runWorkDir), real) || !lstatSync(real).isFile()) continue;
+        if (!isUnderDir(realWorkDir, real) || !lstatSync(real).isFile()) continue;
         // Written during this command: an older file named by a replayed line is left alone.
-        if (statSync(real).mtimeMs < runStartedAt - 2000) continue;
-        const f = relative(runWorkDir, path).replaceAll("\\", "/");
+        if (isText && statSync(real).mtimeMs < runStartedAt - 2000) continue;
+        const f = relative(realWorkDir, real).replaceAll("\\", "/");
         outputFiles.add(f);
         const hash = createHash("sha256");
         let size = 0;
