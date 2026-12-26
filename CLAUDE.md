@@ -155,6 +155,21 @@ predictability contract: a human can tell which browser they're driving from whe
   Test with `blank-page.test.ts` in the fork, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts
   -t blank`, also with the newest Chrome. It takes two sites (`a.localhost`, `b.localhost`): on 127.0.0.1 alone, nothing
   ever crashed.
+- **Going back brings the page that Chrome has kept** (its back/forward cache; `_onRestored` in `crPage.ts` in the fork). The
+  browsers that Playwright starts itself run without that cache, so upstream doesn't know it. Easy to break:
+  - By the time Chrome says `BackForwardCacheRestore`, it has told of the frames of other sites, then of all scripts, then of
+    what the page's own `pageshow` handler changes. It never tells of the other frames, nor that the page has loaded. So what
+    comes for a frame that isn't known yet waits (`_earlyContexts`, `_earlyTargets`), and the frames are read again. Those
+    that the page has just added stay: whatever Chrome told since `executionContextsCleared` belongs to the page that comes.
+  - Such a page gets a new injected script, which counts its refs from the start again. So the refs are not on the elements
+    (`ariaRefsOf` in `ariaSnapshot.ts`).
+  - A session's tab comes from a page of the extension. That is nothing to go back to (`withoutStartPage` in `browserModel.ts`),
+    and its address has the token in it, which serve masks in every answer (`SecretMasker.hide`).
+  - The test server lets Chrome keep only pages in `/cached/`, and the Chromium without windows has no such cache.
+  Test with `going-back.spec.ts` in the fork's `tests/library/chromium`, and for real with `RECH_TEST_TAB_LEAK=1 bun test
+  ./session-tabs.browser.test.ts -t "going back"`.
+- **A tab that is busy must not hold up the others.** Every answer has the titles of all tabs, and a busy page can't say its own:
+  after a while, the last one known is shown (`headerSnapshot` in the fork's `tab.ts`).
 - **The command word may come after options** (`rech --raw close`). Look at `args[0]` only after
   `commandFirst` (`editor-input.ts`, and its Rust copy in `rs/src/args.rs`); without it, `--raw close` ended
   the session, left its tab open and exited 0.

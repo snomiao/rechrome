@@ -1936,6 +1936,8 @@ export async function serve() {
         if (process.env[key]) passthroughEnv[key] = process.env[key];
       }
       Object.assign(passthroughEnv, clientEnv, profileEnv);
+      // It is in the address of the extension's page where a session's tab starts, and a session may show that.
+      secretMasker.hide(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN);
 
       // Resolve profile name/email → directory name
       if (!scoped && passthroughEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY) {
@@ -1989,7 +1991,7 @@ export async function serve() {
               log(`session ${namespacedSession} already has tabs, returning tab-list hint`);
               return Response.json({
                 status: 0,
-                stdout: list.stdout,
+                stdout: maskPasswordLines(secretMasker.mask(list.stdout)),
                 stderr: `[rech] session "${namespacedSession}" already has open tabs:\n`,
                 files: [],
                 existingSession: true,
@@ -2303,7 +2305,7 @@ export async function serve() {
       // The command's own --filename targets count even when the output doesn't name them.
       const ownTargets = ownFilenames.filter(n => isUnderDir(runWorkDir, n) && existsSync(join(runWorkDir, n)));
       const checked = new Map<string, string>(); // as checkedFiles
-      if (snapshotOut || secretMasker.active) for (const f of [...new Set([...outputFiles, ...ownTargets])]) {
+      if (snapshotOut || secretMasker.active || ownTargets.length) for (const f of [...new Set([...outputFiles, ...ownTargets])]) {
         const ownFile = ownFilenames.some(n => resolve(runWorkDir, n) === resolve(runWorkDir, f));
         if (!ownFile && !CLI_TEXT_ARTIFACT.test(f.replaceAll("\\", "/"))) continue;
         const path = join(runWorkDir, f);

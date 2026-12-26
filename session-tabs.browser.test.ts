@@ -83,7 +83,7 @@ async function startBrowser(root: string, before?: { token: string }, { profile 
   // Like "Load unpacked": one loaded with --load-extension does not come back from a reload.
   if (!before) tell("Extensions.loadUnpacked", { path: dist });
   let port = 0;
-  for (let i = 0; i < 100 && !port; i++) {
+  for (let i = 0; i < 300 && !port; i++) {
     try { port = Number(readFileSync(join(userDataDir, "DevToolsActivePort"), "utf8").split("\n")[0]); } catch {}
     if (!port) await Bun.sleep(100);
   }
@@ -657,6 +657,45 @@ test.skipIf(!enabled)("a blank page belongs to nobody, and the session sees noth
     expect(await h.run("-s=first", "goto", address)).toMatchObject({ code: 1, stdout: expect.stringContaining(`An extension can't open ${address}`) });
     expect(await h.rech("-s=first", "eval", "() => location.href")).toContain("about:blank");
   }
+}, 240_000);
+
+// Chrome keeps the page that a tab leaves, and brings it back as it was. In the browsers that Playwright starts itself it doesn't.
+test.skipIf(!enabled)("going back and forward: the page is as it was left, with all its frames, and the session goes on with it", async () => {
+  const h = await startLinked();
+  const run = (...args: string[]) => h.rech("-s=first", ...args);
+  const at = (path: string) => expect.stringContaining(`- Page URL: ${h.url(path)}\n`);
+  // The tab started at a page of the extension, whose address has the token in it. That is nothing to go back to.
+  expect(await run("go-back")).toEqual(at("/first"));
+
+  // It has a page of another site in it, and that has one more.
+  const [inside, innermost] = ["/inside", "/innermost"].map(path => h.url(path).replace("127.0.0.1", "localhost"));
+  await run("run-code", `async page => {
+    const embed = (frame, src) => frame.evaluate(src => new Promise(done => { const frame = document.createElement('iframe'); frame.onload = done; frame.src = src; document.body.append(frame); }), src);
+    await embed(page, "${inside}");
+    await embed(page.frames()[1], "${innermost}");
+  }`);
+  await run("goto", h.url("/second"));
+  for (const [command, path] of [["go-back", "/first"], ["go-forward", "/second"], ["go-back", "/first"]] as const)
+    expect(await run(command)).toEqual(at(path));
+  const fields = [...(await run("snapshot")).matchAll(/textbox \[ref=(\w+)\]/g)].map(([, ref]) => ref!);
+  expect(new Set(fields).size).toBe(3);
+  for (const [i, ref] of fields.entries()) await run("fill", ref, `text ${i}`);
+  expect(await run("run-code", "async page => Promise.all(page.frames().map(frame => frame.evaluate(() => location.pathname + ' ' + document.querySelector('input').value)))"))
+    .toContain('["/first text 0","/inside text 1","/innermost text 2"]');
+
+  // A page that the user left before the tab came to the session.
+  const users = await h.browser.load(h.url("/before"));
+  await cdp(users, "Page.navigate", { url: h.url("/later") });
+  await until("the user's next page", async () => (await h.browser.pages()).includes(h.url("/later")));
+  await cdp((await h.browser.worker())!, "Runtime.evaluate", { awaitPromise: true, expression: `chrome.tabs.query({}).then(tabs => {
+    const find = path => tabs.find(tab => tab.url.endsWith(path));
+    return chrome.tabs.group({ tabIds: [find("/later").id], groupId: find("/first").groupId });
+  })` });
+  await until("the session has the tab", async () => (await run("tab-list")).includes("/later"));
+  await run("tab-select", "1");
+  expect(await run("go-back")).toEqual(at("/before"));
+  expect(await run("snapshot")).toContain("textbox [ref=");
+  expect(await run("eval", "() => document.title")).toContain('"/before"');
 }, 240_000);
 
 test.skipIf(!enabled)("the link to the daemon comes back after a restart of either (#186)", async () => {

@@ -161,6 +161,16 @@ describe("SecretMasker", () => {
     expect(old.add("one more")).toBe(true);
     expect(isCurrent()).toBe(false);
   });
+  test("hides what the next daemon learns by itself, and nobody has to keep it", () => {
+    const [old, next] = [new SecretMasker(), new SecretMasker()];
+    const { isCurrent } = old.seal();
+    for (const value of ["a-token", "short", undefined]) old.hide(value);
+    expect(old.mask("a-token-1, short")).toBe("***-1, short");
+    expect([old.active, isCurrent()]).toEqual([false, true]);
+    const { key, sealed } = old.seal();
+    next.unseal(key, sealed);
+    expect(next.mask("a-token")).toBe("a-token");
+  });
 });
 
 describe("profile-scoped listener", () => {
