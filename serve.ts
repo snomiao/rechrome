@@ -95,6 +95,7 @@ const REAP_INTERVAL_MS = envDurationMs(process.env.RECH_REAP_INTERVAL_MS, 60_000
 // Last command per live session (namespaced), for the reaper. Not capped like sessionOwners:
 // an entry goes when its session ends.
 const sessionActivity = new Map<string, number>();
+const BLANK_TAB_MS = Number(process.env.RECH_BLANK_TAB_MS) || 60_000; // how long one waits for its first page, when nobody uses it
 // /run commands in flight per session: never reaped mid-command.
 const sessionBusy = new Map<string, number>();
 // The Chrome each session drives (its user-data dir, "" for the default Chrome), so closing one
@@ -2232,8 +2233,15 @@ export async function serve() {
           return !!list && onlyBlankTabs(list.stdout);
         };
         const end = async () => await nothingLoaded() && await endSession(namespacedSession, "its first page did not open");
-        if (timedOut) void end().catch(() => {}); // the answer is late already
-        else if (await end().catch(() => false)) tabsNote += "[rech] nothing had loaded, so the session and its blank tab are closed. `open` starts it again\n";
+        // An address that is a download ends as ERR_ABORTED, and the file is still on its way.
+        const isDownload = /net::ERR_ABORTED|Download is starting/.test(rawOutput), isCertain = /net::ERR_/.test(rawOutput);
+        if (isCertain && !isDownload) {
+          if (await end().catch(() => false)) tabsNote += "[rech] nothing had loaded, so the session and its blank tab are closed. `open` starts it again\n";
+        } else if (!isDownload) {
+          // After a timeout the page may still come, and whoever asked may go on with it.
+          const since = Date.now();
+          setTimeout(() => { if ((sessionActivity.get(namespacedSession) ?? Infinity) < since + 1_000) void end().catch(() => {}); }, BLANK_TAB_MS).unref();
+        }
       }
       // A new session's tab comes to the front while it connects.
       if (foreground && status === 0 && filteredArgs[0] !== "open" && !prints) {

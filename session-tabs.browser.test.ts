@@ -913,7 +913,7 @@ test.skipIf(!enabled || process.env.RECH_TEST_HEADED !== "1")("a session that ha
 }, 240_000);
 
 test.skipIf(!enabled)("a tab group has the session's name, and a failed open leaves no blank tab", async () => {
-  const h = await startLinked();
+  const h = await startLinked({ RECH_BLANK_TAB_MS: "6000" });
   await h.rech("--isolate=check-the-prices", "open", h.url("/named"));
   const titles = () => h.browser.ask("chrome.tabGroups.query({}).then(groups => groups.map(group => group.title))");
   await until("the group's name", async () => (await titles()).includes("check-the-prices"));
@@ -923,6 +923,16 @@ test.skipIf(!enabled)("a tab group has the session's name, and a failed open lea
   expect(failed.code).not.toBe(0);
   expect(failed.stderr).toContain("the session and its blank tab are closed");
   await h.only("no blank tab", "/first", "/named");
+  // A page that is only slow may still come, and a download is on its way: those sessions stay, and the slow one only while somebody uses it.
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  cleanups.push(() => silent.stop(true));
+  expect((await h.run("--isolate=download", "open", h.url("/nothing"))).code).not.toBe(0);
+  expect((await h.run("--isolate=slow", "open", `http://127.0.0.1:${silent.port}/`, "--timeout", "1000")).code).not.toBe(0);
+  const open = async () => (await h.rech("session", "ls")).split("\n").filter(line => /\bopen\b/.test(line)).join("\n");
+  expect(await open()).toContain("slow");
+  await until("the slow one is gone", async () => !(await open()).includes("slow"));
+  expect(await open()).toContain("download");
+  await h.rech("--isolate=download", "close");
   // One that is open already keeps what it shows.
   expect((await h.run("--isolate=check-the-prices", "open", "http://127.0.0.1:1/")).code).not.toBe(0);
   expect(await h.rech("session", "ls")).toContain("check-the-prices");
