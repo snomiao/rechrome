@@ -97,6 +97,12 @@ async function startBrowser(root: string, before?: { token: string }, { profile 
     (await cdp(worker, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result?.value))).flat();
   for (let i = 0; i < 100 && profile === "qa" && !await worker(); i++) await Bun.sleep(100);
   const open = async (url: string) => (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json() as Promise<Target>;
+  /** Waits for the page, too. Before it is there, the tab's next address would take its place in the history. */
+  const load = async (url: string) => {
+    const target = await open(url);
+    await until(`the page at ${url}`, async () => (await cdp(target, "Runtime.evaluate", { expression: "document.readyState + ' ' + location.href" })).result?.value === `complete ${url}`);
+    return target;
+  };
   /** Changes a setting on one of Chrome's own pages. `expression` is true once it is done. */
   const set = async (page: string, expression: string) => {
     const settings = await open(page);
@@ -117,7 +123,7 @@ async function startBrowser(root: string, before?: { token: string }, { profile 
   const pages = async () => (await targets()).filter(t => t.type === "page").map(t => t.url).sort();
   /** As its user quits it. */
   const quit = async () => { const gone = new Promise(resolve => proc.once("exit", resolve)); tell("Browser.close"); await gone; };
-  return { command: headed ? command : undefined, userDataDir, token, port, pages, open, page, show, set, worker, ask, quit };
+  return { command: headed ? command : undefined, userDataDir, token, port, pages, open, load, page, show, set, worker, ask, quit };
 }
 
 // The connect page is started from the command line. A Chrome with windows then names the tab in front as its opener,
@@ -216,7 +222,7 @@ async function until(what: string, ok: () => Promise<boolean> | boolean, ms = 30
 }
 
 const site = () => {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => new Response(`<title>${new URL(req.url).pathname}</title><button style="position:fixed;left:0;top:0;width:99px;height:99px" onclick="window.open('/popup')">open</button><input>`, { headers: { "Content-Type": "text/html" } }) });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => req.url.endsWith("/nothing") ? new Response(null, { status: 204 }) : new Response(`<title>${new URL(req.url).pathname}</title><button style="position:fixed;left:0;top:0;width:99px;height:99px" onclick="window.open('/popup')">open</button><input>`, { headers: { "Content-Type": "text/html" } }) });
   cleanups.push(() => server.stop(true));
   return (path: string) => `http://127.0.0.1:${server.port}${path}`;
 };
@@ -275,12 +281,15 @@ test.skipIf(!enabled)("keep-last leaves one blank tab of the session; --keep-tab
   const browser = await startBrowser(root);
   const h = await startHost(root, browser, { RECH_CLOSE_TABS: "keep-last" });
   const before = await browser.pages();
+  explain = async () => `tabs: ${JSON.stringify(await browser.pages())}`;
 
   await h.rech("-s=k", "open", url("/k-a"));
   await h.rech("-s=k", "tab-new", url("/k-b"));
   await until("both tabs", async () => (await browser.pages()).length === before.length + 2);
   expect(await h.rech("-s=k", "close")).toContain("[rech] closed 1 tab, kept the last one on about:blank");
   await until("one blank tab left", async () => JSON.stringify(await browser.pages()) === JSON.stringify([...before, "about:blank"].sort()));
+  // It belongs to nobody. Chrome would close one of the extension's with the extension.
+  expect((await cdp((await browser.page("about:blank"))!, "Runtime.evaluate", { expression: "self.origin" })).result.value).toBe("null");
 
   await h.rech("-s=t", "open", url("/t-a"));
   await h.rech("-s=t", "close", "--keep-tabs");
@@ -494,7 +503,7 @@ test.skipIf(!enabled)("a file that a page downloads reaches the client, however 
     if (pathname === "/moved") return Response.redirect("/redirected.csv", 302);
     if (pathname === "/slowtab.csv") await Bun.sleep(1_500); // the debugger is there before the answer
     if (pathname === "/busytab.csv") await Bun.sleep(500); // and here, the page that opened the tab still keeps it from saying anything
-    if (pathname === "/slow.csv") return csv("slow.csv", new ReadableStream({ async start(c) { c.enqueue("from "); await Bun.sleep(4_000); c.enqueue("/slow.csv"); c.close(); } }));
+    if (/^\/slow(-first)?\.csv/.test(pathname)) return csv(pathname.slice(1), new ReadableStream({ async start(c) { c.enqueue("from "); await Bun.sleep(4_000); c.enqueue(pathname); c.close(); } }));
     if (pathname === "/endless.csv") return csv("endless.csv", new ReadableStream({ async pull(c) { c.enqueue(new Uint8Array(9)); await Bun.sleep(100); } }));
     if (pathname.endsWith(".csv")) return csv(pathname.slice(1), `from ${pathname}`);
     return new Response(`<title>downloads</title>
@@ -525,11 +534,129 @@ test.skipIf(!enabled)("a file that a page downloads reaches the client, however 
     // The user's own copy stays.
     expect(readFileSync(join(root, "downloads", `${name}.csv`), "utf8")).toBe(`from /${name}.csv`);
   }
+  // The first address of a session. The tab doesn't stay at the extension's page until then.
+  await h.run("-s=first", "open", `http://127.0.0.1:${server.port}/slow-first.csv`);
+  expect(await h.rech("-s=first", "tab-list")).toContain("(about:blank)");
+  await until("slow-first.csv", async () => received("slow-first.csv") !== undefined || (await h.run("-s=first", "snapshot"), false));
+  expect(received("slow-first.csv")).toBe("from /slow-first.csv");
   // One that comes to nothing says why.
   await run("click", "#endless");
   await browser.ask("chrome.downloads.search({ state: 'in_progress' }).then(list => Promise.all(list.map(({ id }) => chrome.downloads.cancel(id))))");
   await until("the reason why there is no file", async () => said.includes("The download of endless.csv has failed: it was canceled in Chrome") || (await run("snapshot"), false));
   await h.rech("close");
+}, 240_000);
+
+test.skipIf(!enabled)("a blank page belongs to nobody, and the session sees nothing of the way there", async () => {
+  const h = await startLinked();
+  const [a, b] = ["a", "b"].map(site => (path: string) => h.url(path).replace("127.0.0.1", `${site}.localhost`)) as [typeof h.url, typeof h.url];
+  const script = async (code: string, session = "first") => {
+    const { code: exit, stdout, stderr } = await h.run(`-s=${session}`, "run-code", `async page => {
+      const owner = frame => frame.evaluate(() => self.origin);
+      const blank = async frame => { await frame.goto('about:blank'); return frame.url() + ' of ' + await owner(frame); };
+      const popup = async (opener, url) => {
+        const [popup] = await Promise.all([page.context().waitForEvent('page'), opener.evaluate(url => void window.open(url), url)]);
+        await popup.waitForLoadState();
+        return popup;
+      };
+      ${code}
+    }`);
+    if (exit) throw new Error(stdout + stderr);
+    return JSON.parse(/### Result\n(.*)/.exec(stdout)![1]!);
+  };
+  const BLANK = "about:blank of null";
+
+  // A new session, also when Chrome shows no page for its first address.
+  await h.rech("-s=empty", "open");
+  expect(await script("return [await owner(page), await owner(await page.context().newPage())]", "empty")).toEqual(["null", "null"]);
+  expect(await h.run("-s=nothing", "open", h.url("/nothing"))).toMatchObject({ code: 1, stdout: expect.stringContaining(`net::ERR_ABORTED at ${h.url("/nothing")}`) });
+  expect(await h.run("-s=refused", "open", "file:///")).toMatchObject({ code: 1, stdout: expect.stringContaining(`Access to "file:" protocol is blocked`) });
+  expect(await h.run("-s=version", "open", "about:version")).toMatchObject({ code: 1, stdout: expect.stringContaining("only about:blank works") });
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  cleanups.push(() => silent.stop(true));
+  expect(await h.run("-s=silent", "open", `http://127.0.0.1:${silent.port}/`, "--timeout", "2000")).toMatchObject({ code: 1, stdout: expect.stringContaining("Timeout 2000ms exceeded") });
+  for (const session of ["nothing", "refused", "version", "silent"]) expect(await script("return page.url() + ' of ' + await owner(page)", session)).toBe(BLANK);
+
+  // One that listens to everything, catches requests and has a script for every new page. Going back brings the same page.
+  expect(await script(`
+    await page.goto('${a("/first")}');
+    const heard = [], hear = (event, what) => page.on(event, x => heard.push(event + ' ' + what(x)));
+    hear('request', r => r.url()); hear('requestfailed', r => r.url()); hear('framenavigated', f => f.url()); hear('console', m => m.text()); hear('pageerror', String);
+    await page.addInitScript(() => { console.log('in ' + location.href); if (location.href !== 'about:blank') throw new Error(location.href); });
+    await page.route('**', route => route.continue());
+    const response = await page.goto('about:blank');
+    await page.waitForTimeout(500);
+    const all = heard.sort().join(), owners = [await owner(page)];
+    await page.goto('${b("/second")}');
+    await page.goBack();
+    return [response, all, ...owners, page.url() + ' of ' + await owner(page)];
+  `)).toEqual([null, "console in about:blank,framenavigated about:blank", "null", BLANK]);
+
+  // Links in what a script puts there work, and relative ones stay relative.
+  expect(await script(`
+    await page.goto('about:blank');
+    await page.setContent('<a href="other.html">other</a><p style="height: 3000px">What it says</p>');
+    return page.evaluate(() => { for (const url of ['#/route', 'about:blank']) history.replaceState(null, '', url); return [document.baseURI, document.links[0].getAttribute('href'), document.links[0].href]; });
+  `)).toEqual(["about:blank", "other.html", expect.not.stringContaining("chrome-error")]);
+
+  // A script of an extension in such a page leaves it as it is. Ours looks there whether somebody has typed something.
+  await cdp((await h.browser.worker())!, "Runtime.evaluate", { awaitPromise: true, expression: `(async () => {
+    for (const { id, url } of await chrome.tabs.query({})) if (/^about:blank/.test(url)) await chrome.scripting.executeScript({ target: { tabId: id }, func: () => { document.body.dataset.seen = "yes"; } }).catch(() => {});
+  })()` });
+  await Bun.sleep(1_000);
+  expect(await script("return page.evaluate(() => [document.body.dataset.seen, document.querySelector('p')?.textContent])")).toEqual(["yes", "What it says"]);
+
+  // Chrome crashes on a blank page in the place of one that has an opener or a parent, unless it belongs to that one. So a popup
+  // lets go of its opener, which may be at another site by then, and a frame stays where it is.
+  expect(await script(`
+    await page.goto('${a("/first")}');
+    const popups = [await popup(page, '${a("/same-site")}'), await popup(page, '${b("/other-site")}'), await popup(page, '${a("/left")}')];
+    const seen = [await blank(popups[0]), await blank(popups[1])];
+    await page.goto('${b("/second")}');
+    seen.push(await blank(popups[2]), await blank(await popup(popups[1], '${a("/popup-of-a-popup")}')));
+    for (const page of popups) await page.goto('${b("/goes-on")}');
+    for (const other of page.context().pages().slice(1)) await other.close();
+    return seen;
+  `)).toEqual([BLANK, BLANK, BLANK, BLANK]);
+  for (const site of [a, b]) {
+    expect(await script(`
+      await page.goto('${a("/first")}');
+      await page.evaluate(src => new Promise(done => { const frame = document.createElement('iframe'); frame.onload = done; frame.src = src; document.body.append(frame); }), '${site("/frame")}');
+      const frame = page.frames()[1], error = await frame.goto('about:blank').catch(error => error.message.split('\\n')[0]), before = frame.url();
+      await Promise.all([frame.waitForURL('about:blank'), page.evaluate(() => { document.querySelector('iframe').src = 'about:blank'; })]);
+      return [error, before, await owner(frame)];
+    `)).toEqual([expect.stringContaining("An extension can't send a frame to about:blank. The page around it can"), site("/frame"), a("")]);
+  }
+
+  // Windows that are gone again before anybody had a look at them.
+  await script("for (let i = 0; i < 10; i++) await page.evaluate(() => window.open('').close()); return true;");
+  expect((await h.rech("-s=first", "tab-list")).match(/^- \d+:/gm)).toHaveLength(1);
+
+  // The extension itself has sent the tab there: one of the session's, one that the user has gone on from, and one that is still
+  // there when it comes to the session. The new page is in the old one's place: going back doesn't bring that again.
+  const inWorker = async (code: string) => cdp((await h.browser.worker())!, "Runtime.evaluate", { awaitPromise: true, expression: `(async () => {
+    const find = async path => (await chrome.tabs.query({})).find(tab => tab.url.endsWith(path));
+    const empty = async path => { const { id } = await find(path); await chrome.tabs.update(id, { url: "about:blank" }); while ((await chrome.tabs.get(id)).url !== "about:blank") await new Promise(done => setTimeout(done, 20)); return id; };
+    ${code}
+  })()` });
+  const users = await Promise.all([h.browser.load(h.url("/left")), h.browser.load(h.url("/given"))]);
+  await inWorker(`await empty("/left")`);
+  await cdp(users[0]!, "Page.navigate", { url: h.url("/later") });
+  await until("the user's next page", async () => (await h.browser.pages()).includes(h.url("/later")));
+  await inWorker(`const { groupId } = await find("/first"), tabIds = [(await find("/later")).id, await empty("/given")]; await chrome.tabs.group({ tabIds, groupId }); await empty("/first");`);
+  await until("the session has the tabs", async () => (await script("return page.context().pages().length")) === 3);
+  expect(await script(`
+    const pages = page.context().pages();
+    await pages.find(page => page.url().endsWith('/later')).goBack({ waitUntil: 'commit' });
+    return Promise.all(pages.map(async page => page.url() + ' of ' + await owner(page)));
+  `)).toEqual([BLANK, BLANK, BLANK]);
+  for (const [i, path] of ["/left", "/given"].entries())
+    expect((await cdp(users[i]!, "Page.getNavigationHistory")).entries.map((entry: { url: string }) => entry.url).slice(0, 2)).toEqual([h.url(path), "about:blank"]);
+
+  // Chrome crashes when an extension sends a tab to the first, and with the second, the extension is locked out of the tab.
+  for (const address of ["about:version", "about:blank#x"]) {
+    expect(await h.run("-s=first", "goto", address)).toMatchObject({ code: 1, stdout: expect.stringContaining(`An extension can't open ${address}`) });
+    expect(await h.rech("-s=first", "eval", "() => location.href")).toContain("about:blank");
+  }
 }, 240_000);
 
 test.skipIf(!enabled)("the link to the daemon comes back after a restart of either (#186)", async () => {

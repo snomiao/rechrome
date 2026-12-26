@@ -133,6 +133,28 @@ predictability contract: a human can tell which browser they're driving from whe
   messages that arrive together in one go, and there events overtook answers: Playwright then dropped the
   script contexts of a page that was already loaded (a popup, a tab taken back), and every script in it hung
   until "Command timed out after 60s". Keep `makeWaitForNextTask` there.
+- **A session gets to `about:blank` over an error page** (`blankPage.ts` in the fork's relay). A page of that address belongs
+  to whoever sends the tab there, and it has to belong to nobody, as without an extension. So the extension must not be the one,
+  neither with `Page.navigate` nor `chrome.tabs.update` (`chrome.tabs.create` is fine): the tab first goes to an address that
+  Chrome refuses by itself, and the error page goes on to the blank one. Playwright hears only of that. Easy to break:
+  - Chrome crashes (seen in 148 and 159) when an error page goes on to a blank one in a tab that has an opener at another site,
+    or in a frame. So a popup lets go of its opener, and `canAccessOpener` has to confirm it: `opener = null` does nothing once
+    the opener has gone to another site. A frame stays where it is, with an error that says what to do.
+  - Only the `origin` of the page's own script context (`isDefault`) tells whose a blank page is. Any extension can have a script
+    in it, ours too (`ownedTabs.ts`), and that one has the origin of its extension: taken for the page's, it sent sites' popups
+    away and kept `rech open` from ending. In 148, the frame's `securityOrigin` is just made from the address.
+  - The error page goes on by `uniqueContextId`. By a frame's id, or a context's plain one, it may be the next page's turn. A
+    `goto` that starts within some 80 ms of one to a blank page can still lose, with `net::ERR_ABORTED`.
+  - The blank page takes its base address from the error page, so that one gets a `<base>` first. Without it, links within the page
+    and `history.pushState` failed.
+  - Chrome crashes when an extension sends a tab to `about:version` (seen in 148 and 159). It keeps the extension out of a tab
+    for good at `view-source:…` (159) and `about:blank#x` (148). The relay refuses `view-source:` and every address with `about:`
+    but the plain one.
+  - A session that ends may leave its last tab open, at a blank page. The way there needs the session: `endTabs` in
+    `cdpRelay.ts` waits until the tab has arrived.
+  Test with `blank-page.test.ts` in the fork, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts
+  -t blank`, also with the newest Chrome. It takes two sites (`a.localhost`, `b.localhost`): on 127.0.0.1 alone, nothing
+  ever crashed.
 - **The command word may come after options** (`rech --raw close`). Look at `args[0]` only after
   `commandFirst` (`editor-input.ts`, and its Rust copy in `rs/src/args.rs`); without it, `--raw close` ended
   the session, left its tab open and exited 0.
