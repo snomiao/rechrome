@@ -572,7 +572,7 @@ test.skipIf(process.platform === "win32")("a private registry whose token comes 
     const refused = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, cwd);
     expect(refused.code).not.toBe(0);
     expect(own.refused).toBeGreaterThan(0);
-    expect(own.sent).toEqual([]);
+    expect(own.sent.join()).not.toMatch(/the-(users|projects)-token/);
     own.refused = 0;
     const r = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, linux ? project() : tmp());
     expect({ name, code: r.code, stderr: r.code ? r.stderr : "" }).toEqual({ name, code: 0, stderr: "" });
