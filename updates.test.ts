@@ -533,12 +533,13 @@ async function packageRegistry(token?: string) {
     if (Bun.spawnSync(["tar", "-czf", `${name}.tgz`, "-C", name, "package"], { cwd: dir }).exitCode) throw new Error("tar failed");
     tarballs.set(name, readFileSync(join(dir, `${name}.tgz`)));
   }
-  const state = { url: "", closed: false, refused: 0 };
+  const state = { url: "", closed: false, refused: 0, sent: [] as string[] };
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(req) {
       if (state.closed || (token && req.headers.get("authorization") !== `Bearer ${token}`)) {
         state.refused++;
+        if (req.headers.has("authorization")) state.sent.push(req.headers.get("authorization")!);
         return Response.json({}, { status: state.closed ? 404 : 401 });
       }
       const [, name = "", tgz] = new URL(req.url).pathname.split("/");
@@ -565,17 +566,34 @@ test.skipIf(process.platform === "win32")("a private registry whose token comes 
   elsewhere.length = 0;
   for (const [name, code] of INSTALLS) {
     writeFileSync(join(root, "start.ts"), code);
-    // A project that names the token's variable: nothing is asked with either's value.
-    const cwd = project();
+    // A project that names the token's variable: this registry is asked without either's value, and refuses.
+    const cwd = tmp();
     writeFileSync(join(cwd, ".env"), "NPM_TOKEN=the-projects-token\n");
     const refused = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, cwd);
     expect(refused.code).not.toBe(0);
-    expect(refused.stderr).toContain("./.env sets NPM_TOKEN");
+    expect(own.refused).toBeGreaterThan(0);
+    expect(own.sent).toEqual([]);
+    own.refused = 0;
     const r = await run([process.execPath, join(root, "start.ts")], env as Record<string, string>, linux ? project() : tmp());
     expect({ name, code: r.code, stderr: r.code ? r.stderr : "" }).toEqual({ name, code: 0, stderr: "" });
   }
   expect(own.refused).toBe(0);
   expect(elsewhere).toEqual([]);
+}, 60_000);
+
+test.skipIf(process.platform === "win32")("a token that a .env file sets too stops no install from a registry that doesn't need it", async () => {
+  using own = await packageRegistry();
+  const home = tmp();
+  const root = freshInstall(home);
+  const env = { ...userEnv(home, { PATH: realBun(home) }), NPM_CONFIG_REGISTRY: own.url, OTHER_TOKEN: "the-users-token" };
+  writeFileSync(join(home, ".npmrc"), "//npm.other.test/:_authToken=${OTHER_TOKEN}\n");
+  const cwd = tmp();
+  writeFileSync(join(cwd, ".env.local"), "OTHER_TOKEN=the-users-token\n");
+  for (const [name, code] of INSTALLS) {
+    writeFileSync(join(root, "start.ts"), code);
+    const r = await run([process.execPath, join(root, "start.ts")], env, cwd);
+    expect({ name, code: r.code, stderr: r.code ? r.stderr : "" }).toEqual({ name, code: 0, stderr: "" });
+  }
 }, 60_000);
 
 test.skipIf(process.platform === "win32")("a refused WebRTC install leaves no bridge behind, and the same link works from another directory", async () => {

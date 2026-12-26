@@ -1,4 +1,4 @@
-//! rustify updates template v8 — copy into the crate as `src/update_check.rs`,
+//! rustify updates template v9 — copy into the crate as `src/update_check.rs`,
 //! and templates/updates/updates.mjs into the package as `updates.mjs`, next
 //! to package.json (listed in its "files"). The standard it implements is
 //! rustify's docs/updates.md: levels U1 (tell the user), U3 (`upgrade`) and
@@ -42,6 +42,8 @@
 //! them, does not count when a `.env` file of the directory this starts in
 //! assigns its name (v8): a bun that started this one hands a file's values on
 //! like the user's. Such a file may turn updates down or off.
+//! A variable that the npm configuration names only to sign in with is left out
+//! then, and updates go on (v9); an install that fails says so.
 //!
 //! Skip `start` for `upgrade` (`is_upgrade`): it checks for itself, and its
 //! install must not meet one a background check would start.
@@ -60,7 +62,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const TEMPLATE: &str = "rustify updates template v8";
+pub const TEMPLATE: &str = "rustify updates template v9";
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// docs/updates.md: `Notify` is U1 (with U3's `upgrade`), `Auto` is U4.
@@ -218,6 +220,7 @@ pub fn upgrade(config: &Config, args: &[String]) -> i32 {
         cmd.arg(script)
             .args(["upgrade", "--package", config.package, "--tool", config.tool, "--current", config.current, "--root"])
             .arg(root)
+            .args(left_out_args(started()))
             .args(args);
         if !child_setup(&mut cmd, config.tool, Some(root), true) {
             let _ = writeln!(
@@ -314,8 +317,8 @@ struct Started {
     /// Without the variables marked `-`.
     vars: Vars,
     marks: BTreeMap<String, char>,
-    /// What the user's npm configuration names (`npm_names`).
-    names: BTreeSet<String>,
+    /// What the user's npm configuration names, and whether it steers an install there (`npm_names`).
+    names: BTreeMap<String, bool>,
     beside: Beside,
 }
 
@@ -396,7 +399,20 @@ fn assigned(text: &[u8]) -> Vec<String> {
 impl Started {
     /// Whether only the user's own value of the variable `name` may count.
     fn owns(&self, name: &str) -> bool {
-        steers(name) || self.names.contains(&fold(name))
+        steers(name) || self.names.contains_key(&fold(name))
+    }
+
+    /// Whether the variable `name` steers an install, by its name or by where the npm configuration has it.
+    fn steered_by(&self, name: &str) -> bool {
+        steers(name) || self.names.get(&fold(name)) == Some(&true)
+    }
+
+    /// Why the variable `name` may be a file's, or None.
+    fn doubt(&self, name: &str) -> Option<String> {
+        match self.marks.get(&fold(name)) {
+            Some('?' | '-') => Some(format!("{name} may come from a file of the directory this was first started in")),
+            _ => self.beside.reason(name),
+        }
     }
 }
 
@@ -440,7 +456,7 @@ fn set_aside(started: &Started, tool: &str, env: Env, now: impl Fn(&str) -> Opti
     Some(format!("{tool}: {name}=auto does not count here, because {reason}. Set it in your shell or the service's definition, and not in a .env file."))
 }
 
-/// `text`, if there is one, unless this copy has said it before.
+/// `text`, if there is one, unless this copy has said it before, or cannot remember that it did.
 fn tell_once(file: &Path, text: Option<String>) -> Option<String> {
     let text = text?;
     let mut state = read_state(file);
@@ -448,8 +464,7 @@ fn tell_once(file: &Path, text: Option<String>) -> Option<String> {
         return None;
     }
     state.insert("toldAuto".into(), "1".into());
-    write_state(file, &state);
-    Some(text)
+    write_state(file, &state).then_some(text)
 }
 
 static STARTED_WITH: OnceLock<Started> = OnceLock::new();
@@ -515,9 +530,11 @@ fn text_of(file: &Path) -> std::io::Result<String> {
 /// The variables (as `fold` gives them) that the npm configuration files of
 /// the user with the variables `vars` name as `${NAME}`: ~/.npmrc, or the
 /// file their npm_config_userconfig says, and the one npm_config_globalconfig
-/// says. A project's .npmrc is never read for this. `npmNames` in updates.mjs.
-fn npm_names(vars: &[(OsString, OsString)]) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
+/// says. A project's .npmrc is never read for this. Each with whether it steers
+/// an install there: all but one that is only named to sign in with does.
+/// `npmNames` in updates.mjs.
+fn npm_names(vars: &[(OsString, OsString)]) -> BTreeMap<String, bool> {
+    let mut names = BTreeMap::new();
     let settings = settings_in(vars);
     let file = |name: &str| settings.get(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = var_in(vars, if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| p.is_absolute());
@@ -537,7 +554,9 @@ fn npm_names(vars: &[(OsString, OsString)]) -> BTreeSet<String> {
 
 /// Every `${NAME}` of a line, as npm reads them (an odd number of backslashes
 /// before it: plain text), with npm's `${NAME?}` and pnpm's `${NAME-default}`.
-fn names_in(line: &str, names: &mut BTreeSet<String>) {
+fn names_in(line: &str, names: &mut BTreeMap<String, bool>) {
+    let key = line.split('=').next().unwrap_or("").trim();
+    let signs_in = key.starts_with("//") || key.starts_with('_') || ["username", "email"].contains(&key);
     for (at, _) in line.match_indices("${") {
         let body = &line[at + 2..];
         let Some(end) = body.find(['$', '{', '}']).filter(|&end| end > 0 && body[end..].starts_with('}')) else { continue };
@@ -552,7 +571,7 @@ fn names_in(line: &str, names: &mut BTreeSet<String>) {
         });
         for name in [Some(body), head.map(|i| &body[..i])].into_iter().flatten() {
             if !npm_sets(name) && !NPM_NAMES_NEVER.contains(&name.to_ascii_uppercase().as_str()) {
-                names.insert(fold(name));
+                *names.entry(fold(name)).or_default() |= !signs_in;
             }
         }
     }
@@ -620,15 +639,25 @@ fn mark_of(started: &Started, now: impl Iterator<Item = (OsString, OsString)>) -
 
 /// Why nothing may be checked or installed here, as `updateEnv` in updates.mjs says it, or None.
 fn blocked(started: &Started) -> Option<String> {
-    for name in started.vars.iter().filter_map(|(k, _)| k.to_str()).filter(|k| started.owns(k)) {
-        if started.marks.get(&fold(name)) == Some(&'?') {
-            return Some(format!("{name} may come from a file of the directory this was first started in"));
-        }
-        if let Some(reason) = started.beside.reason(name) {
+    for name in started.vars.iter().filter_map(|(k, _)| k.to_str()).filter(|k| started.steered_by(k)) {
+        if let Some(reason) = started.doubt(name) {
             return Some(reason);
         }
     }
     handed_on(&started.vars).err()
+}
+
+/// The variables that an install goes without, and why: those that the user's
+/// npm configuration names only to sign in with, where they may be a file's.
+/// `leftOut` of `updateEnv` in updates.mjs.
+fn left_out(started: &Started) -> Option<String> {
+    let left: Vec<_> = started.names.keys().filter(|name| !started.steered_by(name)).filter_map(|name| started.doubt(name)).collect();
+    (!left.is_empty()).then(|| left.join("; "))
+}
+
+/// The same for updates.mjs, whose message about a failed install says it.
+fn left_out_args(started: &Started) -> impl Iterator<Item = String> {
+    left_out(started).map(|left| ["--left-out".to_string(), left]).into_iter().flatten()
 }
 
 /// Settings that say nothing about where a global install comes from, what
@@ -736,7 +765,7 @@ fn own_var(name: &str) -> Option<String> {
 
 /// What the check and the package manager are started with: from `now` the
 /// switches, from `started` what steers, PATH as `own_path` leaves it. With
-/// `install`, also what the user's npm configuration names.
+/// `install`, also what the user's npm configuration names, but for `left_out`.
 fn child_vars(started: &Started, now: impl Iterator<Item = (OsString, OsString)>, install: bool) -> Vars {
     let drop = handed_on(&started.vars).unwrap_or_default();
     let mut vars: Vec<_> = now
@@ -748,7 +777,7 @@ fn child_vars(started: &Started, now: impl Iterator<Item = (OsString, OsString)>
         .collect();
     for (k, v) in &started.vars {
         let Some(name) = k.to_str().filter(|k| if install { started.owns(k) } else { steers(k) }) else { continue };
-        if setting(name).is_some_and(|s| drop.contains(&s)) {
+        if setting(name).is_some_and(|s| drop.contains(&s)) || (!started.steered_by(name) && started.doubt(name).is_some()) {
             continue;
         }
         let v = if name.eq_ignore_ascii_case("PATH") { own_path(v) } else { v.clone() };
@@ -881,11 +910,12 @@ fn read_state(file: &Path) -> BTreeMap<String, String> {
     state
 }
 
-/// Written to a temporary file and renamed over the old one, so a reader never sees half of it.
-fn write_state(file: &Path, state: &BTreeMap<String, String>) {
-    let Some(dir) = file.parent() else { return };
+/// Written to a temporary file and renamed over the old one, so a reader never
+/// sees half of it. Returns whether it was written.
+fn write_state(file: &Path, state: &BTreeMap<String, String>) -> bool {
+    let Some(dir) = file.parent() else { return false };
     if std::fs::create_dir_all(dir).is_err() {
-        return;
+        return false;
     }
     let mut text = String::new();
     for (k, v) in state {
@@ -906,9 +936,11 @@ fn write_state(file: &Path, state: &BTreeMap<String, String>) {
         text.push('\n');
     }
     let tmp = file.with_extension(format!("txt.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, file).is_err() {
+    let written = std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, file).is_ok();
+    if !written {
         let _ = std::fs::remove_file(&tmp);
     }
+    written
 }
 
 fn get<'s>(state: &'s BTreeMap<String, String>, key: &str) -> &'s str {
@@ -1068,7 +1100,7 @@ fn spawn_check(config: &Config, root: &Path, auto: bool) {
         .args(["check", "--package", config.package, "--tool", config.tool, "--current", config.current, "--root"])
         .arg(root);
     if auto {
-        cmd.arg("--auto");
+        cmd.arg("--auto").args(left_out_args(started()));
     }
     if !child_setup(&mut cmd, config.tool, Some(root), auto) {
         return;
@@ -1347,7 +1379,8 @@ mod tests {
         );
         let state = dir.join("state.txt");
         assert_eq!(tell_once(&state, text.clone()), text);
-        assert_eq!(tell_once(&state, text), None, "once");
+        assert_eq!(tell_once(&state, text.clone()), None, "once");
+        assert_eq!(tell_once(&state.join("in-a-file.txt"), text), None, "not in every run where it cannot be remembered");
         // The user's own `notify` holds, and there is nothing to tell.
         let started = super::started_as(vars(&[("T_UPDATES", "notify")]), Some(&dir));
         assert_eq!(switch_of(&started, "T_UPDATES", "auto".into()), Some("notify".into()));
@@ -1406,14 +1439,75 @@ mod tests {
         // The next process is told, and does not take a file's value for the user's.
         assert_eq!(mark_of(&started, vars(&[("T_TOKEN", "theirs"), ("T_OTHER", "theirs")]).into_iter()).as_deref(), Some("?T_TOKEN"));
         start.push((MARK.into(), "?T_TOKEN".into()));
-        assert!(blocked(&started_as(start)).is_some_and(|r| r.starts_with("T_TOKEN may come from a file")));
+        let next = started_as(start);
+        assert_eq!((blocked(&next), var_in(&child_vars(&next, now(), true), "T_TOKEN")), (None, None));
+        assert_eq!(left_out(&next).as_deref(), Some("T_TOKEN may come from a file of the directory this was first started in"));
         // Another file, when the user's variable says so; a relative path would be in the project.
         std::fs::write(dir.join("other"), "a=${T_OTHER}").unwrap();
         let other = dir.join("other");
         let with = |file: &str| npm_names(&vars(&[(HOME, home), ("NPM_CONFIG_USERCONFIG", file)]));
-        assert_eq!(with(other.to_str().unwrap()), BTreeSet::from(["T_OTHER".to_string()]));
-        assert_eq!(with("~/other"), BTreeSet::from(["T_OTHER".to_string()]));
-        assert_eq!(with(".npmrc"), BTreeSet::new());
+        assert_eq!(with(other.to_str().unwrap()), BTreeMap::from([("T_OTHER".to_string(), true)]));
+        assert_eq!(with("~/other"), BTreeMap::from([("T_OTHER".to_string(), true)]));
+        assert_eq!(with(".npmrc"), BTreeMap::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_token_that_a_dotenv_file_sets_too_is_left_out() {
+        let dir = fresh("token");
+        let user = vars(&[(HOME, dir.to_str().unwrap()), ("T_TOKEN", "theirs")]);
+        let started = |rc: &str, dotenv: &str| {
+            std::fs::write(dir.join(".npmrc"), rc).unwrap();
+            std::fs::write(dir.join(".env.local"), dotenv).unwrap();
+            super::started_as(user.clone(), Some(&dir))
+        };
+        let token = |started: &Started| var_in(&child_vars(started, user.clone().into_iter(), true), "T_TOKEN").is_some();
+        for rc in ["//r.test/:_authToken=${T_TOKEN}", " //r.test/:_password = ${T_TOKEN?}", "_auth=${T_TOKEN}", "username=${T_TOKEN}", "email = ${T_TOKEN}"] {
+            let file_s = started(rc, "T_TOKEN=theirs");
+            assert_eq!((blocked(&file_s), token(&file_s)), (None, false), "{rc}");
+            assert_eq!(left_out(&file_s).as_deref(), Some("./.env.local sets T_TOKEN"), "{rc}");
+            let own = started(rc, "T_OTHER=theirs");
+            assert_eq!((blocked(&own), token(&own), left_out(&own)), (None, true, None), "{rc}");
+        }
+        // Where an install comes from or goes: it stops, as it does for npm_config_registry.
+        let both = "//r.test/:_authToken=${T_TOKEN}\nregistry=${T_TOKEN}\n_auth=${T_TOKEN}";
+        for rc in ["registry=https://${T_TOKEN}/", "@s:registry=${T_TOKEN}", "prefix=${T_TOKEN}", "cafile=${T_TOKEN}", "proxy=${T_TOKEN}", both] {
+            let steering = started(rc, "T_TOKEN=theirs");
+            assert_eq!((blocked(&steering).as_deref(), left_out(&steering)), (Some("./.env.local sets T_TOKEN"), None), "{rc}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_javascript_is_told_what_was_left_out() {
+        if let Some(root) = std::env::var_os("UPDATES_TEST_ROOT") {
+            // The process that this test starts.
+            let config = Config { tool: "t", package: "t", current: "1.0.0", root: Some(root.into()), level: Level::Notify, interval: DAY };
+            std::process::exit(upgrade(&config, &["--to".into(), "2.0.0".into()]));
+        }
+        let dir = fresh("told");
+        let (home, project) = (dir.join("home"), dir.join("project"));
+        for d in [&home, &project] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(home.join(".npmrc"), "//r.test/:_authToken=${T_TOKEN}").unwrap();
+        let script = "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('said', import.meta.url), [...process.argv.slice(2), process.env.T_TOKEN ?? 'none'].join('|'));\n";
+        std::fs::write(home.join("updates.mjs"), script).unwrap();
+        let this = format!("{}::the_javascript_is_told_what_was_left_out", module_path!().split_once("::").unwrap().1);
+        let run = |dotenv: &str| {
+            std::fs::write(project.join(".env"), dotenv).unwrap();
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", &this]).current_dir(&project).env_remove("XDG_CACHE_HOME").env_remove("NPM_CONFIG_USERCONFIG").env_remove("npm_config_userconfig");
+            for name in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
+                cmd.env(name, &home);
+            }
+            let out = cmd.env("T_TOKEN", "a-value").env("UPDATES_TEST_ROOT", &home).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let said = std::fs::read_to_string(home.join("said")).unwrap();
+            said.split_once(&format!("{}|", home.display())).unwrap().1.to_string()
+        };
+        assert_eq!(run("PORT=1"), "--to|2.0.0|a-value", "the user's");
+        assert_eq!(run("T_TOKEN=a-value"), "--left-out|./.env sets T_TOKEN|--to|2.0.0|none");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
