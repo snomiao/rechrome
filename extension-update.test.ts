@@ -378,3 +378,15 @@ test("one session of several that ends is no reason to stop", async () => {
   expect(h.said).toContain("extension: profile profile-work runs version 0.2.8 now (it was 0.2.6), and its session went on, but not a");
   expect(h.reloads).toHaveLength(2);
 });
+
+test("files that could not be replaced are said to be so, and tried again", async () => {
+  const h = setUp("0.2.6", "0.2.8", { work: "0.2.6" }), { sync } = h;
+  // As cpSync() in Bun 1.3 did it: no error, and the old files are still there.
+  h.sync = (from, to) => existsSync(to) ? false : sync(from, to);
+  await h.check();
+  expect(h.said).toEqual([`extension: could not bring it up to date: the files in ${h.dirs.installed} could not be replaced`]);
+  expect(h.reloads).toEqual([]);
+  h.sync = sync;
+  await h.later(6 * MINUTE);
+  expect([h.version("installed"), h.version("previous"), h.running.work]).toEqual(["0.2.8", "0.2.6", "0.2.8"]);
+});
