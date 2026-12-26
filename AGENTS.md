@@ -45,6 +45,13 @@ predictability contract: a human can tell which browser they're driving from whe
     was acting. Anything else in the group is the user's and is never closed. Chrome puts a popup straight
     into its opener's group, and `openerTabId` names the tab in front, not the page that opened it, so only
     `webNavigation.onCreatedNavigationTarget` tells.
+  - Chrome also names the tab in front as the opener of the connect page that the relay starts from the command line. The
+    extension must never give one of its own pages to the session in front (`_tabIdForEventArgs`): the client that opened
+    it can't attach any more, makes another tab, and the page stays. `/json/new` names no opener, so a
+    headless test has to add it (`namesTheTabInFront` in `session-tabs.browser.test.ts`).
+  - Chrome leaves the debugger on a tab when it stops the worker: the next one detaches it first (`detachFormerWorker`).
+  - Playwright's `Target.setAutoAttach` pauses new workers of a page. The connect page's worker is the extension itself, and
+    paused it hangs for every client until someone reloads it: the extension leaves service workers out (`NO_SERVICE_WORKERS`).
   - An unpacked extension runs its old worker until it is reloaded, but reads its pages from disk at once:
     keep new logic in the worker, never make `connect.tsx` need a new one.
   - `chrome.tabs.remove` leaves a page with unsaved input open and brings it to the front: discard first. Two
@@ -60,8 +67,68 @@ predictability contract: a human can tell which browser they're driving from whe
   - A check is only good right before the tab goes: closing the others takes seconds, and meanwhile a session
     comes back or the user turns to the tab. `_closeOne` asks again when a tab's turn comes, then checks and
     marks it (`_going`) in one tick, and `takeBack` takes its tabs in one tick too. No `await` in between.
+  - Chrome unloads a profile with its last window, and the worker with it. So a command that closes tabs answers before the
+    profile's last tab goes (`answerInTime`), or `rech close` takes the session for lost. Headless Chrome doesn't unload it.
   - What `leftovers` returns about a tab goes through `shownTab`, errors through `shownText` (`session-tabs.ts`):
     the connect page's address holds the extension's token, and Chrome shows an address as the title of a page without one.
+- **Nothing a session does may take the user's screen** (#186). The daemon starts every extension session with
+  `PLAYWRIGHT_MCP_BACKGROUND=1`: the relay (`cdpRelay.ts`) then creates tabs with `active: false` and answers
+  `Page.bringToFront` itself. Only the session method `focus` (`focusSession` in `session-tabs.ts`) shows a tab, and the
+  daemon calls it for `rech focus` or `--fg`. `background` in `extensionSessionParam` tells the extension not to
+  bring up the connect page's tab. Who gets `--fg` by default is decided in the client (`comesToFront`): a person at a
+  terminal of this computer, never a program. What Chrome itself puts in front (the connect page, a tab a page opens)
+  the extension gives back (`frontTabs.ts`), and it learns the user's tab only from `tabs.onActivated`: `lastAccessed`
+  of a tab that was never shown is its creation time. It gives back the tab, not the window: Chrome has raised that by
+  then, and on macOS an extension can't pass the focus to another app (`Deactivate()` does nothing there in Chromium).
+  Test with `tests/extension/background.spec.ts` in the fork. Headless Chrome keeps every window "focused", so windows
+  coming to the front need a real window manager to test, such as Xvfb with openbox in a container.
+- **A session opens over the extension's link to the daemon, not through Chrome's command line** (#186,
+  `extension-link.ts`, `daemonLink.ts` in the fork). Starting Chrome with an address always brings it to the front. The
+  first session in a profile goes through the connect page, which checks the token, and its relay hands the extension
+  the link (`rechrome.link`). From then on a relay asks the daemon first (`PLAYWRIGHT_MCP_EXTENSION_LINK`, `POST /open`).
+  - Anything but a clear "opened" must end in the connect page: that is how a session opens with an older extension, in
+    a profile of which only a copy is open, and when Chrome has to be started on Linux or Windows.
+  - The link's key doesn't say where the extension runs: a copied profile has the same one, and a session may come with
+    the token of another profile. So the daemon has the extension write a number to its storage (`prove`) and looks for
+    it in the folder of the session's profile (on macOS it needs Full Disk Access for that, or every session comes through
+    the connect page). It also signs each request, and the extension takes each only once: on
+    macOS, another program can listen at the same port on another address, and pass on what both say.
+  - A profile that isn't open has no link. When it had one before, the daemon answers "closed", and the relay has Chrome
+    load the profile with `--no-startup-window`, then asks again. Without a window Chrome only stays when it is running
+    already, or on macOS.
+  - Not every first window may be the extension's. Pinned tabs and, after a crash, the offer to restore the tabs come only
+    with Chrome's own start, and when a window closes that came without the pinned tabs, Chrome forgets them. So the
+    extension answers "windowless", and opens a window only when the relay says that it may (`firstWindow`). The relay
+    looks into Chrome's files (`chromeProfile.ts` in the fork), which are up to 10 s behind. When in doubt: the connect
+    page.
+  - After a crash, a profile may be loaded and have no window: with several, Chrome first only asks who is using it. If
+    the extension opened the first one, Chrome would take that as the user's answer, and the tabs from before the crash
+    would be gone. In the connect page's window, the offer would close with the session. So the relay starts Chrome as
+    from its icon, and the session's tab opens behind the user's. Each such start opens another window, and sessions
+    come back all at once: so the relay asks for it (`usersWindow`), and the daemon lets one of them do it (`start`).
+    `exit_type` says "Crashed" for every profile that is loaded: only the notes in `sessions.event_log` tell whether the
+    offer is still to come. Chrome puts a new `Preferences` in the old one's place at any time, so its content and its
+    time have to come from one open file.
+  - The first window that opens in a profile brings back the user's tabs from last time, if they chose that in Chrome's
+    settings. It has to: otherwise they'd be gone. Chrome adds them to rech's window and leaves rech's tab in front, so
+    the extension puts theirs in front (`giveWay` in `frontTabs.ts`). Except on macOS, Chrome also raises that window.
+  - A relay takes one connection from the extension in its life. So in `_openForDaemon` whatever can fail comes before
+    `openRelayConnection`, or the connect page is refused afterwards.
+  - Such a session's tab starts at the extension's `session.html` and goes on only when Chrome has got there: `leftovers`
+    knows rech's tabs by the first entry in their history. It has to be a page of the extension, because Chrome refuses
+    the debugger on `about:blank#something`, and then the session opens a second tab.
+  - The extension knows one address. The daemon keeps its port (`~/.rechrome/extension-link.json`).
+  - Messages every 20 s keep the worker awake. If it was stopped anyway, an alarm brings it back within 8 s, and a session
+    waits 10 s for that. Nothing else wakes it: a start without a window doesn't in a profile that is open.
+  - Over the link, the extension can also reload itself for a newer version in its folder (`ExtensionLinks.reload`; the
+    daemon doesn't use it yet). Copy the manifest last: the worker takes it as the sign that all files are there. Which
+    version runs, only `workerVersion()` knows, which is built into the worker: after a restart of Chrome, the old worker
+    runs with the new manifest. Never for a profile with `loadExtension`, whose extension doesn't come back from a reload.
+    A reload ends every connection in the profile, so the worker refuses while one is up that isn't among the sessions the
+    daemon names (`extensionSessionId`): a second daemon, or plain Playwright.
+  Test with `extension-link.test.ts`, and for real with `RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts -t link`.
+  A test that starts Chrome again: newer versions (seen in 159) forget at the next start an extension that came over the
+  debugging port (`INSTALLED_VIA_CDP` in its `creation_flags`). One that was loaded by hand stays.
 - **The relay handles one message per task** (`ExtensionConnection` in the fork's `cdpRelay.ts`). `ws` emits
   messages that arrive together in one go, and there events overtook answers: Playwright then dropped the
   script contexts of a page that was already loaded (a popup, a tab taken back), and every script in it hung
@@ -206,6 +273,11 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
 - **The connect flow has two paths: token-bypass and Allow-click.** The daemon uses **token-bypass**
   (auto-connect, no UI click). A test that only drives the Allow-click path (`clickAllowAndSelect`)
   misses bypass-only bugs — cover token-bypass explicitly.
+- **The npm tarball's CLI (`vendor/`) is unpacked from the committed `vendor-src/`**, which must be
+  built from the pinned submodules: `vendor-src/SOURCE` records the commits, and release CI fails
+  (`scripts/check-vendor-src.sh`) on a mismatch. The weekly `refresh-vendor.yml` bumps the pins to
+  the forks' main + rebuilds + opens a PR when a fork moved. Bumping a pin by hand? Also run
+  `scripts/build-playwright.sh && scripts/refresh-vendor-src.sh` (or trigger the workflow).
 - **macOS TCC: a launchd/oxmgr-started serve cannot read `~/Library/Application Support/Google/Chrome`**
   (EPERM on Local State and the profile's leveldb) unless its bun binary has Full Disk Access; a
   Terminal/agent-started one inherits the grant. The relay's install check then reports a misleading
@@ -214,9 +286,54 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   (never TCC-guarded), not Local State. Reproduce with a throwaway LaunchAgent on another port and a fake
   `HOME` (symlink its `Library/Application Support/Google/Chrome` to the real one); never bind 13775.
   See `docs/macos-daemon.md`.
+- **serve sends most commands to the session's process itself** (`runOnSession` in `serve.ts`), parsed by the vendored CLI's
+  own `sessionRequest()`. The CLI is started only for its own commands (`open`, `close`, …), a session that isn't open, and
+  mistakes, which it explains. Both ways must behave the same: `run-on-session.test.ts` compares them for every command.
+  - A session's process outlives the daemon, so it may be older. What it doesn't know goes beside `args`, where it is ignored
+    (`wait`): an unknown option fails the command.
+  - A ref can be older than the page: a command that shows no snapshot doesn't read it, and a page changes by itself. So the
+    page compares an element's role and name when a command first uses its ref, in the step that hands it out
+    (`aria-ref=17:e5`: `ariaRefs.ts` and `hasAriaRef` in the fork). After that the command may change it: a script presses
+    "Play" and reads "Pause". Never read the page again for that: a reading gives the refs to what is there now, and
+    `click e7` hit another row's button, or one on the next page. The refusal names what the element is now and gives that
+    a ref of its own. An element keeps the refs of what it has been: "Save" has its old one again after "Saving…".
+  - What an earlier script left behind (a promise, a route handler) can fail during any command. The answer says so under
+    Events, and the command still succeeds. Older sessions report it as the command's error: judge `tab-list` by its list
+    (`listsTabs`), or `open` starts the browser anew.
+- **A snapshot file is on disk before anybody looked for passwords in it.** So `/files/` serves a text file at once only when
+  the command that wrote it has scanned it (`checkedFiles` in `serve.ts`) and the session says that the file is its own
+  (`wrote`, `ownFiles` in the fork's `response.ts`). Anything else waits for the commands in flight, never for later ones: that
+  starved downloads until the client saw ECONNRESET. A failed download fails the command only when the file is its purpose
+  (`wantsFile` in `editor-input.ts`, and its Rust copy). A command that runs for long and writes no unchecked text (`record`,
+  `read-headers`) leaves `runsInFlight` at its start, or the clicks that it films wait for its end.
+- **A fetched download stays for 30 s**, for a client whose connection broke off (`fetchedDownloads` in `serve.ts`). Meanwhile
+  no answer lists it again, its name is free, and its timer deletes only that very file: a page exports the next one under the
+  same name.
 - **A daemon (`serve`) change needs the daemon restarted** (`oxmgr restart rechrome`) to take
   effect; the daemon runs the `serve` source directly (no build step). Restarting it does not touch
-  Chrome or live browser sessions.
+  Chrome or live browser sessions (macOS and Linux; for Windows see #162).
+- **An installed daemon restarts itself into an update** (`restartWhenQuiet` in `serve.ts`): a trial
+  start in an empty HOME first, then when nobody uses it (`inTheWay`), through its supervisor's own
+  command (`supervisorRestart`). Never by exiting: oxmgr counts exits and leaves a process stopped after
+  its `--max-restarts` (10 by default). A checkout's daemon never does this. Easy to break:
+  - `~/.rechrome/restarting` is there meanwhile. Commands on the same machine wait for it
+    (`waitForRestart`), and the next daemon reads in it whose the open sessions are. Whatever else only
+    lives in the daemon's memory has to go in there too, or has to hold the restart back in `inTheWay`.
+  - A secret never goes to disk. What the daemon masks (typed, read, or seen in a password field) is handed on
+    sealed, in the memory of the sessions' own processes (`SecretMasker.seal`, `keptInSession`), and only the
+    key is in the note. Every open session keeps all of it: a page can show what was typed in another session that is
+    closed by now. A session with a secret holds the restart back only while no open one can keep it. When none is open at
+    all, the restart waits for one, up to 12 hours (`KEEPER_WAIT_MS`).
+  - The trial must not reach the user's state: anything a starting daemon binds or writes outside HOME
+    needs an off switch there (`trialStart`). It runs in `/`, never in the temp folder: a daemon obeys the
+    `.env.local` of every folder above it, and in `/tmp` anybody can put one.
+  - Only what a valid key asked for counts as use, or a stranger who keeps asking holds every update back.
+  - From the supervisor's command on, the daemon takes no more commands (503 with `restarting`, which the
+    client sends again) and closes its WebRTC connections. If the command fails, all of that is taken back.
+  - A LaunchAgent has to name `rechrome-cli.mjs`, not `rech`: that one is a native program after its first run.
+  - Test: `self-restart.integration.test.ts` (`RECH_RESTART_POLL_MS`).
+- **Every pull request runs `bun run test` and the tab tests in a real browser** on GitHub
+  (`.github/workflows/test.yml`). The suite has time limits that a busy Mac misses: believe that run.
 
 ## Driving rech as a client (screenshotting a page)
 
@@ -228,10 +345,12 @@ For an agent that just wants to *use* rech to open/verify a URL in the user's Ch
   (npm `playwright-cli` works when the vendored fork isn't checked out). It auto-loads `RECHROME_URL`
   from the nearest `.env.local` (walks cwd→root). Explicit environment variables win over files,
   so `RECHROME_URL='http://KEY@host:13775' bun rechrome.ts status` overrides the saved URL.
-- **`bun rechrome.ts status` first.** "bearer key rejected" = the `<KEY>@host` userinfo rotated (it does so
-  every Mac serve restart) → ask the user for a fresh `RECHROME_URL`; can't SSH into the Mac.
+- **`bun rechrome.ts status` first.** "bearer key rejected" = the `<KEY>@host` in the URL is an old one (it
+  survives restarts, but `rech listener rotate-key` and a new setup change it) → ask the user for a fresh `RECHROME_URL`.
 - **Commands:** `open <url>` · `screenshot [--full-page] [--filename x.png]` · `resize <w> <h>` ·
-  `eval "() => …"`. Screenshots download to `<project root>/.rechrome/output/` (the worktree root; the folder git-ignores itself).
+  `eval "() => …"` (add `--wait none` when it only reads) · `upload <file> [--into <ref> | --drop <ref> | --paste [<ref>]]` (an image into a
+  picker/file input/drop zone/editor; `--into <button ref>` clicks the "add image" button and fills
+  its chooser. On a shared listener the host must first run `rech listener set <name> --uploads`). Screenshots download to `<project root>/.rechrome/output/` (the worktree root; the folder git-ignores itself).
 - **Each call is a SEPARATE session.** An `eval` that scrolls does NOT persist into the next
   `screenshot` (it re-opens at top) — but **`resize` DOES** persist (it's a window property). To shoot
   below the fold on a page that scrolls an inner container (where `--full-page` only captures the

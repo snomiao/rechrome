@@ -8,10 +8,11 @@
 // stock 0.4.0 falls back to pm2's named-pipe daemon, which has no such failure
 // mode. POSIX oxmgr is unaffected and stays the default there.
 //
-// The policy is deliberately pure (no Bun/process/fs; only installEnv and ownOptions, at the
-// end, read the environment) so that it is unit-testable; the impure probing (Bun.which, `oxmgr --version`) lives in
+// The policy is deliberately pure (no Bun/process/fs; only the functions at the end look at the
+// environment and at files) so that it is unit-testable; the impure probing (Bun.which, `oxmgr --version`) lives in
 // rechrome.ts and feeds its results into pickDaemonManager.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname } from "node:path";
 import { childEnv, updateEnv } from "./updates.mjs";
 
 export type DaemonManager = { id: "oxmgr" | "pm2"; bin: string };
@@ -116,19 +117,38 @@ export function isDeprecatedPm2Fallback(mgr: DaemonManager, opts: { isWindows: b
   return mgr.id === "pm2" && !opts.isWindows && !opts.override;
 }
 
+/**
+ * The launchd job a process with this first parent belongs to. ppid 1 alone says little: `setsid rech serve` or
+ * `(rech serve &)` has it too. A process under oxmgr inherits the name of oxmgr's own job, and Terminal apps set
+ * "0" or "application.<bundle id>…".
+ */
+export function launchdJob(startPpid: number, env: Record<string, string | undefined>): string | undefined {
+  const label = env.XPC_SERVICE_NAME;
+  return startPpid === 1 && label && label !== "0" && !label.startsWith("application.") ? label : undefined;
+}
+
+/** The program and arguments of a job, from `launchctl print`. */
+export function launchdArguments(printed: string): string[] {
+  return printed.match(/^\targuments = \{\n([\s\S]*?)^\t\}/m)?.[1]!.split("\n").map(line => line.trim()).filter(Boolean) ?? [];
+}
+
 // Whether a manager's process list (pm2 `jlist` JSON / oxmgr `list` table) registers exactly
 // `name`. A substring test false-positives on other processes whose names, paths or args
 // mention it (a pm2 app running from a `.../rechrome/...` checkout, or legacy `rechrome-serve`).
-export function listsProcess(id: DaemonManager["id"], output: string, name: string): boolean {
+// With `pid`: as this process.
+export function listsProcess(id: DaemonManager["id"], output: string, name: string, pid?: number): boolean {
   if (id === "pm2") {
     try {
       const list = JSON.parse(output);
-      return Array.isArray(list) && list.some((p: { name?: unknown } | null) => p?.name === name);
+      return Array.isArray(list) && list.some((p: { name?: unknown; pid?: unknown } | null) => p?.name === name && (pid === undefined || p.pid === pid));
     } catch {
       return false;
     }
   }
-  return output.split(/[\s│|┃]+/).includes(name);
+  return output.split("\n").some(line => {
+    const cells = line.split(/[\s│|┃]+/);
+    return cells.includes(name) && (pid === undefined || cells.includes(String(pid)));
+  });
 }
 
 export type WindowsDesktopSession = {
@@ -231,4 +251,12 @@ export function ownOptions(env: Record<string, string | undefined> = process.env
     else delete kept[name];
   }
   return kept;
+}
+
+/**
+ * Whether a job's program will still be the daemon after an update: it names one of the package's own scripts. The command
+ * `rech` is a script only until it first runs, when it becomes a native program, and `bun rech serve` fails then.
+ */
+export function startsAgain(argv: readonly string[], root: string): boolean {
+  return argv.some(arg => { try { return /\.(?:ts|mjs)$/.test(arg) && dirname(realpathSync(arg)) === realpathSync(root); } catch { return false; } });
 }

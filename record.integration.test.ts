@@ -18,7 +18,7 @@ test.skipIf(!ffmpeg)("record: a timed recording holds the request past 10 s, sta
   reserve.stop(true);
   await mkdir(join(root, ".rechrome"));
   await mkdir(join(root, "secret-rules"));
-  for (const name of ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"])
+  for (const name of ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"])
     await copyFile(join(import.meta.dir, name), join(root, name));
   await symlink(join(import.meta.dir, "node_modules"), join(root, "node_modules"), "junction");
   const argvLog = join(root, "argv.log");
@@ -103,6 +103,12 @@ test.skipIf(!ffmpeg)("record: a timed recording holds the request past 10 s, sta
     const probe = Bun.spawnSync([ffmpeg!, "-hide_banner", "-i", join(root, long), "-map", "0:v:0", "-f", "null", "-"]).stderr.toString();
     // 12 s at 8 fps, give or take the first and last chunk.
     expect(Number([...probe.matchAll(/frame=\s*(\d+)/g)].at(-1)?.[1])).toBeGreaterThanOrEqual(80);
+
+    // Once the client has it, the name is free: the next take replaces that one, as it does on the client's side.
+    const fetched = await fetch(serviceUrl(`http://127.0.0.1:${port}/`, `files/${timed.files[0]}`), { headers: { Authorization: `Bearer ${key}` } });
+    expect((await fetched.arrayBuffer()).byteLength).toBe(statSync(join(root, long)).size);
+    reachable = true;
+    expect((await run(["-s=rec", "record", "--seconds", "1", "--filename", "clip.mp4"])).stdout).toContain("record: saved clip.mp4");
   } finally {
     browser?.close();
     child.kill();

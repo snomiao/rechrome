@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from "fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const cleanups: Array<() => unknown> = [];
 afterAll(async () => { for (const c of cleanups.reverse()) await c(); });
 
@@ -34,7 +34,7 @@ const sock = join(sockDir, "0123456789abcdef-" + session + ".sock");
 const stateFile = join(root, "state", session + ".json");
 const modern = existsSync(join(root, "modern"));
 const extension = process.env.PLAYWRIGHT_MCP_EXTENSION_SESSION;
-appendFileSync(join(root, "cli.log"), JSON.stringify({ t: Date.now(), cmd, params, session, extension }) + "\n");
+appendFileSync(join(root, "cli.log"), JSON.stringify({ t: Date.now(), cmd, params, session, extension, background: process.env.PLAYWRIGHT_MCP_BACKGROUND }) + "\n");
 let st = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : null;
 const save = () => writeFileSync(stateFile, JSON.stringify(st));
 const out = s => process.stdout.write(s + "\n");
@@ -68,6 +68,7 @@ if (!st) { process.stderr.write("The browser '" + session + "' is not open, plea
 if (cmd === "open" || cmd === "goto") st.tabs[st.current].url = operand;
 else if (cmd === "type") {}
 else if (cmd === "tab-new") { st.tabs.push({ url: operand ?? "about:blank" }); st.current = st.tabs.length - 1; }
+else if (cmd === "tab-select") st.current = Number(operand);
 else if (cmd !== "tab-list") { out("### Error\nError: unknown command " + cmd); process.exit(0); }
 save(); out("### Result\n" + list());
 `;
@@ -99,6 +100,13 @@ const endSession = (cause, detail) => {
   rmSync(stateFile, { force: true }); rmSync(sock, { force: true }); setTimeout(() => process.exit(0), 100);
 };
 const methods = {
+  focus: ({ index }) => {
+    log({ cmd: "focus", index });
+    const st = load();
+    if (index !== undefined && !st.tabs[index]) throw new Error("Tab " + index + " not found");
+    st.current = index ?? st.current; save(st);
+    return { index: st.current, url: st.tabs[st.current].url };
+  },
   watch: (_, s) => { watchers.add(s); return { pid: process.pid, ...(extension ? { extension: { version: "0.2.4", graceMs: extension.graceMs, tookBack: Number(tookBack) } } : {}) }; },
   endTabs: ({ keep, skipVisible }) => {
     log({ cmd: "end-tabs", opts: { keep: !!keep, skipVisible: !!skipVisible } });
@@ -139,6 +147,10 @@ Bun.listen({ unix: sock, socket: { async data(s, d) {
     log({ cmd: "close-tabs-done", result });
     return reply({ isError: false, text: JSON.stringify({ result: JSON.stringify(result) }) });
   }
+  if (cmd === "tab-select" || cmd === "run-code" && code.includes("page.bringToFront()")) {
+    log({ cmd: cmd === "run-code" ? "bring-to-front" : cmd, index: code });
+    return reply({ isError: false, text: cmd === "run-code" ? JSON.stringify({ result: JSON.stringify(load().tabs[load().current].url) }) : "### Result" });
+  }
   // The daemon's password scan before it passes a snapshot on: no password fields here.
   if (cmd === "run-code") return reply({ isError: false, text: JSON.stringify({ result: JSON.stringify({ values: [], failedFrames: 0 }) }) });
   if (cmd === "tab-close") {
@@ -154,7 +166,7 @@ Bun.listen({ unix: sock, socket: { async data(s, d) {
 } } });
 `;
 
-type Line = { t: number; session: string; cmd: string; params?: string[]; extension?: string; opts?: { keepLast?: boolean; keep?: boolean; skipVisible: boolean }; result?: any };
+type Line = { t: number; session: string; cmd: string; params?: string[]; extension?: string; background?: string; index?: number | string; opts?: { keepLast?: boolean; keep?: boolean; skipVisible: boolean }; result?: any };
 
 async function startHost(env: Record<string, string>, opts: { modern?: boolean; profiles?: string[] | "*" } = {}) {
   // Short: unix socket paths must fit macOS's 104 bytes.
@@ -191,8 +203,8 @@ async function startHost(env: Record<string, string>, opts: { modern?: boolean; 
     await Bun.sleep(100);
   }
   const rech = async (...args: string[]) => {
-    // rech's own commands (session ...) take no --profile: the link names the profile.
-    const profile = args[0] === "session" ? [] : ["--profile", "qa"];
+    // rech's own commands (session ..., serve) take no --profile: the link names the profile.
+    const profile = ["session", "serve"].includes(args[0]!) ? [] : ["--profile", "qa"];
     const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...profile, ...args], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     return { code, stdout, stderr };
@@ -417,8 +429,8 @@ test("options in front of the command: when it isn't certain what is meant, no t
   expect(shown).not.toContain("SECRET");
 }, 90_000);
 
-/** What the log says of a session `rech close` ended: its process's own words, or the daemon's when the process was gone first. */
-const CLOSED_BY_COMMAND = /^: command: (its last tab was )?closed by command\n/;
+// After a close, the session's process says the first. When it is gone before that arrives, the daemon says the second.
+const BY_COMMAND = /^: command: (its last tab was closed|closed) by command\n/;
 
 test("with an extension that closes tabs itself: what close says, and why sessions end (#184)", async () => {
   const h = await startHost({}, { modern: true, profiles: "*" });
@@ -435,7 +447,7 @@ test("with an extension that closes tabs itself: what close says, and why sessio
   await h.rech("-s=done", "open", "https://a.test");
   const done = h.lastSession();
   await h.rech("-s=done", "close");
-  await h.until("the log says it was a command", () => CLOSED_BY_COMMAND.test(h.daemonLog().split(`session ${done} ended`)[1] ?? ""));
+  await h.until("the log says it was a command", () => BY_COMMAND.test(h.daemonLog().split(`session ${done} ended`)[1] ?? ""));
 
   // --- a tab stays behind: exit 3, on stderr too, and in the JSON --------------------------------
   await h.rech("-s=stuck", "open", "https://stuck.test");
@@ -468,7 +480,7 @@ test("with an extension that closes tabs itself: what close says, and why sessio
   expect(h.tabsOf(lost)).toEqual(["https://kept.test"]);
   // The extension knows the session by the same id each time, and by no name.
   const ids = h.cli().filter(l => l.session === lost && l.cmd === "open").map(l => JSON.parse(l.extension!));
-  expect(ids[0]).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto" });
+  expect(ids[0]).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto", background: true });
   expect(ids[1]).toEqual(ids[0]);
   expect(JSON.parse(h.cli().find(l => l.session === one && l.cmd === "open")!.extension!).session).not.toBe(ids[0].session);
 
@@ -509,7 +521,7 @@ test("a session the daemon ends itself: the next command hears the real reason (
   await h.rech("-s=idle", "open", "https://a.test");
   await h.rech("-s=idle", "close");
   await h.until("the second end", () => h.daemonLog().split(`session ${idle} ended`).length === 3);
-  expect(h.daemonLog().split(`session ${idle} ended`)[2]).toMatch(CLOSED_BY_COMMAND);
+  expect(h.daemonLog().split(`session ${idle} ended`)[2]).toMatch(BY_COMMAND);
 }, 60_000);
 
 test("a session's process that is stopped before it can say why was not killed or crashed (#184)", async () => {
@@ -628,7 +640,8 @@ test("tabs that are to stay open: the extension is told, or keeps no list at all
   const off = await startHost({ RECH_TAB_GRACE: "0" }, { modern: true, profiles: "*" });
   await off.rech("-s=a", "open", "https://a.test");
   const a = off.lastSession();
-  expect(off.cli().find(l => l.session === a && l.cmd === "open")!.extension).toBeUndefined();
+  // Only that it works in the background, but not which session it is.
+  expect(off.cli().find(l => l.session === a && l.cmd === "open")!.extension).toBe('{"background":true}');
   off.kill(a);
   await off.until("the loss", () => off.daemonLog().includes(`session ${a} ended: process-gone`));
   const closed = await off.rech("-s=a", "close");
@@ -702,3 +715,72 @@ test("tabs left behind: neither the API nor the CLI shows what their addresses a
   for (const out of [json, table, closed, failed]) expect(out.stdout + out.stderr).not.toMatch(secrets);
   expect(refused + h.daemonLog()).not.toMatch(secrets);
 }, 60_000);
+
+// ---------- in the background, unless somebody asks (#186) ----------
+
+test("a program's session stays in the background, and --fg or focus puts a tab in front", async () => {
+  const h = await startHost({}, { modern: true });
+  const opened = () => h.cli().filter(l => l.cmd !== "tab-list").at(-1)!;
+  const shown = () => h.browser().filter(l => l.cmd === "focus").map(l => l.index ?? "current");
+  // Most of it straight to the daemon, as a client sends it.
+  const run = async (args: string[], more: object = {}) => JSON.parse(await h.api("/run", { args, identity: { key: "client", label: "client", profile: "qa" }, ...more }));
+
+  // Nobody asked: the extension is told so, and the session's process never shows a tab by itself.
+  expect((await h.rech("open", "https://a.test")).code).toBe(0);
+  expect(JSON.parse(opened().extension!)).toMatchObject({ background: true });
+  expect(opened().background).toBe("1");
+  // Asked for: after the command, and the CLI never sees the flag. The second tab is in front now.
+  expect(await h.rech("tab-new", "--fg", "https://b.test")).toMatchObject({ code: 0, stderr: expect.not.stringContaining("could not bring") });
+  expect(opened().params).toEqual(["https://b.test"]);
+  expect(shown()).toEqual(["current"]);
+  expect((await h.rech("focus", "0")).stdout).toBe("[rech] tab 0 is in front now: https://a.test\n");
+  expect(await h.rech("focus", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("Usage: rech focus [index]") });
+  expect(shown()).toEqual(["current", 0]);
+
+  // A client that knows none of this works in the background, whatever flag it passes on.
+  await run(["open", "https://a.test"]);
+  expect(JSON.parse(opened().extension!)).toMatchObject({ background: true });
+  for (const args of [["tab-new", "https://b.test"], ["tab-select", "0"], ["open", "https://c.test"], ["goto", "--bg", "https://d.test"]]) expect(await run(args)).toMatchObject({ status: 0 });
+  expect(h.tabsOf(h.lastSession())).toEqual(["https://d.test", "https://b.test"]);
+  expect(shown()).toHaveLength(2);
+  for (const args of [["tab-select", "1", "--foreground"], ["open", "--fg", "https://f.test"], ["--fg", "goto", "https://g.test"]]) {
+    expect(await run(args)).toMatchObject({ status: 0, stderr: expect.not.stringContaining("could not bring") });
+    expect(opened().params!.join(" ")).not.toMatch(/--f/);
+  }
+  // The client says that a person at the terminal asked. An explicit flag counts more.
+  await run(["tab-new", "https://k.test"], { foreground: true });
+  await run(["tab-new", "--bg", "https://l.test"], { foreground: true });
+  expect(shown()).toEqual(["current", 0, "current", "current", "current", "current"]);
+  expect(await run(["focus"])).toMatchObject({ status: 0, stdout: "[rech] tab 3 is in front now: https://l.test\n" });
+  expect(await run(["focus", "9"])).toMatchObject({ status: 1, stderr: expect.stringContaining("Tab 9 not found") });
+  expect(await run(["-s=none", "focus"])).toMatchObject({ status: 1, stderr: expect.stringContaining("is not open") });
+
+  // A new session that is asked for in front: the extension does it, while it connects.
+  const before = shown().length;
+  await run(["-s=seen", "open", "--fg", "https://h.test"]);
+  expect(opened().params).toEqual(["https://h.test"]);
+  expect(opened().extension).not.toContain("background");
+  expect(shown()).toHaveLength(before);
+}, 90_000);
+
+test("the extension hears about the background also when tabs stay open, and an older session's process can show its tab too", async () => {
+  const h = await startHost({ RECH_CLOSE_TABS: "off" });
+  const run = async (args: string[]) => JSON.parse(await h.api("/run", { args, identity: { key: "client", label: "client", profile: "qa" } }));
+  await run(["open", "https://a.test"]);
+  expect(h.cli().find(l => l.cmd === "open")!.extension).toBe('{"background":true}');
+  await run(["tab-new", "https://b.test"]);
+  expect(await run(["focus", "1"])).toMatchObject({ stdout: "[rech] tab 1 is in front now: https://b.test\n" });
+  expect(h.browser().map(l => [l.cmd, l.index])).toEqual([["tab-select", "1"], ["bring-to-front", expect.stringContaining("bringToFront")]]);
+  await run(["-s=seen", "open", "--fg", "https://c.test"]);
+  expect(h.cli().filter(l => l.cmd === "open").at(-1)!.extension).toBeUndefined();
+}, 60_000);
+
+test("a second daemon that finds the port taken leaves the extensions' links to the first one", async () => {
+  const h = await startHost({});
+  const file = join(h.root, ".rechrome", "extension-link.json"), before = readFileSync(file, "utf8");
+  const { port } = JSON.parse(before);
+  expect((await fetch(`http://127.0.0.1:${port}/open`, { method: "POST" })).status).toBe(403); // it listens there
+  expect((await h.rech("serve")).code).not.toBe(0);
+  // The extensions know this one address.
+  expect(readFileSync(file, "utf8")).toBe(before);
+}, 30_000);

@@ -14,7 +14,7 @@ const PW = join(import.meta.dir, "vendor/playwright-cli/node_modules/playwright-
 const browsersDir = process.env.PLAYWRIGHT_BROWSERS_PATH || (process.platform === "darwin" ? join(homedir(), "Library/Caches/ms-playwright") : join(homedir(), ".cache/ms-playwright"));
 const hasBrowser = existsSync(PW) && existsSync(browsersDir) && readdirSync(browsersDir).some(d => d.startsWith("chromium"));
 
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const cleanups: Array<() => unknown> = [];
 afterAll(async () => { for (const c of cleanups.reverse()) await c(); });
 
@@ -144,7 +144,8 @@ test.skipIf(!hasBrowser)("the share page redeems an invite over WebRTC and drive
     ...baseEnv, HOME: root, USERPROFILE: root, RECH_ICE_SERVERS: "[]", PLAYWRIGHT_SOCKETS_DIR: join(root, "s"),
     RECHROME_URL: `http://127.0.0.1:${mgmtPort}/#key=${mgmt.key}`, PLAYWRIGHT_CLI: `${process.execPath} ${join(root, "fake-cli.js")}`,
   };
-  const daemon = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  const serve = () => Bun.spawn([process.execPath, join(root, "rechrome.ts"), "serve"], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  let daemon = serve();
   cleanups.push(() => daemon.kill());
   const rech = async (args: string[]) => {
     const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...args], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -267,6 +268,17 @@ test.skipIf(!hasBrowser)("the share page redeems an invite over WebRTC and drive
   expect(await again.locator("#f-device").innerText()).toContain("web: test agent");
   await again.close();
 
+  // --- the daemon is started anew: the page says why it waits, and comes back by itself --------
+  daemon.kill();
+  await daemon.exited;
+  expect(daemon.signalCode).toBe("SIGTERM");
+  await waitText("#busy", /^Nobody is answering this link.* Trying again…$/, 10_000); // the daemon has said goodbye
+  daemon = serve();
+  await waitText("#busy", /^Reconnected\. Ready\.$/, 60_000);
+  expect(await text("#conn")).toMatch(/^Connected \(end-to-end/);
+  await page.click("#tab-new");
+  await waitText("#busy", /^Ready\. Last: tab-new/);
+
   // --- a share that wants approval: the page waits for it -------------------------------------
   const gated = await rech(["share", "new", "qa", "--name", "gated", "--approve", "--signal", signal]);
   const gatedLink = linkOf(gated.stdout);
@@ -285,7 +297,7 @@ test.skipIf(!hasBrowser)("the share page redeems an invite over WebRTC and drive
   // --- revoke: the page loses its connection and says so --------------------------------------
   expect((await rech(["share", "revoke", "agent"])).code).toBe(0);
   await waitText("#conn", /^(Connection lost|Not connected)/);
-  await waitText("#busy", /revoked|Nobody is answering|Disconnected/, 40_000);
+  await waitText("#busy", /revoked/);
   await page.fill("#address", "https://example.org");
   await page.click("#open");
   expect(await text("#result")).toContain("not connected");
@@ -296,4 +308,4 @@ test.skipIf(!hasBrowser)("the share page redeems an invite over WebRTC and drive
   await page.click("#forget-yes");
   expect(await page.evaluate(() => localStorage.getItem("rech-share-devices"))).toBeNull();
   expect(cspErrors).toEqual([]);
-}, 180_000);
+}, 240_000);

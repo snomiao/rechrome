@@ -225,16 +225,23 @@ export function describeCloseTabs(r: CloseTabsReport): string {
 export const TAB_GRACE_DEFAULT_MS = 2 * 60_000;
 
 /**
- * What the extension needs to know about a session, in the address of its connect page. The id is
- * the same each time this daemon opens the session, so the session can take its tabs back, and it
- * says nothing about the session: the address ends up in Chrome's history. Undefined when tabs are
- * to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no list. `fresh`: the
- * session was closed after it got lost, so it does not get the tabs back that still wait to be closed.
+ * What the extension knows a session by. It is the same each time this daemon opens the session, so
+ * the session can take its tabs back, and it says nothing about it: it ends up in Chrome's history.
  */
-export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean }): string | undefined {
-  if (o.policy === "off" || o.graceMs <= 0) return undefined;
-  const session = createHash("sha256").update(`${o.socketRoot}\0${o.session}`).digest("hex").slice(0, 20);
-  return JSON.stringify({ session, graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) });
+export function extensionSessionId(socketRoot: string, session: string): string {
+  return createHash("sha256").update(`${socketRoot}\0${session}`).digest("hex").slice(0, 20);
+}
+
+/**
+ * What the extension needs to know about a session, in the address of its connect page. Without an
+ * id, its tabs are to stay open (RECH_CLOSE_TABS=off, RECH_TAB_GRACE=0): the extension then keeps no
+ * list. `fresh`: the session was closed after it got lost, so it does not get the tabs back that still
+ * wait to be closed. `background`: the user keeps the tab they have in front.
+ */
+export function extensionSessionParam(o: { socketRoot: string; session: string; policy: TabPolicy; graceMs: number; fresh?: boolean; background?: boolean }): string | undefined {
+  const listed = o.policy !== "off" && o.graceMs > 0;
+  if (!listed && !o.background) return undefined;
+  return JSON.stringify({ ...(listed ? { session: extensionSessionId(o.socketRoot, o.session), graceMs: o.graceMs, policy: o.policy, ...(o.fresh ? { fresh: true } : {}) } : {}), ...(o.background ? { background: true } : {}) });
 }
 
 export type SessionEnd = {
@@ -256,6 +263,8 @@ export type SessionWatch = {
   graceMs?: number;
   /** Tabs this session took back from an earlier connection that got lost. */
   tookBack: number;
+  /** Its process can keep secrets for the daemon after this one (fill-secret.ts `keptInSession`). */
+  keepsSealed: boolean;
   stop(): void;
 };
 
@@ -293,7 +302,7 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
         if (message?.id === 1) {
           old = !!message.error;
           const { graceMs, tookBack } = message.result?.extension ?? {};
-          answer({ ...(typeof graceMs === "number" ? { graceMs } : {}), tookBack: Number(tookBack) || 0, stop });
+          answer({ ...(typeof graceMs === "number" ? { graceMs } : {}), tookBack: Number(tookBack) || 0, keepsSealed: message.result?.keepsSealed === true, stop });
         } else if (message?.method === "ended") {
           const { cause, detail } = message.params ?? {};
           end = { cause: END_CAUSES.has(cause) ? cause : "unknown", detail: String(detail).slice(0, 200) };
@@ -306,6 +315,43 @@ function watchSocket(path: string, onEnd: (end: SessionEnd) => void): Promise<Se
       if (!stopped) onEnd(end ?? (old ? { cause: "unknown", detail: "its process is from an older rechrome and does not say why" } : { cause: "process-gone", detail: "its process was killed or crashed" }));
     });
   });
+}
+
+// ---------- in front of the user (`rech focus`, `--fg`) ----------
+
+export const FOCUS_USAGE = `Usage: rech focus [index]
+  Brings this session's tab to the front in Chrome: its current one, or the one at <index> (see rech tab-list).
+  Programs otherwise work in the background: what they open, select or click never comes to the front by itself.`;
+
+/** The tab named in `focus [index]`, undefined for the current one. */
+export function parseFocusArgs(args: readonly string[]): number | undefined {
+  const rest = args.slice(1);
+  if (rest.length > 1 || rest.some(a => !/^\d{1,4}$/.test(a))) throw new Error("focus takes at most one argument, the number of a tab");
+  return rest.length ? Number(rest[0]) : undefined;
+}
+
+/**
+ * Brings a tab of the session to the front. The daemon starts every session in the background
+ * (PLAYWRIGHT_MCP_BACKGROUND), where nothing the session does shows a tab to the user, so this is
+ * the only way. Throws with the reason when it can't.
+ */
+export async function focusSession(target: SessionTarget & { index?: number }): Promise<{ ended: true } | { ended: false; index?: number; url: string }> {
+  const answer = await callSession(target, "focus", { index: target.index }, 15_000);
+  if (answer.ended) return answer;
+  if (!answer.reply.error) return { ended: false, index: answer.reply.result?.index, url: String(answer.reply.result?.url ?? "") };
+  if (!/^Unknown method/i.test(answer.reply.error)) throw new Error(errorLine(answer.reply.error));
+  // A session from before this daemon was updated: there both of these come to the front.
+  if (target.index !== undefined) {
+    const selected = await runOnSession(target, ["tab-select", String(target.index)], { json: true, timeoutMs: 15_000 });
+    if (selected.ended) return selected;
+    if (selected.isError) throw new Error(errorLine(selected.text));
+  }
+  const shown = await runOnSession(target, ["run-code", "async page => { await page.bringToFront(); return page.url(); }"], { json: true, timeoutMs: 15_000 });
+  if (shown.ended) return shown;
+  if (shown.isError) throw new Error(errorLine(shown.text));
+  let url: unknown;
+  try { url = JSON.parse(shown.text).result; url = JSON.parse(String(url)); } catch { /* as it is */ }
+  return { ended: false, index: target.index, url: typeof url === "string" ? url : "" };
 }
 
 // ---------- tabs left behind (`rech session leftovers`) ----------
@@ -352,11 +398,12 @@ function shownTab(tab: LeftoverTab, mask: (s: string) => string): LeftoverTab {
  * needed: this listens on a loopback port and opens the extension's connect page, which connects
  * back the way it does for a session. Neither the answer nor an error holds a secret.
  */
-export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void; close?: "all" | number[]; timeoutMs?: number; answerMs?: number }): Promise<Leftovers> {
+export async function leftoverTabs(o: { extensionId: string; token: string; openPage: (url: string) => void | Promise<void>; close?: "all" | number[]; timeoutMs?: number; answerMs?: number }): Promise<Leftovers> {
   const mask = (s: string) => o.token ? s.replaceAll(o.token, "[redacted:extension-token]") : s;
   const path = `/extension/${crypto.randomUUID()}`;
   let settle!: { resolve: (value: Leftovers) => void; reject: (error: Error) => void };
   const done = new Promise<Leftovers>((resolve, reject) => { settle = { resolve, reject }; });
+  done.catch(() => {}); // Chrome may quit while the page still opens
   const tooOld = () => settle.reject(new Error("the extension in this Chrome profile is too old to list them. Run `rech setup` for this profile, which copies the new extension, reload it at chrome://extensions (even if it shows the new version there), then try again"));
   let ownTab: number | undefined;
   const server = Bun.serve({
@@ -379,7 +426,7 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
       close() { settle.reject(new Error("the extension closed the connection")); },
     },
   });
-  let timer = setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const url = new URL(`chrome-extension://${o.extensionId}/connect.html`);
     url.searchParams.set("mcpRelayUrl", `ws://127.0.0.1:${server.port}${path}`);
@@ -389,7 +436,8 @@ export async function leftoverTabs(o: { extensionId: string; token: string; open
     url.searchParams.set("expires", String(Date.now() + 30_000));
     url.searchParams.set("rech", JSON.stringify({ task: "leftovers" }));
     url.searchParams.set("token", o.token);
-    o.openPage(url.href);
+    await o.openPage(url.href);
+    timer ??= setTimeout(() => settle.reject(new Error("the extension did not answer. Is it installed and turned on in this Chrome profile?")), o.timeoutMs ?? 30_000);
     const { tabs, report } = await done;
     return { tabs: tabs.map(tab => shownTab(tab, mask)), report };
   } catch (error) {

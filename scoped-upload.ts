@@ -374,7 +374,7 @@ export function uploadScript(mode: Exclude<UploadMode, 'chooser'>, target: strin
         return dt;
       }, ${JSON.stringify({name:payload.name,contentType:payload.contentType})});
       try {
-        ${target ? `const target = ${locatorFor(target)}; await target.focus(); const element = await target.elementHandle();` : 'const element = await page.evaluateHandle(() => document.activeElement || document.body);'}
+        ${target ? `const element = await ${locatorFor(target)}.elementHandle({ timeout: 10000 }); await element.focus();` : 'const element = await page.evaluateHandle(() => document.activeElement || document.body);'}
         const handled = await element.evaluate((el, dt) =>
           !el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})), transfer);
         return handled ? 'Pasted; the page handled it' : 'Pasted, but nothing on the page handled the paste: try --drop or --into';
@@ -485,19 +485,21 @@ export function dropScript(target: string, files: { path?: string; name: string;
   const paths = files.flatMap(f => f.path === undefined ? [] : [f.path]);
   if (paths.length && paths.length !== files.length) throw new Error('A drop is either all staged files or a probe');
   return `async page => {
-  const target = ${locatorFor(target)};
+  const element = await ${locatorFor(target)}.elementHandle({ timeout: 10000 });
   const paths = ${JSON.stringify(paths)};
   const input = paths.length ? await page.evaluateHandle(() => Object.assign(document.createElement('input'), {type: 'file', multiple: true})) : null;
   try {
     if (input) await input.setInputFiles(paths);
-    await target.scrollIntoViewIfNeeded().catch(() => {});
-    const element = await target.elementHandle();
+    await element.scrollIntoViewIfNeeded().catch(() => {});
     const result = await element.evaluate(${IN_PAGE_DROP}, [input, ${JSON.stringify(files.map(f => ({ name: f.name, contentType: f.contentType })))}, ${JSON.stringify({ probe: !!opts.probe, force: !!opts.force })}]);
     if (!result.ok) throw new Error(result.text);
     return result.text;
   } finally { await input?.dispose(); }
 }`;
 }
+
+/** Whether a `tab-list` worked. A session of an older version also reports there what a script left behind, as an error. */
+export const listsTabs = (output: string): boolean => /^- \d+:/m.test(output);
 
 export function currentPageOrigin(output: string): string {
   const current = output.split('\n').filter(line => /^- \d+: \(current\) /.test(line));
@@ -671,6 +673,8 @@ const STAGE_TTL_MS = 5 * 60_000;
 type HeldFile = { dir: string; path?: string; name: string; contentType: string; record: UploadAudit };
 type DropBatch = { descriptor: string; next: number; files: HeldFile[]; timer?: ReturnType<typeof setTimeout> };
 const batches = new Map<string, DropBatch>();
+/** Whether parts of a file are here and the rest is still to come. */
+export const uploadsUnderWay = (): boolean => stages.size + active.size + batches.size > 0;
 function discardBatch(slot: string, audit?: (event: UploadAudit) => void) {
   const batch = batches.get(slot);
   if (!batch) return;
@@ -802,7 +806,7 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
       dropFiles = entry.files.map(f => ({ path: f.path, name: f.name, contentType: f.contentType }));
     }
     const tabs = await options.run(['tab-list']);
-    if (tabs.status !== 0) throw new Error('Could not inspect the upload page');
+    if (tabs.status !== 0 && !listsTabs(tabs.stdout)) throw new Error('Could not inspect the upload page');
     record.origin = currentPageOrigin(tabs.stdout);
     record.result = 'failed';
     const failed = (r: UploadResult) => r.status !== 0 || /^### Error\b/m.test(r.stdout);

@@ -24,14 +24,24 @@ fn version_text(text: &str) -> bool {
     !text.is_empty() && text.len() <= 64 && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
 }
 
+fn version_at(message: &Value, key: &str) -> Option<String> {
+    match message.get(key) {
+        Some(Value::Str(s)) if s.lone.is_none() && version_text(&s.text) => Some(s.text.clone()),
+        _ => None,
+    }
+}
+
+/// Whether an older daemon starts a version at least as new as `ours` by
+/// itself, at its next quiet moment (serve.ts restartWhenQuiet).
+pub fn restarts_into(answer: &Value, daemon: &PeerVersion, ours: &str) -> bool {
+    version_order(daemon, ours) < 0 && version_at(answer, "restarts").and_then(|next| compare_versions(&next, ours)).is_some_and(|order| order >= 0)
+}
+
 /// peerVersionOf(message): the version fields of an answer, where
 /// well-formed.
 pub fn peer_version_of(message: &Value) -> PeerVersion {
     let Value::Obj(_) = message else { return PeerVersion::default() };
-    let version = match message.get("version") {
-        Some(Value::Str(s)) if s.lone.is_none() && version_text(&s.text) => Some(s.text.clone()),
-        _ => None,
-    };
+    let version = version_at(message, "version");
     // Number.isSafeInteger(protocol) && protocol > 0
     let protocol = match message.get("protocol") {
         Some(Value::Num(n)) if n.is_finite() && n.fract() == 0.0 && *n > 0.0 && *n <= 9_007_199_254_740_991.0 => Some(*n as u64),

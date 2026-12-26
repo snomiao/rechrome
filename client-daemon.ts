@@ -31,6 +31,9 @@ export type ClientDaemonRunRequest = {
   timeoutMs?: number;
 };
 
+/** A name whose addresses all refused (`localhost`) gives an error without a message: its code says it. */
+const messageOf = (err: unknown): string => err instanceof Error ? err.message || (err as NodeJS.ErrnoException).code || err.name : String(err);
+
 const IDEMPOTENT_COMMANDS = new Set([
   "ping",
   "status",
@@ -137,7 +140,7 @@ export class PersistentTransportPool {
           headers: { "content-type": res.headers.get("content-type") || "application/json" },
         };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = messageOf(err);
         if (dispatched && !idempotent) {
           return {
             status: 502,
@@ -221,7 +224,7 @@ export class PersistentTransportPool {
       return { status: r.status, body: r.body, headers: r.headers };
     } catch (err: any) {
       const dispatched = Boolean(err?.dispatched);
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = messageOf(err);
       if (dispatched && !idempotent) {
         return {
           status: 502,
@@ -341,7 +344,7 @@ export async function runClientDaemon(opts: {
           {
             status: 1,
             stdout: "",
-            stderr: `[rech] client-daemon: ${err instanceof Error ? err.message : String(err)}\n`,
+            stderr: `[rech] client-daemon: ${messageOf(err)}\n`,
           },
           { status: 502 },
         );

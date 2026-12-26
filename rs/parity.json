@@ -1805,6 +1805,79 @@
       "handback": "the check is a superset"
     },
     {
+      "name": "args: focus --help",
+      "args": [
+        "focus",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a client path of its own"
+    },
+    {
+      "name": "args: focus",
+      "args": [
+        "focus",
+        "1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a client path of its own"
+    },
+    {
+      "name": "args: tab-new --fg",
+      "args": [
+        "tab-new",
+        "--fg",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a tab in front is the JavaScript's"
+    },
+    {
+      "name": "args: tab-new --background",
+      "args": [
+        "tab-new",
+        "--background",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a tab in front is the JavaScript's"
+    },
+    {
+      "name": "args: RECH_BACKGROUND",
+      "args": [
+        "open",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_BACKGROUND": "0"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "a tab in front is the JavaScript's"
+    },
+    {
       "name": "answer: status 3 with both streams",
       "args": [
         "click",
@@ -2108,6 +2181,19 @@
       ]
     },
     {
+      "name": "answer: unknown command, close to one that only the daemon knows",
+      "args": [
+        "focsu"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"Unknown command: focsu\\n\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "answer: unknown command in upper case",
       "args": [
         "SNAPSHOTT"
@@ -2259,7 +2345,7 @@
       ],
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
-        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shots/a.png\",\"missing.png\",\"b c?.txt\"]}}]},\"files\":{\"shots/a.png\":{\"status\":200,\"raw\":\"PNG\"},\"b c?.txt\":{\"status\":200,\"raw\":\"text\\n\"}}}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shots/a.png\",\"missing.png\",\"b c?.txt\",\"shots/a.png\"]}}]},\"files\":{\"shots/a.png\":{\"status\":200,\"raw\":\"PNG\"},\"b c?.txt\":{\"status\":200,\"raw\":\"text\\n\"}}}",
         "PARITY_UMASK": "0"
       },
       "after": [
@@ -2267,6 +2353,165 @@
         "cat .rechrome/.gitignore .rechrome/README.md .rechrome/output/a.png",
         "find .rechrome -type f -perm -002 | sort",
         "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off once is asked for again",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"drop\":true},{\"status\":200,\"raw\":\"yml\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off twice: the click is done, the next file still comes",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"drop\":true}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off twice: a snapshot failed",
+      "args": [
+        "--raw",
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"drop\":true}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download fails with 502 for good: a snapshot failed",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":502,\"raw\":\"no file here\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download fails with 502 for good: the click is done",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":502,\"raw\":\"no file here\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download fails with 503, then comes",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":503,\"raw\":\"no file here\"},{\"status\":200,\"raw\":\"yml\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download is gone (404): the click is done",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":404,\"raw\":\"no file here\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download is gone (404), of a command that failed",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":3,\"stdout\":\"\",\"stderr\":\"no\\n\",\"files\":[\"page.yml\"]}}]},\"files\":{\"page.yml\":{\"status\":404,\"raw\":\"no file here\"}}}"
+      },
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off twice: a file that was asked for",
+      "args": [
+        "eval",
+        "() => 1",
+        "--filename",
+        "x.json"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"drop\":true}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off after a failure keeps its status",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":3,\"stdout\":\"\",\"stderr\":\"no\\n\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"drop\":true}}}"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a download that breaks off in the middle",
+      "args": [
+        "screenshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"\",\"stderr\":\"\",\"files\":[\"a.png\"]}}]},\"files\":{\"a.png\":{\"socketBase64\":\"SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMTAwDQoNClBORw==\"}}}"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
       ]
     },
     {
@@ -4962,6 +5207,42 @@
       ]
     },
     {
+      "name": "r5: a directory where a click's snapshot goes: the click is done, the next file is saved",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"done\\n\",\"stderr\":\"\",\"files\":[\"page.yml\",\"a.png\"]}}]},\"files\":{\"page.yml\":[{\"status\":200,\"raw\":\"yml\"}],\"a.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "setup": [
+        "mkdir -p .rechrome/output/page.yml"
+      ],
+      "after": [
+        "ls -A .rechrome/output",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r5: .rechrome is a file: the click is done",
+      "args": [
+        "click",
+        "e1"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}"
+      },
+      "files": {
+        ".rechrome": "not a directory\n"
+      },
+      "after": [
+        "cat .rechrome",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "r5: a directory where the download goes",
       "args": [
         "screenshot"
@@ -5853,6 +6134,81 @@
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.3.0\",\"protocol\":1}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: an older daemon that soon starts the version of this rech",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1,\"restarts\":\"1.3.0\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: an older daemon that soon starts a newer one",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1,\"restarts\":\"1.4.0\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: an older daemon that soon starts one that is still older",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1,\"restarts\":\"1.2.5\"}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: an older daemon that soon starts nothing readable",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.2.0\",\"protocol\":1,\"restarts\":{\"a\":1}}}]}}"
+      },
+      "after": [
+        "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "r7: a newer daemon that soon starts a newer one still",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_PACKAGE_JSON": "{\"name\":\"rechrome\",\"version\":\"1.3.0\"}",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\",\"version\":\"1.4.0\",\"protocol\":1,\"restarts\":\"1.5.0\"}}]}}"
       },
       "after": [
         "cat <HOME>/.rechrome/version-notices.txt 2>&1 || true",

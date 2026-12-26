@@ -80,6 +80,8 @@ bun i -g rechrome          # or run once with: bunx rechrome <command>
 
 This installs both `rechrome` and `rech`. The CLI prefers [Bun](https://bun.sh/). With only [Node.js](https://nodejs.org/), install with `npm i -g rechrome` and run `rech --version` or `rech --help`. Browser and daemon commands use Bun. The host running `rech serve` also needs Node.js on `PATH` for the bundled Playwright CLI.
 
+With pnpm 10 or later and no Bun, install with `pnpm add -g rechrome --allow-build=rechrome`, so that the launcher can switch to Node.js. Inside a project, pnpm 11 and later need `pnpm add rechrome --allow-build=rechrome` even with Bun.
+
 A global install keeps itself up to date in the background; [Updates](#updates) says how, and how to turn it off.
 
 ### 1. Set up Chrome on this machine
@@ -105,12 +107,13 @@ rech profile               # all Chrome profiles and connection state
 rech open https://example.com
 rech screenshot                              # saved to <project>/.rechrome/output/
 rech tab-list
-rech eval "() => document.title"
+rech eval "() => document.title" --wait none               # a script that only reads: no waiting afterwards
 rech --profile work@example.com open https://example.com   # another registered profile
 rech --isolate open https://accounts.example.com           # throwaway session per command
 rech --isolate=login open https://accounts.example.com     # named isolated session (reused)
 rech --isolate=login fill-secret e12 --from-env PASSWORD
 rech session close login                                   # close it (rech session ls lists open ones)
+rech focus                                                 # bring this session's tab to the front
 rech close                                                 # end this session; its tabs close with it
 rech session prune --idle 2h                               # close sessions unused for 2 hours, with their tabs
 rech session leftovers                                     # tabs rech opened that no session uses any more (--close)
@@ -118,7 +121,10 @@ rech session leftovers                                     # tabs rech opened th
 
 - Any [playwright-cli](https://github.com/snomiao/playwright-cli) command works after `rech` (`rech pw --help` lists them all).
 - When a command or flag clashes with rechrome's own (`status`, `--version`), prefix with `rech pw`, `rech playwright`, or `rech --` to forward verbatim: `rech --version` prints rechrome's version, `rech pw --version` prints playwright-cli's.
+- `eval` and `run-code` wait 1 s for what the script set off, and longer for its requests or a navigation, so that the next command finds the page ready. `--wait none` answers at once.
+- A command that fails exits with 1, also when your script throws.
 - `tabs` and `list` alias `tab-list`. `open`, `goto`, and `tab-new` add `https://` automatically (or `http://` for `localhost`, `127.*`, and `[::1]`).
+- What scripts and agents do stays [in the background](#tabs-in-the-background): your tab stays in front. `--fg` or `rech focus` shows you theirs.
 - Saved files (`screenshot`, `snapshot`, downloads, recordings) land in `<project>/.rechrome/output/`. Each project's `<project>/.rechrome/` folder git-ignores itself.
 
 ## Concepts
@@ -338,7 +344,7 @@ printf '%s\n' "$PW" | rech fill-secret e7 --from-stdin
 - Sources: `--from-env VAR`, `--from-stdin`, `--totp-from-env VAR`, `--totp-from-stdin`, plus `--env-file PATH` (for dotenv files) and `--submit` (press Enter).
 - Base32 TOTP seeds (`SHA1`, 6 digits, 30 s) are computed on the client and never leave it; if fewer than 5 seconds remain in the window, rechrome waits for the next code automatically.
 - `--allow-domain` (repeatable or comma-separated) is verified against the target field's **own frame** in the same handle used to fill, preventing cross-origin iframe tricks or navigation races.
-- Values of 6+ characters are masked as `***` in outputs, logs, and saved text files (passwords for the daemon's lifetime; TOTP codes for 15 minutes).
+- Values of 6+ characters are masked as `***` in outputs, logs, and saved text files (passwords for the daemon's lifetime; TOTP codes for 15 minutes). When the daemon [restarts itself](#updates), your open sessions hand them on to the next one, encrypted and never through a file. If none is open, it waits up to 12 hours for one, and then forgets them. If you restart it yourself, they are forgotten at once.
 - **Snapshot password scrubbing**: whenever a command returns a snapshot, the daemon inspects live `input[type=password]` fields across all frames (plus fields marked as passwords by `autocomplete` or name/id, covering "show password" toggles, and password-like textbox labels) and masks their values. If that check fails, the snapshot is withheld. Works on macOS, Linux, and Windows daemons.
 - **Output redaction**: all command `stdout`/`stderr` runs through built-in secret rules (including `url-secret-param`, `sk-key`, `otp-code`) unless `RECH_REDACT=0`.
 - **Limits**: snapshot masking stops accidental leaks, not someone with `--eval` or `run-code` deliberately reading a field back. Snapshot files are scrubbed immediately after creation (downloads wait for scrubbing). A page script replacing a neutrally labeled password field in the tiny window between snapshot and read can still slip past.
@@ -352,12 +358,12 @@ printf '%s\n' "$PW" | rech fill-secret e7 --from-stdin
 | `rech read-cookie <name> <domain> --allow-domain <glob> \| <cmd>` | Pipe a cookie (including `HttpOnly` cookies via `context.cookies()`) into `<cmd>`. Pipe-only stdout, never logged, masked afterwards. Scoped gate: `--read-cookies`. |
 | `rech read-headers --allow-domain <glob>... [--seconds N] [--goto <url>]` | Capture response status codes and headers (no bodies) for `1`–`50` seconds (default `5`) into a redacted JSON file in `<project>/.rechrome/output/`. Credential headers (`cookie`, `set-cookie`, `authorization`, `*-token`, `*-secret`, `*-api-key`, etc.) and URL query/fragment/userinfo values are `<redacted>`. Scoped gate: `--read-headers`. |
 
-Example:
+Example. The value is read first, because a pipe starts the next command even when the read fails, and that one could then store an empty value:
 
 ```bash
-rech read-secret e12 --allow-domain api.example.com | vault-put my-app/signing-secret
-rech read-storage local appConfig teams.T0123.token --allow-domain app.example.com | auth-cli import
-rech read-cookie session_id chat.example.com --allow-domain chat.example.com | auth-cli cookie
+v=$(rech read-secret e12 --allow-domain api.example.com) && printf %s "$v" | vault-put my-app/signing-secret
+v=$(rech read-storage local appConfig teams.T0123.token --allow-domain app.example.com) && printf %s "$v" | auth-cli import
+v=$(rech read-cookie session_id chat.example.com --allow-domain chat.example.com) && printf %s "$v" | auth-cli cookie
 rech read-headers --allow-domain app.example.com --seconds 10 --goto https://app.example.com/
 ```
 
@@ -404,7 +410,9 @@ rech drop e17 ./a.png --force              # drop on the target itself even if t
 
 ### Downloading files
 
-Files a page downloads land on the **client** in `<project>/.rechrome/output/`. The host stages each file privately, serves it once, and deletes it (unfetched downloads expire after **10 minutes**). Downloads are logged on the host with filename, size, and SHA-256. Keep a host copy per listener with `rech listener set <listener> --keep-downloads`. Downloads finishing after a command returns are handed over by the next command on that tab.
+Files a page downloads land on the **client** in `<project>/.rechrome/output/`. The host stages each file privately and deletes it 30 seconds after it was fetched (unfetched downloads expire after **10 minutes**). Downloads are logged on the host with filename, size, and SHA-256. Keep a host copy per listener with `rech listener set <listener> --keep-downloads`. Downloads finishing after a command returns are handed over by the next command on that tab.
+
+**Not in your own Chrome yet**: in a session that goes through the extension, a file that a page downloads stays in Chrome's download folder on the host, and rech doesn't hear about it ([#200](https://github.com/snomiao/rechrome/issues/200)).
 
 ### Recording the tab: `rech record`
 
@@ -471,7 +479,7 @@ rechrome updates itself. Other machines and agents drive your signed-in Chrome t
 
 - **A global install** (`bun i -g`, `npm i -g`, `pnpm add -g`) asks the npm registry for a newer version at most once a day, in the background, and installs it with the package manager that installed it. The new version runs from the next start. It only installs where you can write; anywhere else it tells you the command instead.
 - **What you see:** once per check, after a command's own output, on stderr and only at a terminal: `rechrome 1.62.0 is available (this is 1.61.0). Update: bun add -g rechrome@latest`, or `rechrome 1.62.0 is installed; it runs from the next start (this is 1.61.0).`
-- **The daemon** (`rech serve`) checks the same way and writes each notice once to its log (`~/.rechrome/logs/`). It goes on running its version, and your sessions, until it is restarted (`oxmgr restart rechrome`, which leaves Chrome alone).
+- **The daemon** (`rech serve`) checks the same way and writes each notice once to its log (`~/.rechrome/logs/`). On macOS and Linux, a daemon that `rech setup` or a LaunchAgent runs also restarts into the installed version by itself. It first starts the new version in an empty folder and has it run a command; if that fails, it goes on as it is and says why in its log. Then it waits for a moment without use: no command, recording or audio running, and none sent for 5 seconds from this machine and 2 minutes from others. It also waits while the next daemon would lack something: a page's download was not fetched yet, the tabs of a lost session are about to close, or a secret was typed or read in a session that is still open, and all open sessions are from before 1.65.0, which can't hand it on. If it masks a secret and no session is open at all, it waits up to 12 hours for one. Your sessions and Chrome live on, and a command from this machine that arrives in between waits the few seconds. One from another machine fails then: send it again. If a day passes without such a moment, the log says what is in the way. With pnpm, run `rech setup` again after an update: each version has a folder of its own there, and the daemon doesn't see the new one. On Windows, or with `RECHROME_UPDATES=notify` in `~/.env.local` when it starts, it goes on running its version until you restart it: `oxmgr restart rechrome`.
 - **A project's own copy** (a dependency in its `package.json`, `npx`, `bunx`, a checkout) is never touched and says nothing: the project's lockfile decides.
 
 - **The directory you run it in** never decides where an update comes from or what installs it. Registry, proxy, certificate and package manager settings count when they are your own (your shell, `~/.npmrc`), not when a `.env`, `.env.local` or a project's `.npmrc` sets them, `~/.env.local` included. A private registry works too: when your `~/.npmrc` takes its token from your shell (`_authToken=${NPM_TOKEN}`), the install gets that variable, with your shell's value. When a `.env` or `.env.local` there sets that token too, the install goes on without it, and a failed update names the variable and the file: the public registry doesn't need it, a private one refuses the install.
@@ -492,7 +500,7 @@ rech upgrade --to 1.62.0   # a version or a dist-tag
 
 Each rech, daemon and bridge says which rechrome it runs and which protocol it speaks in the first message of every connection: a command's request and the daemon's answer, `/ping`, the WebRTC hello and the encrypted channel's first frame, the settings API. The share and settings pages say their protocol only (the site serves them; they have no release version). A side from before this says nothing and works as before.
 
-- **A command whose daemon runs another version** says so once, on stderr, with what to do. Right after an update that is usually `[rech] this machine's rech daemon runs rechrome 1.61.0, older than this rech (1.62.0). Restart it to run the version installed here: oxmgr restart rechrome (Chrome is not touched).` A host on another machine: `Ask its owner to update it`; a daemon newer than this rech: `Update this rech: rech upgrade`. What was said is kept in `~/.rechrome/version-notices.txt`. The daemon's log says it too, once, when a newer rech talks to it.
+- **A command whose daemon runs another version** says so once, on stderr, with what to do, unless the daemon is about to start that version by itself (above). On this machine: `[rech] this machine's rech daemon runs rechrome 1.61.0, older than this rech (1.62.0). Restart it to run the version installed here: oxmgr restart rechrome (Chrome is not touched).` A host on another machine: `Ask its owner to update it`; a daemon newer than this rech: `Update this rech: rech upgrade`. What was said is kept in `~/.rechrome/version-notices.txt`. The daemon's log says it too, once, when a newer rech talks to it.
 - **Where peers are listed**, each one's version is shown, marked `(older)` when older than this rech: `rech status` (the daemon), `rech session ls` (the rech that drove each session), `rech share devices <share>` (each device's last), and in the settings window and page (Sessions, a share's devices, and the page's Machines list, against your newest machine).
 - **A background helper that speaks another protocol** (one started by another rech version) is not used: a WebRTC bridge is started anew, commands skip the client daemon and go direct, and the old helper exits once idle.
 - **A signal server can refuse old rechrome:** `rech signal serve --min-version 1.62.0` (or `RECH_SIGNAL_MIN_VERSION`), or the `MIN_VERSION` variable of the Cloudflare Worker. Unset, it admits everyone as before. Set, it closes a hello from an older rechrome, or one that doesn't say, with code 4426 and how to update. The share and settings pages (served by the site, with no release version of their own) and a checkout's `0.0.0-…` build are let through. A version check guards against copies that are out of date, not against attackers: it never replaces the share's secret. See [docs/signal-selfhost.md](docs/signal-selfhost.md#protocol-rech-signal-1).
@@ -505,11 +513,21 @@ Each rech, daemon and bridge says which rechrome it runs and which protocol it s
 - Note that an isolated session is still a tab group inside the same Chrome profile (sharing cookies and logins), so scoped listeners still enforce command restrictions there.
 - **Ending a session closes its tabs.** `rech close`, `rech session close`, `rech session prune`, the idle reaper and a revoked share each close the tabs that session opened; tabs in other sessions and your own tabs are never touched, not even one you dragged into the session's tab group or opened by clicking a link on its page (telling them apart needs `RECH_TAB_GRACE` above 0). `rech close` exits with 3 when a tab it should have closed is still open; with nothing to close it exits 0. `rech close --keep-tabs` leaves them open (so does `rech detach`), or exits with 3 when the session was lost before and the extension will still close them. On Windows and Linux, where closing Chrome's last window quits it, the session's last tab stays on `about:blank` unless another session holds a Chrome window open (`RECH_CLOSE_TABS`).
 - **Lost sessions.** A session can also end without a close: its process was killed, the extension was reloaded, or Chrome stopped the extension's worker. Its tabs then wait 2 minutes (`RECH_TAB_GRACE`) in a grey tab group named "closing", and the extension closes them, even with no daemon running. `rech open` in the same session takes them back; without an address it stays on the page it was on. A tab you are looking at, or have DevTools open on, waits until you leave it. To keep one, drag it out of the group, type in it, or go to another page in it. `rech close` during that time says when they close, and exits 0; the next `rech open` then starts without them. The daemon's log says why each session ended.
-- **Tabs left behind.** `rech session leftovers` lists the tabs in a profile that rech opened and no session uses, such as those from before lost sessions were cleaned up. `rech session leftovers --close` closes them, except one that is in front of you or open in DevTools, or that you turned to in the meantime. It also leaves alone the tabs of a session that was just lost, which can still take them back (see above). `rech session leftovers 123,456 --close` closes just those. A tab counts only when its history starts with rech's own connect page, so one that a session opened with `tab-new` looks like your own and is not listed; nor is one from before rechrome 1.36 or from 1.39.0, which looks like plain Playwright's. Addresses are shown without their parameter values. Only this computer's own link can use it.
+- **Tabs left behind.** `rech session leftovers` lists the tabs in a profile that rech opened and no session uses, such as those from before lost sessions were cleaned up. `rech session leftovers --close` closes them, except one that is in front of you or open in DevTools, or that you turned to in the meantime. It also leaves alone the tabs of a session that was just lost, which can still take them back (see above). `rech session leftovers 123,456 --close` closes just those. A tab counts only when its history starts with a page of rech's own extension, so one that a session opened with `tab-new` looks like your own and is not listed; nor is one from before rechrome 1.36 or from 1.39.0, which looks like plain Playwright's. Addresses are shown without their parameter values. Only this computer's own link can use it.
 - Both need extension 0.2.4 or later: after an update, run `rech setup`, which copies the new extension to `~/.rechrome/extension`, then press Reload at `chrome://extensions` in each profile, even if it already shows the new version there: Chrome keeps running the old one until then, also after a restart. With an older one, `rech close` works as before. Pressing Reload ends the sessions open in that profile.
 - Before going back to rechrome 1.63.3 or older, close your sessions: with extension 0.2.4, `rech close --keep-tabs` of those versions looks like a lost session, and its tabs close after 2 minutes. To keep them, drag them out of the "closing" group.
 - **Idle sessions**: bare `--isolate` sessions are closed after 15 minutes without a command; other sessions stay until closed unless the daemon sets `RECH_SESSION_TTL` (e.g. `24h`). An idle close leaves a tab you are looking at (the active tab of a window on screen) and tries again later. `rech session prune [--idle <duration>] [--dry-run]` closes this link's sessions unused for that long (default `1h`).
 - Share devices get sessions namespaced by share and device; `rech session ls` lists sessions for the current link.
+
+### Tabs in the background
+
+A session leaves alone what you are looking at. Its tabs open behind yours, and nothing it does brings one to the front: not `tab-new` or `tab-select`, not a script that calls `page.bringToFront()`. Pages work the same there: clicks, typing, screenshots and recordings need no tab in front.
+
+- **To see a tab**, run `rech focus`, or `rech focus 2` for the tab with that number in `rech tab-list`. `open`, `goto`, `tab-new` and `tab-select` also take `--fg`, which does it right away. If you are watching a page of the session and it opens a new tab, you go along.
+- **At a terminal** on the computer Chrome runs on, `open`, `tab-new` and `tab-select` show their tab as before: you typed the command. `--bg` keeps it in the background. Scripts, AI agents and other computers get `--bg` by themselves. `RECH_BACKGROUND=1` makes it the default everywhere, `RECH_BACKGROUND=0` nowhere.
+- **Only the first session in a Chrome profile brings Chrome to the front**, with rech's connect page. The extension puts your tab back at once, but if you were in another app, Chrome stays in front of it. That session also gives the extension a link to the daemon on this computer. Later sessions open over the link, without the connect page and without starting Chrome. When the profile isn't open, Chrome loads it without a window, and the session's window opens behind yours. Two things come back only when Chrome itself opens the window: pinned tabs (unless you have Chrome continue where you left off) and, after a crash, the offer to restore your tabs. Then the session starts Chrome in front, like the first one. After a crash, that is a window of your own with the offer in it, and the session opens behind. `rech status` lists the profiles that have a link. It comes back by itself after Chrome, the extension or the daemon was restarted.
+- **Chrome also comes to the front** when a page opens a new tab or window by itself, from a link or for a sign-in (you get your tab back; a separate window stays in front). On Linux it also does when it isn't running at all, and on Linux and Windows when a profile that wasn't open brings back your tabs from last time.
+- It needs extension 0.2.6 or later: after an update, run `rech setup`, then press Reload at `chrome://extensions` in each profile. With 0.2.5, every new session brings Chrome to the front, and you get your tab back. With an older one, a new session takes the front, and everything after that stays in the background. On macOS, the daemon also has to be allowed to read Chrome's folder ([Full Disk Access](docs/macos-daemon.md)), or every session starts with the connect page.
 
 ## Configuration
 
@@ -518,7 +536,7 @@ Each rech, daemon and bridge says which rechrome it runs and which protocol it s
 | Path | Contents |
 |---|---|
 | `<project>/.rechrome/` | Project `.env.local` (`RECHROME_URL`, mode `0600`) and `output/` (screenshots, snapshots, downloads, recordings). Git-ignores itself. |
-| `~/.rechrome/` | `profiles.yaml` (auto-migrates `profiles.json`), `listeners.json` (`0600`), `shares.json` (`0600`), `admin.json` (`0600`), `saved-links.json`, `.env.local` (written by `rech connect --global`), `extension/`, `profiles/` (managed QA profiles), `bridges/`, `webrtc/`, `logs/`, `audit.jsonl` (the [audit trail](#audit)), `version-notices.txt` ([versions](#versions-between-machines) already named) |
+| `~/.rechrome/` | `profiles.yaml` (auto-migrates `profiles.json`), `listeners.json` (`0600`), `shares.json` (`0600`), `admin.json` (`0600`), `saved-links.json`, `extension-link.json` (`0600`: the port of the [link to the extension](#tabs-in-the-background)), `.env.local` (written by `rech connect --global`), `extension/`, `profiles/` (managed QA profiles), `bridges/`, `webrtc/`, `logs/`, `audit.jsonl` (the [audit trail](#audit)), `version-notices.txt` ([versions](#versions-between-machines) already named) |
 
 ### `RECHROME_URL` lookup and syntax
 
@@ -544,6 +562,7 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `13776` | Default for `rech setup --prefix <path>` (management port + 1) |
 | `13777+` | Auto-assigned for new share and admin HTTP listeners (skips active and up to 32 retired ports) |
 | `8787` | `rech signal serve` default port |
+| one of `20000`–`31999` | The extension's [link to the daemon](#tabs-in-the-background), on `127.0.0.1` only. Picked at the first start and kept |
 
 ### Environment variables
 
@@ -552,6 +571,8 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `RECHROME_URL` | Connection URL (`http(s)://…#key=…` or `#rech1_…`; accepts `?profile=`, `?extension_id=`, `?token=`, `?user_data_dir=`) | Generated `127.0.0.1:13775` on `serve` |
 | `RECHROME_PROFILE` | Default profile selector (`--profile` overrides it; ignored by `status`/`profile`) | — |
 | `RECH_IDENTITY` | Session bucket mode: `worktree` \| `branch` \| `cwd` | `worktree` |
+| `RECH_BACKGROUND` | Whether commands leave the tab you look at in front: `1` always, `0` never (`--fg`, `--bg` override it) | Yes, except at a terminal ([details](#tabs-in-the-background)) |
+| `RECH_LINK_PORT` | Port of the extension's link to the daemon. `off`: every session starts through the connect page, in front ([details](#tabs-in-the-background)) | A free one, kept |
 | `RECH_TOKEN` | Extension auth token for `rech setup` (`--token` overrides) | Auto-read from Chrome |
 | `RECH_SETUP_AGENT` | Setup guidance hint: `codex` \| `claude` \| `none` | Auto-detected |
 | `RECHROME_UPDATES` | [Updates](#updates): `auto` installs them for a global install \| `notify` only tells \| `off` | `auto` |

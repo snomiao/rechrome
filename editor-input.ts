@@ -18,10 +18,11 @@ export function sessionArgs(argv: readonly string[]) {
 }
 
 // Options, read as the CLI's own parser reads them (minimist.ts in the fork's cli-client). These take no
-// value: `booleanOptions` in its help.json and program.ts, and rech's own `close --keep-tabs`.
+// value: `booleanOptions` in its help.json and program.ts, and rech's own `close --keep-tabs`, `--fg` and `--bg`.
 // editor-input.test.ts compares the list with the CLI's.
 export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["headed", "persistent", "submit", "boxes", "clear", "full-page", "httpOnly", "secure", "static",
-  "with-deps", "dry-run", "list", "force", "only-shell", "no-shell", "annotate", "kill", "hide", "all", "help", "json", "raw", "version", "keep-tabs"]);
+  "with-deps", "dry-run", "list", "force", "only-shell", "no-shell", "annotate", "kill", "hide", "all", "help", "json", "raw", "version", "keep-tabs",
+  "fg", "foreground", "bg", "background"]);
 
 /** Whether the CLI takes `next` for the value of `option`. */
 function takesNext(option: string, next: string | undefined): boolean {
@@ -69,10 +70,11 @@ export function unreadableSession(argv: readonly string[]): boolean {
 
 // The commands rech itself acts on by their first word, with the options they have; true: with a value.
 const GLOBAL_OPTIONS = { raw: false, json: false };
+const TAB_OPTIONS = { ...GLOBAL_OPTIONS, fg: false, foreground: false, bg: false, background: false };
 const MOVES: Record<string, Record<string, boolean>> = {
-  open: { ...GLOBAL_OPTIONS, headed: false, persistent: false, browser: true, config: true, profile: true, wait: true, timeout: true },
-  goto: { ...GLOBAL_OPTIONS, wait: true, timeout: true },
-  "tab-new": GLOBAL_OPTIONS, tabs: GLOBAL_OPTIONS,
+  open: { ...TAB_OPTIONS, headed: false, persistent: false, browser: true, config: true, profile: true, wait: true, timeout: true },
+  goto: { ...TAB_OPTIONS, wait: true, timeout: true },
+  "tab-new": TAB_OPTIONS, "tab-select": TAB_OPTIONS, tabs: GLOBAL_OPTIONS, focus: GLOBAL_OPTIONS,
   close: { ...GLOBAL_OPTIONS, "keep-tabs": false },
 };
 
@@ -137,6 +139,26 @@ export function withoutOpenOptions(argv: readonly string[]): { args: string[]; d
   return { args, dropped };
 }
 
+// The commands whose point is the file they write.
+const FILE_COMMANDS = new Set(["screenshot", "snapshot", "pdf", "record", "read-headers", "state-save", "tracing-stop", "video-stop"]);
+/** Whether a command failed when its file didn't arrive. After any other (`click`, `open`) the action is done, whatever became of the snapshot. */
+export const wantsFile = (argv: readonly string[]): boolean => FILE_COMMANDS.has(commandWordFirst(sessionArgs(argv).args)[0]!) || argv.some(a => a === "--filename" || a.startsWith("--filename="));
+
+const FRONT_FLAGS: Record<string, boolean> = { "--fg": true, "--foreground": true, "--bg": false, "--background": false };
+
+/**
+ * Takes `--fg` and `--bg` out of a command that can put a tab in front of the user. They are rech's own,
+ * the CLI knows neither. `foreground` stays undefined when the caller didn't say; the last one counts.
+ */
+export function takeForeground(argv: readonly string[]): { args: string[]; foreground?: boolean } {
+  const command = commandWordFirst(sessionArgs(argv).args)[0];
+  if (!["open", "goto", "tab-new", "tab-select"].includes(command!)) return { args: [...argv] };
+  const literal = argv.includes("--") ? argv.indexOf("--") : argv.length;
+  const isFlag = (a: string, i: number) => i < literal && Object.hasOwn(FRONT_FLAGS, a);
+  const last = argv.filter(isFlag).at(-1);
+  return { args: argv.filter((a, i) => !isFlag(a, i)), ...(last ? { foreground: FRONT_FLAGS[last] } : {}) };
+}
+
 /** The index of a command's first operand (the address of `open`), skipping options and their values. */
 export function operandIndex(argv: readonly string[]): number {
   return wordIndex(argv, 1);
@@ -179,7 +201,7 @@ const scopedOptions: Record<string, {booleans?: string[]; strings?: string[]}> =
   "fill-secret":{booleans:["submit","totp"],strings:["allow-domain"]},
   "read-secret":{strings:["allow-domain"]}, "read-cookie":{strings:["allow-domain"]},
   "read-storage":{strings:["allow-domain","goto"]}, "read-headers":{strings:["allow-domain","seconds","goto"]},
-  network:{booleans:["json"]}, close:{booleans:["keep-tabs"]}, record:{strings:["seconds","max-seconds","fps","quality","filename","format"]},
+  network:{booleans:["json"]}, close:{booleans:["keep-tabs"]}, eval:{strings:["wait"]}, record:{strings:["seconds","max-seconds","fps","quality","filename","format"]},
 };
 const internal = new Set(["record","upload","fill-secret","read-secret","read-cookie","read-storage","read-headers","network"]);
 

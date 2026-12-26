@@ -79,7 +79,7 @@ for (let i = 0; i < 500; i++) {
     args.some(a => a === "--isolate" || a === "--isolated") ? "random" : (() => { try { return applyIsolateArg(args); } catch (e) { return { error: (e as Error).message }; } })()]);
 }
 // Options in front of the command word, which moves only when it is certain (commandFirst).
-const LINE = ["open", "close", "goto", "type", "list", "tabs", "a", "x.com", "true", "false", "--raw", "--json", "--headed", "--no-headed", "--no-raw", "--no-", "--submit", "--all", "--help", "-h", "-v", "--keep-tabs", "--browser", "--browser=b", "--raw=1", "--wait", "--timeout", "--unknown", "-s", "-s=a", "--session", "--session=a", "-x", "-", "--", "---x"];
+const LINE = ["open", "close", "goto", "tab-new", "tab-select", "focus", "type", "list", "tabs", "a", "x.com", "true", "false", "--raw", "--json", "--headed", "--no-headed", "--no-raw", "--no-", "--submit", "--all", "--help", "-h", "-v", "--keep-tabs", "--fg", "--foreground", "--bg", "--background", "--browser", "--browser=b", "--raw=1", "--wait", "--timeout", "--unknown", "-s", "-s=a", "--session", "--session=a", "-x", "-", "--", "---x"];
 for (let i = 0; i < 1500; i++) {
   const args = Array.from({ length: 1 + Math.floor(rand() * 6) }, () => pick(LINE));
   add("command", [args, normalizeCommandArgs(args), operandIndex(args)]);

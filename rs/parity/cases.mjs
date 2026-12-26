@@ -197,6 +197,11 @@ back("args: a rech command", "rech's own commands are not ported", ["Listener"])
 for (const special of ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "drop", "record"])
   back(`args: ${special} --help`, "a client path of its own", [special, "--help"]);
 back("args: a special word anywhere", "the check is a superset", ["click", "upload"]);
+back("args: focus --help", "a client path of its own", ["focus", "--help"]);
+back("args: focus", "a client path of its own", ["focus", "1"]);
+for (const flag of ["--fg", "--background"])
+  back(`args: tab-new ${flag}`, "a tab in front is the JavaScript's", ["tab-new", flag, "example.org"]);
+back("args: RECH_BACKGROUND", "a tab in front is the JavaScript's", ["open", "example.org"], { env: { RECH_BACKGROUND: "0" } });
 
 // ---- the daemon's answer ---------------------------------------------------------------
 const withStub = (run, files) => ({ env: { PARITY_STUB: stub(run, files) } });
@@ -219,6 +224,7 @@ const usage = "Unknown command: clik\n\nUsage: playwright-cli <command>\n  click
 native("answer: an unknown command gets the hint", ["clik", "e1"], withStub({ "*": [ok("", usage, 1)] }));
 native("answer: unknown command, status 256 exits 0", ["clik"], withStub({ "*": [ok(usage, "", 256)] }));
 native("answer: unknown command, no close match", ["zzzzzzzz"], withStub({ "*": [ok("", "Unknown command: zzzzzzzz\n", 2)] }));
+native("answer: unknown command, close to one that only the daemon knows", ["focsu"], withStub({ "*": [ok("", "Unknown command: focsu\n", 1)] }));
 native("answer: unknown command in upper case", ["SNAPSHOTT"], withStub({ "*": [ok("", "Unknown command: SNAPSHOTT\n  snapshot  x\n", 1)] }));
 native("answer: unknown command, non-ASCII", ["Klick"], { ...BYTES, ...withStub({ "*": [ok("", "Unknown command: Klick\n  click  x\n", 1)] }) });
 native("answer: unknown command through pw keeps the output", ["pw", "clik"], withStub({ "*": [ok("", usage, 1)] }));
@@ -232,10 +238,27 @@ native("answer: extension timeout, then it works", ["-s=s1", "open", "x.com"], w
 native("answer: extension timeout with a token", ["snapshot"], { env: { PARITY_URL: `http://127.0.0.1:{port}/?profile=p1#key=${KEY}&token=tok`, PARITY_STUB: stub({ "*": [ok("", timeout, 1)] }) } });
 native("answer: extension timeout, reload hint", ["snapshot"], withStub({ "*": [ok("", "Extension connection timeout; reload the Playwright extension\n", 1)] }));
 native("answer: downloads", ["screenshot"], {
-  ...withStub({ "*": [ok("saved\n", "", 0, { files: ["shots/a.png", "missing.png", "b c?.txt"] })] }, { "shots/a.png": { status: 200, raw: "PNG" }, "b c?.txt": { status: 200, raw: "text\n" } }),
+  ...withStub({ "*": [ok("saved\n", "", 0, { files: ["shots/a.png", "missing.png", "b c?.txt", "shots/a.png"] })] }, { "shots/a.png": { status: 200, raw: "PNG" }, "b c?.txt": { status: 200, raw: "text\n" } }),
   after: ["ls -A .rechrome .rechrome/output", "cat .rechrome/.gitignore .rechrome/README.md .rechrome/output/a.png", "find .rechrome -type f -perm -002 | sort"],
 });
 cases[cases.length - 1].env.PARITY_UMASK = "0";
+// bun asks once more by itself when a connection it kept breaks, so how often each side asks is not compared.
+const broken = (name, args, opts) => { native(name, args, opts); cases[cases.length - 1].after.splice(-1, 1, LOG_U); };
+const png = { status: 200, raw: "PNG" }, drop = { drop: true };
+const snapshotOf = (...reply) => withStub({ "*": [ok("done\n", "", 0, { files: ["page.yml", "a.png"] })] }, { "page.yml": reply, "a.png": png });
+broken("answer: a download that breaks off once is asked for again", ["click", "e1"], { ...snapshotOf(drop, { status: 200, raw: "yml" }), after: ["ls -A .rechrome/output"] });
+broken("answer: a download that breaks off twice: the click is done, the next file still comes", ["click", "e1"], { ...snapshotOf(drop), after: ["ls -A .rechrome/output"] });
+broken("answer: a download that breaks off twice: a snapshot failed", ["--raw", "snapshot"], { ...snapshotOf(drop), after: ["ls -A .rechrome/output"] });
+// An answer that isn't the file: asked for once more when it may pass (5xx), and never without a word.
+const status = (code) => ({ status: code, raw: "no file here" }), saved = { after: ["ls -A .rechrome/output"] };
+native("answer: a download fails with 502 for good: a snapshot failed", ["snapshot"], { ...snapshotOf(status(502)), ...saved });
+native("answer: a download fails with 502 for good: the click is done", ["click", "e1"], { ...snapshotOf(status(502)), ...saved });
+native("answer: a download fails with 503, then comes", ["snapshot"], { ...snapshotOf(status(503), { status: 200, raw: "yml" }), ...saved });
+native("answer: a download is gone (404): the click is done", ["click", "e1"], { ...snapshotOf(status(404)), ...saved });
+native("answer: a download is gone (404), of a command that failed", ["snapshot"], { ...withStub({ "*": [ok("", "no\n", 3, { files: ["page.yml"] })] }, { "page.yml": status(404) }), ...saved });
+broken("answer: a download that breaks off twice: a file that was asked for", ["eval", "() => 1", "--filename", "x.json"], snapshotOf(drop));
+broken("answer: a download that breaks off after a failure keeps its status", ["screenshot"], withStub({ "*": [ok("", "no\n", 3, { files: ["a.png"] })] }, { "a.png": drop }));
+broken("answer: a download that breaks off in the middle", ["screenshot"], withStub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { socketBase64: Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nPNG").toString("base64") } }));
 const chart = "chart-📈.png";
 native("answer: downloads a screenshot with a supplementary Unicode character in its name", ["screenshot", "--filename=" + chart], {
   ...withStub({ "*": [ok("saved\n", "", 0, { files: [chart] })] }, { [chart]: { status: 200, raw: "PNG" } }),
@@ -592,8 +615,10 @@ native("r5: stdout's reader gone after 5 bytes of 300 KB, with a download", ["sc
   setup: ["node gen-big.mjs > <ROOT>/big-stub.json"],
   after: OUT,
 });
-// 2. This machine cannot save a download: rechrome.ts names the failure's code and
-// exits 1 (it crashed with bun's report before); the binary says the same.
+// 2. This machine cannot save a download: rechrome.ts names the failure's code, and
+// exits 1 when the file was the point of the command; the binary says the same.
+native("r5: a directory where a click's snapshot goes: the click is done, the next file is saved", ["click", "e1"], { ...snapshotOf({ status: 200, raw: "yml" }), setup: ["mkdir -p .rechrome/output/page.yml"], ...saved });
+native("r5: .rechrome is a file: the click is done", ["click", "e1"], { ...shotStub(), files: { ".rechrome": "not a directory\n" }, after: ["cat .rechrome"] });
 native("r5: a directory where the download goes", ["screenshot"], { ...withStub({ "*": [ok("", "", 0, { files: ["a.png"] })] }, { "a.png": { status: 200, raw: "new" } }), setup: ["mkdir -p .rechrome/output/a.png"], after: ["ls -A .rechrome/output/a.png 2>&1 || true"] });
 native("r5: a directory where the second download goes", ["screenshot"], { ...withStub({ "*": [ok("saved\n", "", 3, { files: ["a.png", "b.png"] })] }, { "a.png": { status: 200, raw: "A" }, "b.png": { status: 200, raw: "B" } }), setup: ["mkdir -p .rechrome/output/b.png"], after: ["ls -A .rechrome/output 2>&1 || true"] });
 // On Windows a file there that is hidden, a system file or a read-only one: bun
@@ -711,6 +736,9 @@ native("r7: a newer daemon is named, with what to do", ["click", "e1"], versione
 native("r7: a daemon on another protocol", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("2.0.0", 2))] }));
 native("r7: a pre-release daemon", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.3.0-rc.1"))] }));
 native("r7: the same version says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, at("1.3.0"))] }));
+for (const [label, restarts] of [["the version of this rech", "1.3.0"], ["a newer one", "1.4.0"], ["one that is still older", "1.2.5"], ["nothing readable", { a: 1 }]])
+  native(`r7: an older daemon that soon starts ${label}`, ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, { ...at("1.2.0"), restarts })] }));
+native("r7: a newer daemon that soon starts a newer one still", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, { ...at("1.4.0"), restarts: "1.5.0" })] }));
 native("r7: a daemon that doesn't say says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n")] }));
 native("r7: a checkout's rech says nothing", ["snapshot"], versioned("0.0.0-semantically-released", { "*": [ok("ok\n", "", 0, at("1.2.0"))] }));
 native("r7: an unknown version says nothing", ["snapshot"], versioned("1.3.0", { "*": [ok("ok\n", "", 0, { version: "1.2.0 <b>", protocol: "1" })] }));

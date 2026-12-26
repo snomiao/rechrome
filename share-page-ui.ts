@@ -254,16 +254,21 @@ async function dropped(reason: string) {
   d.live = false;
   setText("conn", "Connection lost; reconnecting…");
   busy(`${reason} Reconnecting…`, "running");
-  for (const wait of [1000, 3000, 8000]) {
+  let why = "Press Reconnect to try again.";
+  // The host's daemon says goodbye before it restarts into an update, and is back within seconds.
+  for (const wait of [1000, 3000, 8000, 20_000]) {
     await new Promise(r => setTimeout(r, wait));
     if (gen !== generation) return;
     try { await d.client.connect(); if (gen !== generation) return; d.live = true; setText("conn", CONNECTED); busy("Reconnected. Ready."); return; }
-    catch (error) { if (error instanceof ConnectError && error.code === "offline") { busy(`Disconnected: ${error.message}`, "failed"); break; } }
+    catch (error) {
+      if (gen !== generation) return;
+      if (error instanceof ConnectError && error.code === "offline") busy(`${why = error.message} Trying again…`, "running");
+    }
   }
   if (gen !== generation) return;
   setText("conn", "Not connected");
   show("reconnect");
-  if (!$("busy").classList.contains("failed")) busy("Disconnected. Press Reconnect to try again.", "failed");
+  busy(`Disconnected. ${why}`, "failed");
 }
 
 function disconnect() {

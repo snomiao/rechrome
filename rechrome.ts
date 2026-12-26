@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { commandFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs } from "./editor-input.ts";
+import { commandFirst, commandWordFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs, takeForeground, wantsFile } from "./editor-input.ts";
 import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
@@ -15,7 +15,7 @@ import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAG
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
 import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
-import { parseDurationMs } from "./session-tabs.ts";
+import { FOCUS_USAGE, parseDurationMs, parseFocusArgs } from "./session-tabs.ts";
 import { createHash, randomBytes } from "crypto";
 import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
@@ -25,7 +25,7 @@ import { pathToFileURL } from "url";
 import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
-import { installEnv, isDeprecatedPm2Fallback, listsProcess, oxmgrInstallCommand, ownOptions, pickDaemonManager, PM2_DEPRECATION, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
+import { installEnv, isDeprecatedPm2Fallback, launchdArguments, launchdJob, listsProcess, oxmgrInstallCommand, ownOptions, pickDaemonManager, PM2_DEPRECATION, startsAgain, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
 import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
@@ -63,6 +63,40 @@ export const LOG_DIR = join(RECH_DIR, "logs");
 // Before the rename, logs and daemon output lived in <install dir>/.rech.
 export const LEGACY_RECH_DIR = join(import.meta.dir, ".rech");
 const TOKENS_FILE = join(RECH_DIR, "profiles.yaml");
+
+/**
+ * There while the daemon restarts itself (serve.ts restartWhenQuiet): commands then wait for it instead of failing. In
+ * it, the daemon tells the next one what it knows.
+ */
+const RESTART_NOTE = join(RECH_DIR, "restarting");
+/** Longer than a start takes on a busy computer. After that, somebody has to look at the daemon. */
+const RESTART_MS = 45_000;
+export const noteRestart = (known: object): void => writeFileSync(RESTART_NOTE, JSON.stringify(known), { mode: 0o600 });
+export function restartNote(): unknown {
+  // An old one is of a daemon that never came back, and others may have run since.
+  try { if (Date.now() - statSync(RESTART_NOTE).mtimeMs < 10 * 60_000) return JSON.parse(readFileSync(RESTART_NOTE, "utf8")); } catch { /* there is none */ }
+}
+export function endRestart(): void {
+  try { unlinkSync(RESTART_NOTE); } catch { /* there is none */ }
+}
+/** Before a request to a daemon at `host`: waits while this machine's daemon restarts. Returns whether it did. */
+export async function waitForRestart(host: string): Promise<boolean> {
+  if (!isLoopback(host.replace(/^\[|\]$/g, "")) && host !== "localhost") return false;
+  const isOn = () => { try { return Date.now() - statSync(RESTART_NOTE).mtimeMs < RESTART_MS; } catch { return false; } };
+  let waited = 0;
+  for (; isOn(); waited++) {
+    if (waited === 30) console.error("[rech] waiting for this machine's daemon, which is restarting");
+    await Bun.sleep(100);
+  }
+  return waited > 0;
+}
+
+/** Whether nothing has run, as the daemon was in its last moment (it says so) or gone (the helper then answers with a 502). */
+export async function wasRefused(answer: Response | (Error & { code?: string })): Promise<boolean> {
+  if (!(answer instanceof Response)) return ["ConnectionRefused", "ECONNREFUSED"].includes(answer.code ?? ""); // before and since Bun 1.4
+  if (answer.status === 502) return (await answer.clone().text()).includes("ECONNREFUSED");
+  return answer.status === 503 && (await answer.clone().json().catch(() => undefined))?.restarting === true;
+}
 
 type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
 
@@ -1108,7 +1142,7 @@ export async function resolveGlobalProfile(
   return { email, entry };
 }
 
-async function findChromeUserDataDir(): Promise<string | null> {
+export async function findChromeUserDataDir(): Promise<string | null> {
   for (const statePath of CHROME_LOCAL_STATE_PATHS()) {
     if (!(await file(statePath).exists())) continue;
     return dirname(statePath);
@@ -1576,6 +1610,22 @@ export function profileConnectionUri(profile: string, configuredUrl: string | un
 
 /** Prompts only when a person is at the terminal; scripts and agents get errors, never a hang. */
 export const isInteractive = () => !!process.stdin.isTTY && !!process.stderr.isTTY;
+
+// Set by AI agents for the commands they run, also when those get a terminal of their own.
+const AGENT_KEYS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "GEMINI_CLI", "CURSOR_AGENT", "OPENCODE", "AGENT", "AI_AGENT", "CI"];
+
+/**
+ * Whether a command puts its tab in front when it says neither `--fg` nor `--bg`: only for a person at
+ * the terminal of the computer Chrome runs on. A program, or somebody on another computer, would take
+ * the screen from whoever is working there. RECH_BACKGROUND=1 or 0 decides it for every command.
+ */
+export function comesToFront(args: readonly string[], o: { local: boolean; interactive?: boolean; env?: Record<string, string | undefined> }): boolean {
+  if (!["open", "tab-new", "tab-select"].includes(commandWordFirst(splitSessionArgs(args).args)[0]!)) return false;
+  const env = o.env ?? process.env;
+  const on = (value: string | undefined) => !!value && !["0", "false", "no", "off"].includes(value.trim().toLowerCase());
+  if (env.RECH_BACKGROUND?.trim()) return !on(env.RECH_BACKGROUND);
+  return o.local && (o.interactive ?? isInteractive()) && !AGENT_KEYS.some(key => on(env[key]));
+}
 
 /**
  * Numbered choice on `output` (stderr, so stdout stays clean for piping). Enter takes the
@@ -2093,6 +2143,7 @@ async function callServe(
   throwOnFailure = false,
   upload?: UploadPayload,
   secret?: string,
+  foreground = false,
 ): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
@@ -2108,9 +2159,10 @@ async function callServe(
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
   const runTimeoutMs = 70_000 + recordHoldMs(args);
-  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...versionFields(rechromeVersion()) });
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
+  if (!webrtcTarget) await waitForRestart(host); // that one is a daemon elsewhere, behind this machine's bridge
   const doFetch = async (): Promise<Response> => {
     if (process.env.RECH_NO_CLIENT_DAEMON !== "1") {
       try {
@@ -2138,7 +2190,9 @@ async function callServe(
       signal: AbortSignal.timeout(runTimeoutMs),
     });
   };
-  const res = await doFetch().catch(async (e) => {
+  const first = await doFetch().catch(error => error as Error & { code?: string });
+  const sent = !webrtcTarget && await wasRefused(first) && await waitForRestart(host) ? doFetch() : first instanceof Response ? Promise.resolve(first) : Promise.reject(first);
+  const res = await sent.catch(async (e) => {
     if (throwOnFailure) throw new Error("Cannot reach the rechrome daemon. Check that it is running.");
     console.error(`[rech] ${e.message}`);
     const sandboxWarning = sandboxConnectionWarning();
@@ -2225,10 +2279,15 @@ async function daemonPlace(url: string): Promise<{ key: string; place: DaemonPla
   return { key: `${host}:${port}`, place: { local: false, where: `at ${host}:${port}` } };
 }
 
+/** The version a daemon says it starts at the next quiet moment. */
+const restartsInto = (answer: unknown): string | undefined => peerVersionOf({ version: (answer as { restarts?: unknown } | null)?.restarts }).version;
+
 /** After a daemon's answer: if it runs another rechrome, say so once, and how to bring them in line. */
 async function noteDaemonVersion(url: string, answer: unknown): Promise<void> {
   const daemon = peerVersionOf(answer), ours = rechromeVersion();
   if (!daemon.version || !versionOrder(daemon, ours)) return;
+  // It starts the version installed on its machine by itself (serve.ts restartWhenQuiet).
+  if (versionOrder(daemon, ours) < 0 && (compareVersions(restartsInto(answer) ?? "", ours) ?? -1) >= 0) return;
   const { key, place } = await daemonPlace(url);
   sayOnce(`${key} ${daemon.version} ${ours}`, daemonVersionNotice(daemon, ours, place));
 }
@@ -2395,7 +2454,7 @@ export function unknownCommandHint(output: string, rechCommands: Iterable<string
   const unknown = output.match(/^Unknown command: (\S+)/m)?.[1];
   if (!unknown) return null;
   const browser = [...output.matchAll(/^ {2}([a-z][a-z0-9-]+) /gm)].map(m => m[1]);
-  const candidates = [...new Set([...rechCommands, "audio", ...browser])];
+  const candidates = [...new Set([...rechCommands, "audio", "focus", ...browser])];
   const scored = candidates.map(c => ({ c, d: editDistance(unknown.toLowerCase(), c) })).sort((x, y) => x.d - y.d);
   const best = scored[0] && scored[0].d <= Math.max(1, Math.floor(unknown.length / 3)) ? scored[0].c : null;
   return [
@@ -2414,10 +2473,13 @@ export function isBridgeTimeout(args: string[], result: { status: number; stderr
   return args.find(a => !a.startsWith("-")) === "open" && result.status !== 0 && /Extension connection timeout/i.test(result.stderr ?? "");
 }
 
-async function run(url: string, args: string[], overrideEnv?: Record<string, string>, opts: { verbatim?: boolean; bridgeRetried?: boolean } = {}) {
+async function run(url: string, args: string[], overrideEnv?: Record<string, string>, opts: { verbatim?: boolean; bridgeRetried?: boolean; foreground?: boolean } = {}) {
   // Match the underlying CLI's command names while accepting the short forms humans
   // naturally try. Keep this client-side so old and new serve daemons behave alike.
   args = normalizeCommandArgs(args);
+  // Taken out here, so that a daemon which doesn't know the flags doesn't refuse them.
+  const asked = takeForeground(args);
+  args = asked.args;
   const edit = splitSessionArgs(args);
   if (edit.args[0] === "paste" && !process.stdin.isTTY && (edit.args.length === 1 || (edit.args.length === 2 && edit.args[1] === "--markdown"))) {
     edit.args.push("--", await Bun.stdin.text());
@@ -2427,6 +2489,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
   const { host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   const effectiveProfile = overrideEnv?.["PLAYWRIGHT_MCP_PROFILE_DIRECTORY"] || resolveEffectiveProfile(profileDirectory);
   const local = await isLocalDaemon(url);
+  opts.foreground ??= asked.foreground ?? comesToFront(args, { local });
   const displayProfile = local && effectiveProfile ? await resolveProfileEmail(effectiveProfile) : effectiveProfile;
   const identity = await getClientIdentity();
   const profileSuffix = displayProfile ? ` profile:${displayProfile}` : "";
@@ -2536,6 +2599,14 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
   }
+  if (args[cmdIdx] === "focus") {
+    if (args.some(a => a === "--help" || a === "-h")) { console.log(FOCUS_USAGE); process.exit(0); }
+    try { parseFocusArgs(edit.args); }
+    catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${FOCUS_USAGE}`);
+      process.exit(2);
+    }
+  }
   if (args[cmdIdx] === "network") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(NETWORK_USAGE); process.exit(0); }
     try {
@@ -2579,7 +2650,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
   }
-  const served = uploadResult ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret);
+  const served = uploadResult ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret, opts.foreground);
   // The daemon already masks the value; this is a second line of defence for an older daemon.
   // Then any secret-shaped string (API keys, tokens) in page text, unless RECH_REDACT=0.
   const scrub = (s: string) => {
@@ -2663,28 +2734,34 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
 
   if (files?.length) {
     // Saved files belong to the project: <project>/.rechrome/output. The folder also holds
-    // .env.local (secrets), so it is git-ignored as a whole when first created. Where this
-    // machine cannot save them (a file in the way, a directory where a file goes, a full
-    // disk), say so and stop.
-    const cannotSave = (what: string, e: unknown): never => {
-      console.error(`[rech] cannot save ${what}: ${(e as NodeJS.ErrnoException)?.code ?? String(e)}`);
-      process.exit(1);
-    };
+    // .env.local (secrets), so it is git-ignored as a whole when first created.
+    // What the command did in the browser is done: say which files are missing, and go on.
+    let lost = false;
+    const miss = (line: string) => { console.error(`[rech] ${line}`); lost = true; };
+    // This machine cannot save it: a file in the way, a directory where a file goes, a full disk.
+    const cannotSave = (what: string, e: unknown) => miss(`cannot save ${what}: ${(e as NodeJS.ErrnoException)?.code ?? String(e)}`);
     const dlDir = join(identity.dataDir, "output");
+    let hasFolder = false;
     try {
       await ensureProjectDir(identity.dataDir);
       mkdirSync(dlDir, { recursive: true });
+      hasFolder = true;
     } catch (e) { cannotSave(`the downloads into ${dlDir}`, e); }
-    for (const name of files) {
-      const fileRes = await fetch(serviceUrl(url, `files/${name}`), {
-        headers: { Authorization: `Bearer ${parseUrl(url).key}` },
-      });
-      if (!fileRes.ok) continue;
+    for (const name of new Set(hasFolder ? files : [])) { // an older daemon names some twice, and has them once
+      const service = serviceUrl(url, `files/${name}`);
+      const get = async () => {
+        const res = await fetch(service, { headers: { Authorization: `Bearer ${parseUrl(url).key}` } });
+        return { status: res.status, body: res.ok ? await res.arrayBuffer() : undefined };
+      };
+      const first = await get().catch(() => undefined);
+      const got = first && first.status < 500 ? first : await Bun.sleep(300).then(get).catch(() => undefined);
+      if (!got) { miss(`could not download ${name}: the connection to the daemon broke off`); continue; }
+      if (!got.body) { miss(`could not download ${name}: the daemon answered HTTP ${got.status}`); continue; }
       const dest = join(dlDir, basename(name));
-      const body = await fileRes.arrayBuffer();
-      try { await Bun.write(dest, body); } catch (e) { cannotSave(dest, e); }
+      try { await Bun.write(dest, got.body); } catch (e) { cannotSave(dest, e); continue; }
       console.error(`[rech] downloaded: ${dest}`);
     }
+    if (lost && !status && wantsFile(args)) process.exit(1);
   }
 
   process.exit(status);
@@ -3127,6 +3204,37 @@ export function pm2WindowsAutostart(bin: string, install = false, run: RegistryR
   return pm2WindowsAutostart(bin, false, run, scriptIO);
 }
 
+/**
+ * How this daemon has whatever started it start it again, or why that can't be. It is not enough to exit: oxmgr counts
+ * how often a process did, and after the tenth time leaves it stopped. `run` comes back only to say that it failed.
+ * `startPpid` is the parent it was started by (it becomes 1 when that one is gone), `root` the folder of this package.
+ */
+export async function supervisorRestart(startPpid: number, root: string): Promise<{ command: string; run: () => Promise<string> } | string> {
+  // On Windows, oxmgr from 0.6 on ends every process the daemon started along with it: the sessions, and a Chrome that
+  // they opened (#162).
+  if (IS_WINDOWS) return "on Windows that could end the sessions and their Chrome, so restart it yourself";
+  const by = (argv: string[]) => ({
+    command: argv.join(" "),
+    run: async () => {
+      const child = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true, env: managerEnv });
+      child.unref();
+      const code = await child.exited;
+      return code ? `failed (exit code ${code})` : new Promise<never>(() => {});
+    },
+  });
+  const job = launchdJob(startPpid, process.env);
+  if (job) {
+    const target = `gui/${process.getuid!()}/${job}`, asked = Bun.spawn(["/bin/launchctl", "print", target], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const starts = launchdArguments(await new Response(asked.stdout).text());
+    if (await asked.exited) return `launchctl knows no ${target}, so restart it yourself`;
+    if (!startsAgain(starts, root)) return `its LaunchAgent starts \`${starts.join(" ")}\`, and the command \`rech\` can be another program after an update. Put ${join(root, "rechrome-cli.mjs")} there instead (docs/macos-daemon.md), then load it again`;
+    return by(["/bin/launchctl", "kickstart", "-k", target]);
+  }
+  if (process.ppid === startPpid) for (const [id, bin] of [["oxmgr", findWorkingOxmgr()], ["pm2", Bun.which("pm2")]] as const)
+    if (bin && listsProcess(id, await pmList({ id, bin }).catch(() => ""), PM_PROCESS_NAME, process.pid)) return by([bin, "restart", PM_PROCESS_NAME]);
+  return "it doesn't know what started it, so restart it yourself";
+}
+
 // Capture the process-manager's process list as text (oxmgr `list` / pm2 `jlist`).
 // Match a name in it with listsProcess, not a substring test.
 async function pmList(mgr: DaemonManager = daemonManager()): Promise<string> {
@@ -3327,6 +3435,8 @@ export async function daemonInstall(serveUrl: string, { saveClientUrl = true }: 
       "start",
       "--name", PM_PROCESS_NAME,
       "--restart", "always",
+      // By default it leaves the daemon stopped after ten restarts, however long ago the first one was.
+      "--max-restarts", "1000000",
       "--cwd", home,
       ...envArgs,
       `${q(bunBin)} ${q(rechScript)} serve`,
@@ -4473,6 +4583,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   const pingManagement = () => fetch(serviceUrl(url, "ping"), {
     headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(2000),
   }).then(async r => r.ok && (await r.json()).multiListener === true).catch(() => false);
+  await waitForRestart(management.host);
   // The running daemon decides the scheme; the saved URL's is only the first guess.
   let running = false;
   for (const scheme of new Set([previous.protocol, tls ? "https" : "http"])) {
@@ -5239,6 +5350,7 @@ export function isAudioInvocation(args: string[]): boolean {
 
 export async function transportUrl(url: string, options: { preserveListener?: boolean } = {}): Promise<string> {
   const parts = shareLinkParts(url);
+  if (!parts?.webrtc) await waitForRestart(parseUrl(url).host);
   if (!parts?.webrtc) return options.preserveListener ? url : preferManagementListener(url, await readListeners().catch(() => null));
   const info = await spawnBridge(parts.token, parts.origin, selfCommand());
   const bridged = new URL(`http://127.0.0.1:${info.port}/`);
@@ -5397,6 +5509,7 @@ async function status(): Promise<void> {
     }
   }
   const parsed = parseUrl(url);
+  await waitForRestart(parsed.host);
   const ping = await fetch(serviceUrl(url), { signal: AbortSignal.timeout(2000) }).catch(() => null);
   // The authenticated /ping reports which listener answered, its bind, and the profiles it allows.
   const authProbeTimeout = AbortSignal.timeout(2000);
@@ -5421,7 +5534,7 @@ async function status(): Promise<void> {
   } else {
     console.log(`serve:    ✗ ${serviceUrl(url)} answers HTTP ${pingResponse.status}, not a rechrome daemon — this link's listener was likely removed or moved; ask its host for a fresh link (\`rech share <profile>\`), then \`rech connect '<url>'\``);
   }
-  if (pingResponse?.ok && pingBody) console.log(`version:  ${await statusVersionLine(url, peerVersionOf(pingBody))}`);
+  if (pingResponse?.ok && pingBody) console.log(`version:  ${await statusVersionLine(url, peerVersionOf(pingBody), restartsInto(pingBody))}`);
   if (rechromeUrlSource) console.log(`config:   ${rechromeUrlSource === "environment" ? "RECHROME_URL from the environment" : rechromeUrlSource}${rechromeUrlSource === GLOBAL_ENV_FILE ? "  (machine-wide)" : ""}`);
   if (rechromeUrlSource && rechromeUrlSource !== "environment")
     for (const w of await secretFileWarnings(rechromeUrlSource).catch(() => [])) console.log(`secret:   ⚠ ${w}`);
@@ -5453,6 +5566,15 @@ async function status(): Promise<void> {
   if (pingBody?.windowsSessionError) console.log(`session:  ⚠ ${pingBody.windowsSessionError}`);
   if (pingBody?.chromeAccessProblem)
     console.log(`chrome:   ⚠ daemon ${pingBody.chromeAccessProblem}`);
+  if (pingBody?.extensionLinks) {
+    const linked = Object.entries(pingBody.extensionLinks as Record<string, string | null>);
+    const names = (of: string | null) => linked.filter(([, version]) => version === of).map(([name]) => name).join(", ");
+    console.log(`link:     ${[
+      linked.filter(([, version]) => version).map(([name, version]) => `${name} (extension ${version})`).join(", ") || "none",
+      names("") && `not now: ${names("")} (not open in Chrome?)`,
+      names(null) && `not yet: ${names(null)} (the next session there brings Chrome to the front once; it needs extension 0.2.6 or later)`,
+    ].filter(Boolean).join("; ")}`);
+  }
   if (pingBody?.degraded)
     console.log(`relay:    ⚠ degraded (${pingBody.consecutiveTimeouts} consecutive command timeouts) — if it persists, the daemon self-restarts; ${isHost ? `force it now with \`${mgr?.id ?? "oxmgr"} restart ${PM_PROCESS_NAME}\`` : "the daemon host can restart it"}`);
   if (isHost) {
@@ -5484,8 +5606,9 @@ async function status(): Promise<void> {
 
 /** `rech status`'s version line: which rechrome the daemon and this rech run, and what to do when
  *  they differ. A daemon that doesn't say predates saying it. */
-async function statusVersionLine(url: string, daemon: PeerVersion): Promise<string> {
+async function statusVersionLine(url: string, daemon: PeerVersion, restarts?: string): Promise<string> {
   const ours = rechromeVersion();
+  if (restarts) return `the daemon runs rechrome ${daemon.version} and starts ${restarts}, which is installed, as soon as nobody uses it; this rech is ${ours}`;
   if (!daemon.version) return `this rech ${ours}; the daemon doesn't say its version, so it is older than this rech`;
   const notice = versionOrder(daemon, ours) ? daemonVersionNotice(daemon, ours, (await daemonPlace(url)).place) : null;
   if (notice) return `⚠ ${notice.replace(/^\[rech\] /, "")}`;
@@ -5561,6 +5684,7 @@ async function adminLinkCommand(opts: AdminLinkOptions): Promise<void> {
   console.log(`Open one of these once, in the browser you'll manage this machine from: the page keeps its own key and the link stops working${ttl ? ` (unopened, it expires ${fmtDate(grant.inviteExpiresAt)})` : ""}.`);
   console.log(`Access lasts ${grant.expiresAt ? `until ${fmtDay(grant.expiresAt)}` : "until revoked"}. See it: rech admin ls · stop it: rech admin revoke ${grant.label}`);
   // Is the daemon new enough to serve it, and is the socket up?
+  await waitForRestart(management.host);
   const ping = await fetch(serviceUrl(listenerUrl(management), "ping"), { headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(3000) })
     .then(r => r.ok ? r.json() : null, () => null) as { adminApi?: number } | null;
   if (!ping) console.log("\nThe rech daemon isn't running, so the link won't answer yet. Start it: rech serve daemon");
@@ -5668,6 +5792,10 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
       --isolate      in a throwaway session (a new one per command; closed after 15 idle minutes)
       --isolate=<n>  in the named isolated session <n>: made on first use, reused by later
                      commands (same tabs, same page) until \`rech session close <n>\`
+  rech open|goto|tab-new|tab-select … [--fg | --bg]
+                     put the tab in front (--fg) or leave what you look at alone (--bg). At a terminal,
+                     open and the tab commands default to --fg; scripts, agents and other machines to --bg
+  rech focus [index]     bring this session's tab to the front, whoever opened it
   rech close [--keep-tabs]   end this session; its tabs close with it unless --keep-tabs
   rech fill-secret <ref> --from-env VAR | --totp-from-env VAR [--env-file f] [--allow-domain '*.example.com']
                      type a password / TOTP code without it reaching argv, logs or output

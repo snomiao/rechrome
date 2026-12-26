@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
-  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
+  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionId, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
   keepSessionTabs, leftoverTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
   type CloseTabsOptions, type SessionEnd,
 } from "./session-tabs.ts";
@@ -340,7 +340,8 @@ describe("what the extension is told about a session", () => {
   const o = { socketRoot: "/tmp/pw-1/cli", session: "a1b2c3d4-work", policy: "auto" as const, graceMs: 120_000 };
   test("an id that stays the same, differs per session and daemon, and says nothing about them", () => {
     const param = extensionSessionParam(o)!;
-    expect(JSON.parse(param)).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto" });
+    expect(JSON.parse(param)).toEqual({ session: extensionSessionId(o.socketRoot, o.session), graceMs: 120_000, policy: "auto" });
+    expect(JSON.parse(param).session).toMatch(/^[0-9a-f]{20}$/);
     expect(extensionSessionParam(o)).toBe(param);
     expect(param).not.toContain("a1b2c3d4");
     expect(param).not.toContain("work");
@@ -453,6 +454,31 @@ describe("leftoverTabs", () => {
     const slow = (ms: number) => extension({ leftovers: true }, (m, ws) => setTimeout(() => ws.send(JSON.stringify({ id: m.id, result: { tabs: [tab] } })), ms));
     expect(await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: slow(600), timeoutMs: 300 })).toEqual({ tabs: [tab] });
     await expect(leftoverTabs({ extensionId: "a".repeat(32), token, openPage: slow(600), close: "all", answerMs: 100 })).rejects.toThrow("not done yet. It may still be closing tabs");
+  });
+
+  test("the extension's time starts when its page is open: Chrome may take longer than that to open it", async () => {
+    const answers = extension({ leftovers: true }, (m, ws) => ws.send(JSON.stringify({ id: m.id, result: { tabs: [tab] } })));
+    const openPage = async (page: string) => { await Bun.sleep(400); answers(page); };
+    expect(await leftoverTabs({ extensionId: "a".repeat(32), token, openPage, timeoutMs: 200 })).toEqual({ tabs: [tab] });
+    // Over the link, the extension may have answered before that. Then it has its longer time already.
+    const early = extension({ leftovers: true }, (m, ws) => setTimeout(() => ws.send(JSON.stringify({ id: m.id, result: { tabs: [tab] } })), 600));
+    expect(await leftoverTabs({ extensionId: "a".repeat(32), token, openPage: async page => { early(page); await Bun.sleep(200); }, timeoutMs: 200 })).toEqual({ tabs: [tab] });
+  });
+
+  test("a Chrome that quits while the page still opens is an error like any other", async () => {
+    const unhandled: unknown[] = [];
+    const note = (error: unknown) => { unhandled.push(error); };
+    process.on("unhandledRejection", note);
+    try {
+      const openPage = async (page: string) => {
+        const ws = new WebSocket(new URL(page).searchParams.get("mcpRelayUrl")!);
+        await new Promise(resolve => { ws.onopen = resolve; });
+        ws.close();
+        await Bun.sleep(200);
+      };
+      await expect(leftoverTabs({ extensionId: "a".repeat(32), token, openPage })).rejects.toThrow("the extension closed the connection");
+      expect(unhandled).toEqual([]);
+    } finally { process.off("unhandledRejection", note); }
   });
 });
 
