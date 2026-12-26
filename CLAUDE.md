@@ -341,7 +341,10 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   - A LaunchAgent has to name `rechrome-cli.mjs`, not `rech`: that one is a native program after its first run.
   - Test: `self-restart.integration.test.ts` (`RECH_RESTART_POLL_MS`).
 - **Every pull request runs `bun run test` and the tab tests in a real browser** on GitHub
-  (`.github/workflows/test.yml`). The suite has time limits that a busy Mac misses: believe that run.
+  (`.github/workflows/test.yml`). The suite has time limits that a busy Mac misses: believe that run. The tab tests run with
+  the pinned Chromium and with the newest Chrome for Testing (here: `RECH_TEST_CHROME=<path>`), on Mondays too. A new Chrome
+  can break what the pinned one hides: 159 calls the address of a new tab `""`, which was `":"` before, and downloads there
+  got lost.
 
 ## Driving rech as a client (screenshotting a page)
 

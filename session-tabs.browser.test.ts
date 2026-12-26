@@ -5,6 +5,7 @@
 //
 // Opt in:  RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts
 //          Only with RECH_TEST_HEADED=1 as well do those run that need a Chrome with windows, on the screen.
+//          RECH_TEST_CHROME=<path>: with another Chrome for Testing, such as the newest, which most people have.
 // Needs:   vendor/ (bun install) and Playwright's Chromium (bunx playwright install chromium).
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync } from "fs";
@@ -54,7 +55,7 @@ function willForget(profile: string): boolean {
  */
 async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false } = {}) {
   const { chromium } = await import(PW);
-  const bin: string = chromium.executablePath();
+  const bin: string = process.env.RECH_TEST_CHROME || chromium.executablePath();
   if (!existsSync(bin)) throw new Error(`no Chromium at ${bin}: bunx playwright install chromium`);
   const dist = join(root, "extension");
   if (!before) cpSync(join(REPO, "extension"), dist, { recursive: true }); // a disposable copy
@@ -322,7 +323,9 @@ test.skipIf(!enabled)("a lost session: its tabs wait, go back to it or close, an
   await only("the tabs of a session lost to a reload of the extension closed", "/popup");
   await until("the log says why", () => /session \S+-a ended: extension-gone/.test(h.daemonLog()));
 
-  // Several at once. One the user is looking at waits until they leave it.
+  // Several at once. One the user is looking at waits until they leave it. Nobody looks when nobody is at the computer, which
+  // may well be so while this runs.
+  await cdp((await browser.worker())!, "Runtime.evaluate", { expression: "chrome.idle.queryState = async () => 'active'" });
   for (const name of ["b", "c", "d"]) await h.openAndLose(name, url(`/${name}`));
   await browser.show((await browser.page(url("/d")))!);
   await until("the two in the background closed", async () => !(await browser.pages()).some(u => /\/[bc]$/.test(u)), 60_000);
@@ -490,14 +493,18 @@ test.skipIf(!enabled)("a file that a page downloads reaches the client, however 
     const { pathname } = new URL(req.url);
     if (pathname === "/moved") return Response.redirect("/redirected.csv", 302);
     if (pathname === "/slowtab.csv") await Bun.sleep(1_500); // the debugger is there before the answer
+    if (pathname === "/busytab.csv") await Bun.sleep(500); // and here, the page that opened the tab still keeps it from saying anything
     if (pathname === "/slow.csv") return csv("slow.csv", new ReadableStream({ async start(c) { c.enqueue("from "); await Bun.sleep(4_000); c.enqueue("/slow.csv"); c.close(); } }));
     if (pathname === "/endless.csv") return csv("endless.csv", new ReadableStream({ async pull(c) { c.enqueue(new Uint8Array(9)); await Bun.sleep(100); } }));
     if (pathname.endsWith(".csv")) return csv(pathname.slice(1), `from ${pathname}`);
     return new Response(`<title>downloads</title>
       <a id=link href="/link.csv">1</a> <a id=redirected href="/moved">2</a> <a id=blob download="blob.csv">3</a> <a id=data download="data.csv" href="data:text/csv,from /data.csv">4</a>
       <form method=post action="/form.csv"><button id=form>5</button></form>
-      <a id=tab target=_blank href="/tab.csv">6</a> <a id=slowtab target=_blank href="/slowtab.csv">7</a> <a id=slow href="/slow.csv">8</a> <a id=endless href="/endless.csv">9</a>
-      <script>document.getElementById("blob").href = URL.createObjectURL(new Blob(["from /blob.csv"]))</script>`, { headers: { "Content-Type": "text/html" } });
+      <a id=tab target=_blank href="/tab.csv">6</a> <a id=slowtab target=_blank href="/slowtab.csv">7</a> <a id=slow href="/slow.csv">8</a> <a id=endless href="/endless.csv">9</a> <button id=busytab>10</button>
+      <script>
+        document.getElementById("blob").href = URL.createObjectURL(new Blob(["from /blob.csv"]));
+        document.getElementById("busytab").onclick = () => { open("/busytab.csv"); for (const end = Date.now() + 1_500; Date.now() < end;); };
+      </script>`, { headers: { "Content-Type": "text/html" } });
   } });
   cleanups.push(() => server.stop(true));
   const browser = await startBrowser(root);
@@ -508,7 +515,7 @@ test.skipIf(!enabled)("a file that a page downloads reaches the client, however 
   let said = "";
   const run = async (...args: string[]) => { const { stdout, stderr } = await h.run(...args); said = stdout + stderr; if (process.env.SHOW) console.log(`$ rech ${args.join(" ")}\n${said}`); };
   for (const [name, ...command] of [
-    ...["link", "redirected", "blob", "data", "form", "tab", "slowtab", "slow"].map(id => [id, "click", `#${id}`]),
+    ...["link", "redirected", "blob", "data", "form", "tab", "slowtab", "busytab", "slow"].map(id => [id, "click", `#${id}`]),
     ["gone-to", "goto", `http://127.0.0.1:${server.port}/gone-to.csv`],
   ] as [string, ...string[]][]) {
     await run(...command);
