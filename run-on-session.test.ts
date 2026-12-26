@@ -31,7 +31,7 @@ afterAll(() => {
 /** A stand-in for a session's process: keeps what it is sent, and hangs up when `answer` has nothing. */
 async function session(name: string) {
   const socketPath = join(root, `${name}.sock`), sent: any[] = [];
-  const self = { answer: (() => ({ result: { text: "### Result\ndone", isError: false } })) as Answer, own: new Set<string>() };
+  const self = { answer: (() => ({ result: { text: "### Result\ndone", isError: false } })) as Answer, own: new Set<string>(), downloaded: [] as { name: string; path: string }[] };
   const server = createServer(socket => {
     let text = "";
     socket.on("error", () => {});
@@ -40,7 +40,9 @@ async function session(name: string) {
       if (!text.endsWith("\n")) return;
       const { id, method, params } = JSON.parse(text);
       if (method === "run") sent.push(params);
-      const reply = method === "run" ? await self.answer(params) : method === "wrote" ? { result: params.files.filter((f: string) => self.own.has(f)) } : { error: `Unknown method: ${method}` };
+      const reply: any = method === "run" ? await self.answer(params) : method === "wrote" ? { result: params.files.filter((f: string) => self.own.has(f)) }
+        : method === "takeDownloaded" ? { result: self.downloaded.splice(0) } : { error: `Unknown method: ${method}` };
+      if (params.handsOver && self.downloaded.length) reply.result.downloaded = self.downloaded.splice(0);
       if (reply) socket.write(`${JSON.stringify({ id, ...reply })}\n`); else socket.end();
     });
   });
@@ -57,7 +59,7 @@ async function session(name: string) {
     },
     async daemon(args: string[], timeoutMs = 5_000) {
       sent.length = 0;
-      const result = await runOnSession(args, name, root, timeoutMs, read);
+      const result = await runOnSession(args, name, root, timeoutMs, { read });
       return result && { ...result, sent: [...sent] };
     },
   });
@@ -119,7 +121,7 @@ test("a mistake, another session and a closed one are left to the CLI, and nothi
   for (const line of [["evil"], ["click", "--bogus"], ["click", "a", "b", "c", "d"], ["type", "x", "--submit=yes"], ["eval", "1", "--help"], ["eval", "1", "-s=other"], []])
     expect([line, await lane.daemon([...line, lane.s])]).toEqual([line, undefined]);
   expect(await lane.daemon(["eval", "1"])).toBeUndefined();
-  expect(await runOnSession(["eval", "1", "-s=gone"], "gone", root, 1_000, read)).toBeUndefined();
+  expect(await runOnSession(["eval", "1", "-s=gone"], "gone", root, 1_000, { read })).toBeUndefined();
   expect(lane.sent).toEqual([]);
   expect(loadReadCommand("/usr/bin/playwright-cli-multi-tab")).toBeUndefined();
 });
@@ -264,6 +266,48 @@ test("a download is handed over once, and a newer one of the same name is not lo
   const february = await daemon.run("-s=names", "click", "February");
   expect(february.files).toEqual([".playwright-cli/report.pdf"]);
   expect(await daemon.get(february.files[0]!)).toBe("February");
+}, 60_000);
+
+test("a file that arrives when nobody asks comes with the next command, whatever it is (#200)", async () => {
+  await using daemon = await startDaemon("l");
+  const lane = await daemon.open("late"), folder = join(root, "l", ".rechrome", "output", ".playwright-cli");
+  mkdirSync(folder, { recursive: true });
+  const arrive = (name: string) => {
+    const path = join(folder, name), anHourAgo = Date.now() / 1000 - 3600;
+    writeFileSync(path, `from ${name}`);
+    utimesSync(path, anHourAgo, anHourAgo);
+    return { name, path };
+  };
+  let says = "### Result\n2";
+  lane.answer = ({ args }) => args._[0] === "run-code" ? NO_PASSWORDS : text(says);
+  lane.downloaded = [arrive("slow.csv")];
+  const { stdout, files } = await daemon.run("-s=late", "--raw", "eval", "1 + 1");
+  expect([stdout, files]).toEqual(["### Result\n2\n", [".playwright-cli/slow.csv"]]);
+  expect(await daemon.get(files[0]!)).toBe("from slow.csv");
+  expect((await daemon.run("-s=late", "eval", "1 + 1")).files).toEqual([]);
+  // What rech asks the session for itself leaves the news to the next command: the search for passwords, the check before `open`.
+  lane.sent.length = 0;
+  says = "### Snapshot\n```yaml\n- button\n```";
+  await daemon.run("-s=late", "snapshot");
+  await daemon.run("-s=late", "open", "https://a.test/");
+  expect(lane.sent.map(({ args, aside, handsOver }) => [args._[0], aside, handsOver])).toEqual([
+    ["snapshot", undefined, true], ["run-code", true, undefined],
+    ["tab-list", true, undefined], ["goto", undefined, true], ["run-code", true, undefined]]);
+  // A session from before this only has the text, and a page may have written that: an old file stays where it is.
+  arrive("old.csv");
+  says = '### Events\n- Downloaded file old.csv to ".playwright-cli/old.csv"';
+  expect((await daemon.run("-s=late", "eval", "1")).files).toEqual([]);
+  // Nothing from outside of the session's folder.
+  writeFileSync(join(root, "l", "private.txt"), "private");
+  symlinkSync(join(root, "l", "private.txt"), join(folder, "link.csv"));
+  lane.downloaded = [{ name: "a.txt", path: join(root, "l", "private.txt") }, { name: "link.csv", path: join(folder, "link.csv") }, { name: "gone.csv", path: join(folder, "gone.csv") }];
+  expect((await daemon.run("-s=late", "eval", "1")).files).toEqual([]);
+  expect(readFileSync(join(root, "l", "private.txt"), "utf8")).toBe("private");
+  // The last chance.
+  lane.downloaded = [arrive("last.csv")];
+  const closed = await daemon.run("-s=late", "close");
+  expect(closed.files).toEqual([".playwright-cli/last.csv"]);
+  expect(await daemon.get(closed.files[0]!)).toBe("from last.csv");
 }, 60_000);
 
 test("a newer download of a fetched name is looked at for secrets, and none outlives its time or the daemon", async () => {

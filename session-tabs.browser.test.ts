@@ -60,7 +60,13 @@ async function startBrowser(root: string, before?: { token: string }, { profile 
   if (!before) cpSync(join(REPO, "extension"), dist, { recursive: true }); // a disposable copy
   const userDataDir = join(root, "ud");
   const token = before?.token ?? randomBytes(32).toString("base64url");
-  if (!before) await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token });
+  if (!before) {
+    await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token });
+    // What its pages download is not for the folder of whoever runs this test.
+    const file = join(userDataDir, "qa", "Preferences"), preferences = JSON.parse(readFileSync(file, "utf8"));
+    preferences.download = { ...preferences.download, default_directory: join(root, "downloads") };
+    await writeFile(file, JSON.stringify(preferences));
+  }
   rmSync(join(userDataDir, "DevToolsActivePort"), { force: true }); // the provisioning browser's
   const command = [bin, `--user-data-dir=${userDataDir}`, "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain",
     ...(headed ? [] : ["--headless=new"]), ...(process.platform === "linux" ? ["--no-sandbox"] : [])];
@@ -474,6 +480,49 @@ test.skipIf(!enabled)("over the link, the extension reloads itself for a newer v
   expect((await h.run("-s=first", "open")).stderr).toContain("it has its 2 tabs back");
   await h.only("both tabs", "/first", "/second");
   expect(h.launches()).toBe(h.started);
+}, 240_000);
+
+test.skipIf(!enabled)("a file that a page downloads reaches the client, however it comes (#200)", async () => {
+  const root = await mkdtemp("/tmp/rsdl-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const csv = (name: string, body: string | ReadableStream) => new Response(body, { headers: { "Content-Type": "text/csv", "Content-Disposition": `attachment; filename="${name}"` } });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const { pathname } = new URL(req.url);
+    if (pathname === "/moved") return Response.redirect("/redirected.csv", 302);
+    if (pathname === "/slowtab.csv") await Bun.sleep(1_500); // the debugger is there before the answer
+    if (pathname === "/slow.csv") return csv("slow.csv", new ReadableStream({ async start(c) { c.enqueue("from "); await Bun.sleep(4_000); c.enqueue("/slow.csv"); c.close(); } }));
+    if (pathname === "/endless.csv") return csv("endless.csv", new ReadableStream({ async pull(c) { c.enqueue(new Uint8Array(9)); await Bun.sleep(100); } }));
+    if (pathname.endsWith(".csv")) return csv(pathname.slice(1), `from ${pathname}`);
+    return new Response(`<title>downloads</title>
+      <a id=link href="/link.csv">1</a> <a id=redirected href="/moved">2</a> <a id=blob download="blob.csv">3</a> <a id=data download="data.csv" href="data:text/csv,from /data.csv">4</a>
+      <form method=post action="/form.csv"><button id=form>5</button></form>
+      <a id=tab target=_blank href="/tab.csv">6</a> <a id=slowtab target=_blank href="/slowtab.csv">7</a> <a id=slow href="/slow.csv">8</a> <a id=endless href="/endless.csv">9</a>
+      <script>document.getElementById("blob").href = URL.createObjectURL(new Blob(["from /blob.csv"]))</script>`, { headers: { "Content-Type": "text/html" } });
+  } });
+  cleanups.push(() => server.stop(true));
+  const browser = await startBrowser(root);
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all" });
+  explain = async () => h.daemonLog().split("\n").filter(l => /download/i.test(l)).slice(-25).join("\n");
+  await h.rech("open", `http://127.0.0.1:${server.port}/`);
+  const received = (name: string) => { try { return readFileSync(join(root, ".rechrome", "output", name), "utf8"); } catch {} };
+  let said = "";
+  const run = async (...args: string[]) => { const { stdout, stderr } = await h.run(...args); said = stdout + stderr; if (process.env.SHOW) console.log(`$ rech ${args.join(" ")}\n${said}`); };
+  for (const [name, ...command] of [
+    ...["link", "redirected", "blob", "data", "form", "tab", "slowtab", "slow"].map(id => [id, "click", `#${id}`]),
+    ["gone-to", "goto", `http://127.0.0.1:${server.port}/gone-to.csv`],
+  ] as [string, ...string[]][]) {
+    await run(...command);
+    // A slow one comes with a later command.
+    await until(`${name}.csv`, async () => received(`${name}.csv`) !== undefined || (await run("snapshot"), false));
+    expect(received(`${name}.csv`)).toBe(`from /${name}.csv`);
+    // The user's own copy stays.
+    expect(readFileSync(join(root, "downloads", `${name}.csv`), "utf8")).toBe(`from /${name}.csv`);
+  }
+  // One that comes to nothing says why.
+  await run("click", "#endless");
+  await browser.ask("chrome.downloads.search({ state: 'in_progress' }).then(list => Promise.all(list.map(({ id }) => chrome.downloads.cancel(id))))");
+  await until("the reason why there is no file", async () => said.includes("The download of endless.csv has failed: it was canceled in Chrome") || (await run("snapshot"), false));
+  await h.rech("close");
 }, 240_000);
 
 test.skipIf(!enabled)("the link to the daemon comes back after a restart of either (#186)", async () => {

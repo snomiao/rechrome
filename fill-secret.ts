@@ -370,6 +370,7 @@ export function socketRequest(path: string, method: string, params: unknown, tim
 
 /**
  * Run a run-code function on the session's live browser over its cliDaemon socket (no child argv).
+ * Whoever asks for json reads the value alone: what is new in the session stays for the next command.
  * Without `settle` it answers as soon as the code returns: enough for code that only reads. After an
  * action, the session waits for what it set off (a second, and longer for requests or a navigation).
  */
@@ -380,7 +381,7 @@ export async function runCodeOnSession(opts: { socketRoot: string; session: stri
   for (const path of candidates) {
     let reply: { result?: any; error?: string };
     try {
-      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true } : {}), ...(opts.settle ? {} : { wait: "none" }) }, opts.timeoutMs);
+      reply = await socketRequest(path, "run", { args: { _: ["run-code", opts.code] }, cwd: opts.cwd, ...(opts.json ? { json: true, aside: true } : {}), ...(opts.settle ? {} : { wait: "none" }) }, opts.timeoutMs);
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e)); // stale socket: try the next one
       continue;
@@ -406,17 +407,26 @@ export async function ownFilesOf(opts: { socketRoot: string; session: string }, 
   return Array.isArray(own) ? files.filter(f => own.includes(f)) : [];
 }
 
+/** A file that a page has downloaded: the page's name for it, and where it is. */
+export type DownloadedFile = { name: string; path: string };
+
+/** The files that have arrived in the session and that no answer has handed over. None from a session older than the question. */
+export async function takeDownloaded(opts: { socketRoot: string; session: string }): Promise<DownloadedFile[]> {
+  const files = await askSession(opts, "takeDownloaded", {});
+  return Array.isArray(files) ? files : [];
+}
+
 /** What the session's process keeps for the daemon after this one: `sealed` from now on, if given (SecretMasker.seal). */
 export async function keptInSession(opts: { socketRoot: string; session: string }, sealed?: string): Promise<string | undefined> {
   return (await askSession(opts, "keepSealed", { sealed }, 20_000))?.sealed; // nobody asks twice
 }
 
-/** Run a plain CLI command (e.g. tab-list, tab-select) on the session's browser over its socket. */
+/** Run a plain CLI command (e.g. goto) on the session's browser over its socket. What is new there stays for the next command. */
 export async function runCliOnSession(opts: { socketRoot: string; session: string; cwd: string }, cliArgs: string[]): Promise<{ isError: boolean; text: string }> {
   const candidates = [...new Set([...sessionSocketCandidates(opts.socketRoot, opts.session), ...daemonSessionSockets(opts.session)])];
   for (const path of candidates) {
     let reply: { result?: any; error?: string };
-    try { reply = await socketRequest(path, "run", { args: { _: cliArgs }, cwd: opts.cwd }); }
+    try { reply = await socketRequest(path, "run", { args: { _: cliArgs }, cwd: opts.cwd, aside: true }); }
     catch { continue; }
     if (reply.error) throw new Error(reply.error);
     const r = reply.result;

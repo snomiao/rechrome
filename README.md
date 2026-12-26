@@ -410,9 +410,9 @@ rech drop e17 ./a.png --force              # drop on the target itself even if t
 
 ### Downloading files
 
-Files a page downloads land on the **client** in `<project>/.rechrome/output/`. The host stages each file privately and deletes it 30 seconds after it was fetched (unfetched downloads expire after **10 minutes**). Downloads are logged on the host with filename, size, and SHA-256. Keep a host copy per listener with `rech listener set <listener> --keep-downloads`. Downloads finishing after a command returns are handed over by the next command on that tab.
+Files a page downloads land on the **client** in `<project>/.rechrome/output/`. The host stages each file privately and deletes it 30 seconds after it was fetched (unfetched downloads expire after **10 minutes**). Downloads are logged on the host with filename, size, and SHA-256. Keep a host copy per listener with `rech listener set <listener> --keep-downloads`. One that finishes after its command has returned comes with the session's next command, whichever that is, also with `rech close`.
 
-**Not in your own Chrome yet**: in a session that goes through the extension, a file that a page downloads stays in Chrome's download folder on the host, and rech doesn't hear about it ([#200](https://github.com/snomiao/rechrome/issues/200)).
+**In your own Chrome** (a session that goes through the extension) this needs extension 0.2.7 or newer. Chrome puts the file into its own download folder as always, and that copy stays; the client gets another one. When no file comes, the command says why: somebody canceled it in Chrome, or Chrome is asking on its screen where to save it, or whether to keep one that it takes for dangerous. On macOS, the system asks once whether rechrome's process may read the Downloads folder.
 
 ### Recording the tab: `rech record`
 
