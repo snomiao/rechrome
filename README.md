@@ -294,7 +294,7 @@ rech admin link --webrtc # manage from anywhere over WebRTC, no open port
 
 One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending approvals, revoke), live sessions, quick remote control (local window only), the [audit trail](#audit), and authorized browsers.
 
-- `rech ui` reads the local management key directly outside any browser. It is not prebuilt in `bun i -g rechrome` (build from source with `bun run ui:build && bun run ui:app:build`, or set `RECH_UI_BIN`).
+- `rech ui`, or "Settings…" in the tray's menu, reads the local management key directly outside any browser. It is not prebuilt in `bun i -g rechrome` (build from source with `bun run ui:build && bun run ui:app:build`, or set `RECH_UI_BIN`).
 - `rech admin link` prints a URL like `https://rechrome.pages.dev/admin/#?base=http://127.0.0.1:13777/api/&token=rech1_admin_…`. The page immediately strips the token from the address bar (keeping `#?base=…`), asks for confirmation, and trades the single-use invite (`--ttl`, default `24h`) for its own per-browser key (`--expires`, default `30d`). A second visit reports the link was already used.
 - Opening an `http://127.0.0.1` link in Chrome triggers Chrome's Local Network Access prompt once; allow it. For another machine, use `--webrtc`, `--listen tailscale`, or a loopback socket behind HTTPS (`--public-url`). Plain LAN HTTP admin sockets are refused because the key would travel unencrypted. Allowed CORS origins default to `https://rechrome.pages.dev` and loopback pages (add custom origins to `"origins": [...]` in `~/.rechrome/admin.json`).
 - Every sharing option of `rech share`, `rech listener`, `rech connect` and `rech admin link` has a field; those that few need are under **More**.

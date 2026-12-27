@@ -294,6 +294,17 @@ mod imp {
             .spawn();
     }
 
+    /// The settings window (`rech ui`): the one that `rech` named when it started the tray, or one on PATH.
+    /// None where it isn't installed, and then the menu doesn't offer it.
+    fn settings_app() -> Option<std::path::PathBuf> {
+        let name = if cfg!(windows) { "rechrome-settings.exe" } else { "rechrome-settings" };
+        std::env::var_os("RECH_UI_BIN")
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths).map(|dir| dir.join(name)))
+            .find(|path| path.is_file())
+    }
+
     fn open_in_browser(url: &str) {
         #[cfg(target_os = "macos")]
         let _ = Command::new("open").arg(url).spawn();
@@ -417,6 +428,7 @@ mod imp {
         // Menu items are created once (stable ids) and only their text/state is
         // refreshed on each poll.
         let status_item = MenuItem::new("rechrome: …", false, None);
+        let settings_item = MenuItem::new("Settings…", true, None);
         let open_item = MenuItem::new("Open status page", true, None);
         let restart_item = MenuItem::new("Restart daemon", true, None);
         let stop_item = MenuItem::new("Stop daemon", true, None);
@@ -442,6 +454,10 @@ mod imp {
             &PredefinedMenuItem::separator(),
             &hide_item,
         ]);
+
+        if settings_app().is_some() {
+            let _ = menu.insert(&settings_item, 1);
+        }
 
         let mut tray: Option<TrayIcon> = None;
         let mut current: Option<Parsed> = None;
@@ -512,6 +528,11 @@ mod imp {
                     pm_action("restart");
                 } else if ev.id == stop_id {
                     pm_action("stop");
+                } else if ev.id == *settings_item.id() {
+                    // Looked up again: it may have been replaced since. A thread waits for its end, or it stays a zombie.
+                    if let Some(mut child) = settings_app().and_then(|app| Command::new(app).spawn().ok()) {
+                        std::thread::spawn(move || child.wait());
+                    }
                 } else if ev.id == open_id {
                     if let Some(p) = current.as_ref() {
                         open_in_browser(&p.origin());
