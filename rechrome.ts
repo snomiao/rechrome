@@ -32,7 +32,7 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { afterGuide, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, langOf, openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
+import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, langOf, openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
@@ -4562,9 +4562,8 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     });
   }
   const ask = (q: string, def = "") => {
-    process.stdout.write(q);
-    if (stdinQueue !== null) { const ans = stdinQueue.shift() ?? def; process.stdout.write(ans + "\n"); return Promise.resolve(ans); }
-    return new Promise<string>(r => rl!.question("", ans => r(ans || def)));
+    if (stdinQueue !== null) { const ans = stdinQueue.shift() ?? def; process.stdout.write(q + ans + "\n"); return Promise.resolve(ans); }
+    return askInTerminal(rl!, q).then(ans => ans || def);
   };
 
   // [1/5] Daemon

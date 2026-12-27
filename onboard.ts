@@ -759,3 +759,10 @@ export async function renewWorker(o: {
     return "giveUp";
   }
 }
+
+/** Asks in the terminal. readline clears the line before it waits for the answer, so the question's last line has to come from it. */
+export function askInTerminal(rl: { question(query: string, answered: (answer: string) => void): void }, question: string): Promise<string> {
+  const line = question.lastIndexOf("\n") + 1;
+  process.stdout.write(question.slice(0, line));
+  return new Promise(resolve => rl.question(question.slice(line), resolve));
+}

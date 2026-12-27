@@ -1030,3 +1030,19 @@ onMac("the Mac's window closes by itself, and at once, when setup was killed", a
   expect(existsSync(dir)).toBe(false);
   expect(readFileSync(join(home, ".rechrome", "logs", "setup.log"), "utf8")).toEndWith("closed: setup is gone\n");
 }, 60_000);
+
+test.skipIf(process.platform === "win32")("a question of setup stays on the screen of a real terminal", async () => {
+  const script = `import { createInterface } from "node:readline"; import { askInTerminal } from ${JSON.stringify(join(import.meta.dir, "onboard.ts"))};
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    askInTerminal(rl, "\\nPick one:\\n  Choice [1]: ").then(answer => { console.log("got " + answer); rl.close(); });`;
+  let shown = "", before = "";
+  const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, TERM: "xterm-256color" }, terminal: { cols: 80, rows: 24, data(terminal, bytes) {
+    shown += new TextDecoder().decode(bytes);
+    if (!before && /Choice \[1\]: /.test(shown)) setTimeout(() => { before = shown; terminal.write("2\r"); }, 300);
+  } } });
+  expect(await child.exited).toBe(0);
+  expect(shown).toContain("got 2");
+  // What was shown before the last "clear from here" is gone.
+  expect(before.split("\x1b[0J").at(-1)).toContain("Choice [1]: ");
+  expect(before).toContain("Pick one:");
+}, 30_000);
