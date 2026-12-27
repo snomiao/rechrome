@@ -31,6 +31,12 @@ Run `rech setup --profile "<selector>"` in a retained terminal session, preferab
 
 `rech setup` opens a small window at the user's screen, also when you run it over SSH. The user drags the folder from it onto the Extensions page, and setup goes on by itself. The terminal repeats each step after `On the screen:`; pass that on to the user. Run setup without `--yes` and in a TTY if it may also ask for a folder that is there but old; it goes on by itself when nobody uses that window for 3 minutes. If setup prints that nobody is signed in, or that the window did not open, give the user the address that it prints, and the profile to open it in. Setup's window needs no administrator rights: don't start Chrome or setup with them.
 
+## On macOS
+
+Run in the user's own session, `rech setup` opens a small window beside Chrome's, without taking the focus. It opens the Extensions page in the right profile, and the user drags the folder from it onto that page. The terminal repeats each step after `On the screen:`; pass that on to the user. macOS may ask once whether the terminal or agent app may control Google Chrome: the user decides that, never answer it for them. After a no, the window says how to open the page by hand. What the window did is in `~/.rechrome/logs/setup.log`.
+
+Over SSH, the window can't open: setup says so, and usually can't read Chrome's folder either. Ask the user to run it in Terminal at the screen of that Mac. When the window can't open or is closed, the guide in the browser and the steps below still work.
+
 ## Install the extension with Computer Use
 
 Load the available **Computer Use** skill (`computer-use:computer-use`, or its installed equivalent) and follow its runtime instructions. Use its supported accessibility/screenshot tools for Chrome's native UI and the macOS folder picker. This workflow does not depend on rechrome already controlling the target profile.
@@ -38,7 +44,7 @@ Load the available **Computer Use** skill (`computer-use:computer-use`, or its i
 If a browser skill must be loaded before browser interactions, follow that routing first. Use Computer Use for native controls or surfaces the browser tool cannot access. Do not improvise an alternate UI automation mechanism when the required tool is unavailable: leave setup running and give the user the remaining manual step.
 
 1. Inspect the active Chrome window and verify the selected profile. The setup guide identifies the target, and setup opens it in that profile. Do not assume the frontmost Chrome window belongs to it.
-2. The guide should follow an Extensions tab. Switch to the previous tab with **Command+Shift+[** on macOS (or select the observed Extensions tab). Use `chrome://extensions/` via the address bar if needed. Clicking or dragging a `chrome://` hyperlink can produce `about:blank#blocked`.
+2. Without setup's window, the guide should follow an Extensions tab. Switch to the previous tab with **Command+Shift+[** on macOS (or select the observed Extensions tab). Use `chrome://extensions/` via the address bar if needed. Clicking or dragging a `chrome://` hyperlink can produce `about:blank#blocked`.
 3. Enable **Developer mode** if needed and locate **Load unpacked**. Follow the Computer Use skill's confirmation rules immediately before installing an extension. Explain that this installs the local rechrome bridge into the selected profile; do not invent a requirement for administrator access.
 4. Click **Load unpacked**. In the native folder picker, press **Command+Shift+G**, enter the exact extension directory shown in the guide, and press Return. The usual path is `~/.rechrome/extension`; resolve the current user's home rather than copying another machine's username. Select/Open that directory to finish.
 5. Inspect the result: the extension should appear without a load error. Return to the guide and monitor the terminal. If the extension already exists, inspect its state instead of adding a second copy. Reload a patched extension only with the user's authorization.

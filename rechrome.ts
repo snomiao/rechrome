@@ -32,7 +32,7 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { afterGuide, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, isBehind, isEnabled, langOf, openAtScreen, openWindowsView, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
+import { afterGuide, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, langOf, openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
@@ -4635,7 +4635,11 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   console.log(`✓ [1/5] Local management daemon verified; requested profile access: ${desiredBind}`);
 
   const cache = await readChromeProfileCache();
-  if (!cache) { console.error(`      Chrome profiles not found: ${profileCacheProblem ?? "Local State not read"}`); rl?.close(); process.exit(1); }
+  if (!cache) {
+    console.error(`      Chrome profiles not found: ${profileCacheProblem ?? "Local State not read"}`);
+    if (process.platform === "darwin" && (process.env.SSH_CONNECTION || process.env.SSH_TTY)) console.error("      Over SSH, macOS usually doesn't let setup read Chrome's folder. Run `rech setup` in Terminal at the screen of this Mac.");
+    rl?.close(); process.exit(1);
+  }
   const userDataDir = await findChromeUserDataDir();
 
   async function pickProfile(exclude: Set<string>): Promise<[string, ChromeProfileInfo] | null> {
@@ -4676,15 +4680,15 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
    * `hasToken` is left out when setup is over: then the guide in the browser says that all is done, and closes.
    */
   async function showSetupWay(profileDir: string, profileDisplay: string, o: { again: boolean; optional: boolean; hasToken?: () => boolean; signal: AbortSignal }) {
-    const { url, openPage } = guide!, chrome = IS_WINDOWS ? findChromeBinary() : null, { hasToken, again, optional, signal } = o;
+    const { url, openPage } = guide!, chrome = hasWindow() ? findChromeBinary() : null, { hasToken, again, optional, signal } = o;
     const start = (address: string) => chrome ? { chrome, args: chromePageArguments(userDataDir!, profileDir, address) } : undefined;
-    const page: OpenPage | undefined = chrome ? { id: openPage.id, ...start(openPage.url)! } : undefined, statusPage = start(STATUS_PAGE);
+    const page: OpenPage | undefined = chrome ? { id: openPage.id, ...start(openPage.url)! } : undefined, statusPage = start(STATUS_PAGE), log = setupLog(LOG_DIR);
     const how = await showTheWay({
       facts: () => extensionProgress(userDataDir!, profileDir, EXTENSION_DIST_DIR),
       profile: profileDisplay, folder: EXTENSION_DIST_DIR, again, optional, signal, page, statusPage, hasToken: statusPage && hasToken, guideUrl: hasToken && url,
-      openWindow: IS_WINDOWS ? async () => openWindowsView(RECH_DIR, await desktopSession()) : undefined,
+      openWindow: IS_WINDOWS ? async () => openWindowsView(RECH_DIR, await desktopSession()) : hasWindow() ? () => openMacView(RECH_DIR, log) : undefined,
       openWebGuide: async () => { if (hasToken) await openWebGuide(profileDir, profileDisplay); },
-      say: text => console.log(`      ${text}`), log: setupLog(LOG_DIR),
+      say: text => console.log(`      ${text}`), log,
     });
     person = afterGuide(person, how, { again, optional });
     return how;
@@ -4830,7 +4834,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     guide?.takeRetry();
     guide?.update("bridge", "Extension and token detected. Testing the browser connection…");
     try {
-      const probe = await probeSetupBridge(rechUrl.toString(), probeSession, probeEnv, probeIdentity, callServe, IS_WINDOWS ? () => lookAtLink(5000) : undefined);
+      const probe = await probeSetupBridge(rechUrl.toString(), probeSession, probeEnv, probeIdentity, callServe, hasWindow() ? () => lookAtLink(5000) : undefined);
       bridgeVerified = probe.status === 0;
       if (bridgeVerified) {
         console.log("✓ [4/5] Extension bridge connected successfully");
@@ -4942,7 +4946,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
 
   // Only now does the daemon say which version runs in this profile.
   const wanted = extensionManifest(EXTENSION_DIST_DIR)?.version;
-  if (IS_WINDOWS && wanted) {
+  if (hasWindow() && wanted) {
     await renewWorker({
       links: extensionLinks, seen: seenLink,
       profile: profileEmail, wanted, hasAsked: person.hasLoadedAgain, canAsk: person.isThere && !person.hasDeclined,

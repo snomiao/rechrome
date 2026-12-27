@@ -1,4 +1,4 @@
-# The window that `rech setup` opens on Windows: test.yml runs on Linux only, and nothing there can read a PowerShell script.
+# The windows that `rech setup` opens: test.yml runs on Linux only, and nothing there can run the scripts of Windows and macOS.
 name: Setup window
 on:
   pull_request:
@@ -24,6 +24,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       # These tests import nothing from node_modules.
       - run: bun test ./onboard.test.ts ./windows-session.test.ts
+  # Builds and runs the window without showing it.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test ./onboard.test.ts
   # The whole of `rech setup`, used by a script with a real mouse and keyboard. It uses Chrome's default profile: only for
   # disposable computers. Pictures of every step are in the artifact.
   whole-setup:
