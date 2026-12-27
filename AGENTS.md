@@ -301,6 +301,7 @@ How a profile gets its auth token and extension, and the platform constraints be
   - Never tell anybody to remove the extension: that deletes the profile's token. Another folder is replaced by dragging ours on top.
   - chrome:// addresses on the command line give an empty tab on Windows. The window opens `<route>/open/<number>` and sends that same
     tab on; it knows Chrome's window by the number in the title. That page must have no text field: it could pass for the address bar.
+  - A folder dropped while Developer mode is off leaves Chrome's page counting (`DragWrapper`): it takes no other one until F5 (`reload`).
   - The drag offers Copy and Link, never Move: let go over a folder of the Explorer, that would take `~/.rechrome/extension` away.
   - The script is ASCII with a BOM, for Windows PowerShell 5.1. Texts belong in `ONBOARD_TEXT`, in all three languages.
   - Everything it says, each step and the end go to `~/.rechrome/logs/setup.log` (`setupLog`). `started` with its process id comes before
@@ -313,8 +314,8 @@ How a profile gets its auth token and extension, and the platform constraints be
   - Which version runs, only the daemon knows (`extensionLinks` in `/ping`), and only for registered profiles. No link doesn't mean an
     old version: Chrome may just be closed. Only without one while a session is open is it from before 0.2.6 (`renewWorker`). From
     0.2.6 on the daemon reloads it, which takes longer than its 30 s between two looks.
-  Test with `onboard.test.ts`; the script itself is only read and tried on Windows (`.github/workflows/onboard.yml`), and a real drag
-  only by hand.
+  Test with `onboard.test.ts`. The script itself is only read and tried on Windows, and there `scripts/guide-e2e.ps1` goes through
+  the whole setup with a real drag (`.github/workflows/onboard.yml`; pictures in its artifact). Only for disposable computers.
 - **`rech provision-profile <name> --experimental`** is the only fully-automated path: it runs on
   **Chromium / Chrome for Testing** (which still honors `--load-extension`), launches headless with
   `--load-extension`, seeds the token into `localStorage` over CDP (`provisionExtensionToken`), and
