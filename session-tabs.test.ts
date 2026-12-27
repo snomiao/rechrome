@@ -352,6 +352,12 @@ describe("what the extension is told about a session", () => {
     expect(extensionSessionParam({ ...o, policy: "off" })).toBeUndefined();
     expect(extensionSessionParam({ ...o, graceMs: 0 })).toBeUndefined();
   });
+  test("its project, unless its tabs are to stay open", () => {
+    const project = { key: "0123456789abcdef0123", name: "repo" };
+    expect(JSON.parse(extensionSessionParam({ ...o, project })!)).toEqual({ ...JSON.parse(extensionSessionParam(o)!), project });
+    expect(extensionSessionParam({ ...o, project, policy: "off", background: true })).toBe('{"background":true}');
+    expect(extensionSessionParam({ ...o, project, graceMs: 0, background: true })).toBe('{"background":true}');
+  });
 });
 
 // ---------- tabs left behind ----------

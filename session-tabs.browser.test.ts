@@ -12,7 +12,7 @@ import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync } from
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "fs/promises";
 import { spawn } from "child_process";
 import { randomBytes } from "crypto";
-import { join } from "path";
+import { basename, join } from "path";
 import { ExtensionLinks } from "./extension-link.ts";
 import { provisionExtensionToken } from "./rechrome.ts";
 import { extensionSessionId } from "./session-tabs.ts";
@@ -416,6 +416,10 @@ test.skipIf(!enabled)("tabs left behind are found and closed, and only rech's (#
   expect(await h.rech("-s=live", "tab-list")).toContain("/live");
 }, 240_000);
 
+/** The tab groups in Chrome, with the paths of their tabs. */
+const groupsIn = async (browser: Awaited<ReturnType<typeof startBrowser>>) => await browser.ask(`chrome.tabGroups.query({}).then(groups => Promise.all(groups.map(async ({ id, title }) =>
+  ({ title, tabs: (await chrome.tabs.query({ groupId: id })).map(tab => new URL(tab.url).pathname).sort() }))).then(groups => groups.sort((a, b) => a.title < b.title ? -1 : 1)))`) as { title: string; tabs: string[] }[];
+
 /** A browser whose extension has its link to the daemon: from the first session, which starts Chrome. */
 async function startLinked(env: Record<string, string> = {}, { headed = false, isInstalled = false } = {}) {
   const root = await mkdtemp("/tmp/rstb-");
@@ -717,6 +721,9 @@ test.skipIf(!enabled)("a blank page belongs to nobody, and the session sees noth
   cleanups.push(() => silent.stop(true));
   expect(await h.run("-s=silent", "open", `http://127.0.0.1:${silent.port}/`, "--timeout", "2000")).toMatchObject({ code: 1, stdout: expect.stringContaining("Timeout 2000ms exceeded") });
   for (const session of ["nothing", "refused", "version", "silent"]) expect(await script("return page.url() + ' of ' + await owner(page)", session)).toBe(BLANK);
+  // Below, the user drags tabs into the group of `first`. They only go to a session that is alone there. (An idle blank one may be closed by now.)
+  for (const session of ["empty", "nothing", "refused", "version", "silent"]) await h.run(`-s=${session}`, "close");
+  await until("the first session is alone in the group", async () => JSON.stringify(await groupsIn(h.browser)) === JSON.stringify([{ title: "first", tabs: ["/first"] }]));
 
   // One that listens to everything, catches requests and has a script for every new page. Going back brings the same page.
   expect(await script(`
@@ -912,11 +919,11 @@ test.skipIf(!enabled || process.env.RECH_TEST_HEADED !== "1")("a session that ha
   expect(h.daemonLog()).toMatch(/session \S+-second ended: command: /);
 }, 240_000);
 
-test.skipIf(!enabled)("a tab group has the session's name, and a failed open leaves no blank tab", async () => {
+test.skipIf(!enabled)("a tab group has the name of its only session or of the project, and a failed open leaves no blank tab", async () => {
   const h = await startLinked({ RECH_BLANK_TAB_MS: "6000" });
   await h.rech("--isolate=check-the-prices", "open", h.url("/named"));
   const titles = () => h.browser.ask("chrome.tabGroups.query({}).then(groups => groups.map(group => group.title))");
-  await until("the group's name", async () => (await titles()).includes("check-the-prices"));
+  await until("the group's name", async () => JSON.stringify(await titles()) === JSON.stringify([`${basename(h.root)} (2)`]));
   await h.only("two tabs", "/first", "/named");
 
   const failed = await h.run("--isolate=nobody-there", "open", "http://127.0.0.1:1/");
@@ -936,4 +943,107 @@ test.skipIf(!enabled)("a tab group has the session's name, and a failed open lea
   // One that is open already keeps what it shows.
   expect((await h.run("--isolate=check-the-prices", "open", "http://127.0.0.1:1/")).code).not.toBe(0);
   expect(await h.rech("session", "ls")).toContain("check-the-prices");
+  await h.rech("-s=first", "close");
+  await until("the name of the one that is left", async () => JSON.stringify(await titles()) === JSON.stringify(["check-the-prices"]));
 }, 120_000);
+
+// ---------- one tab group per project ----------
+
+test.skipIf(!enabled)("two sessions in one tab group: whatever a page opens goes to its own session, also from behind", async () => {
+  const h = await startLinked({ RECH_TAB_GRACE: "600000" }), project = `${basename(h.root)} (2)`;
+  await h.rech("-s=second", "open", h.url("/second"));
+  await until("one group", async () => JSON.stringify(await groupsIn(h.browser)) === JSON.stringify([{ title: project, tabs: ["/first", "/second"] }]));
+  // Chrome names the tab in front as the opener.
+  await h.browser.show((await h.browser.page(h.url("/first")))!);
+  const tabs = async (session: string) => (await h.rech(`-s=${session}`, "tab-list")).split("\n").filter(line => /^- \d+:/.test(line));
+  const ways: [what: string, code: string][] = [
+    ["/link", "const a = document.createElement('a'); a.target = '_blank'; a.href = '/link'; document.body.append(a); a.click();"],
+    ["/noopener", "const a = document.createElement('a'); a.target = '_blank'; a.rel = 'noopener'; a.href = '/noopener'; document.body.append(a); a.click();"],
+    ["/script", "window.open('/script');"],
+    ["filled by a script", "window.open('').document.title = 'filled by a script';"],
+    ["/sized", "window.open('/sized', '', 'width=300,height=200');"],
+  ];
+  for (const [i, [what, code]] of ways.entries()) {
+    await h.rech("-s=second", "eval", `() => { ${code} }`);
+    await until(`the tab ${what}`, async () => { const open = await tabs("second"); return open.length === i + 2 && open.join().includes(what); });
+    expect(await tabs("first")).toEqual([expect.stringContaining(h.url("/first"))]);
+  }
+  // No other group came of it. Only a window of its own has none.
+  expect(await groupsIn(h.browser)).toEqual([{ title: project, tabs: expect.arrayContaining(["/first", "/link", "/noopener", "/script", "/second"]) }]);
+
+  await h.rech("-s=first", "close");
+  await until("only the first one's tab is closed", async () => !(await h.browser.pages()).includes(h.url("/first")));
+  expect(await tabs("second")).toHaveLength(ways.length + 1);
+  await until("the name of the one that is left", async () => (await groupsIn(h.browser))[0]?.title === "second");
+  await h.rech("-s=second", "close");
+  await h.only("none of theirs is left");
+}, 240_000);
+
+// Which window has the focus, a headless Chrome doesn't tell: it says so of all of them.
+test.skipIf(!enabled)("one of two sessions in a tab group is lost and comes back: the other goes on, and the user's tab stays in front", async () => {
+  const h = await startLinked({ RECH_TAB_GRACE: "600000" }), project = `${basename(h.root)} (2)`;
+  const groups = (what: string, ...expected: { title: string; tabs: string[] }[]) => until(what, async () => JSON.stringify(await groupsIn(h.browser)) === JSON.stringify(expected));
+  const inFront = async () => await h.browser.ask("chrome.tabs.query({ active: true }).then(tabs => tabs.map(tab => tab.url))");
+  await h.browser.show(await h.browser.load(h.url("/users-own-tab")));
+  await until("the user's tab in front", async () => JSON.stringify(await inFront()) === JSON.stringify([h.url("/users-own-tab")]));
+  await h.browser.ask("(globalThis.shown = [], chrome.tabs.onActivated.addListener(({ tabId }) => shown.push(tabId)), [])");
+
+  let { pid } = await h.run("-s=second", "open", h.url("/second"));
+  await groups("both in one group", { title: project, tabs: ["/first", "/second"] });
+  const tab = (await h.browser.page(h.url("/second")))!;
+  for (const collapsed of [false, true]) {
+    await h.browser.ask(`chrome.tabGroups.query({}).then(([{ id }]) => chrome.tabGroups.update(id, { collapsed: ${collapsed} })).then(() => [])`);
+    process.kill(pid, "SIGKILL");
+    await groups("the lost one's tab waits by itself", { title: "closing", tabs: ["/second"] }, { title: "first", tabs: ["/first"] });
+    expect(await h.rech("-s=first", "tab-list")).not.toContain("/second");
+    const [back, ...answers] = await Promise.all([h.run("-s=second", "open"), ...Array.from({ length: 5 }, (_, i) => Bun.sleep(i * 300).then(() => h.rech("-s=first", "eval", "() => location.pathname")))]);
+    expect(back.stderr).toContain("it has its tab back");
+    for (const answer of answers) expect(answer).toContain("/first");
+    pid = back.pid;
+    await groups("both in one group again", { title: project, tabs: ["/first", "/second"] });
+    expect((await h.browser.page(h.url("/second")))?.id).toBe(tab.id);
+    expect(await h.rech("-s=second", "eval", "() => location.pathname")).toContain("/second");
+  }
+  expect(await h.browser.ask("shown")).toEqual([]);
+  expect(await inFront()).toEqual([h.url("/users-own-tab")]);
+
+  // Somebody who asks for it sees the tab, also when the group is collapsed.
+  await h.browser.ask("chrome.tabGroups.query({}).then(([{ id }]) => chrome.tabGroups.update(id, { collapsed: true })).then(() => [])");
+  await h.rech("-s=second", "tab-new", h.url("/shown"), "--fg");
+  await until("the new tab in front", async () => JSON.stringify(await inFront()) === JSON.stringify([h.url("/shown")]));
+  expect(h.launches()).toBe(h.started);
+}, 240_000);
+
+test.skipIf(!enabled)("a tab of the user's in the group of two sessions stays the user's, also after a reload of the extension", async () => {
+  const h = await startLinked({ RECH_TAB_GRACE: "600000" });
+  await h.rech("-s=second", "open", h.url("/second"));
+  await until("one group", async () => (await groupsIn(h.browser)).length === 1);
+  await h.browser.load(h.url("/users-own-tab"));
+  await h.browser.ask(`chrome.tabs.query({}).then(tabs => {
+    const find = path => tabs.find(tab => tab.url.endsWith(path));
+    return chrome.tabs.group({ tabIds: [find("/users-own-tab").id], groupId: find("/first").groupId });
+  })`);
+  await until("the user's tab in the group", async () => (await groupsIn(h.browser))[0]!.tabs.includes("/users-own-tab"));
+  const eachHasItsOwn = async (...sessions: string[]) => {
+    for (const session of sessions)
+      expect((await h.rech(`-s=${session}`, "tab-list")).split("\n").filter(line => /^- \d+:/.test(line))).toEqual([expect.stringContaining(h.url(`/${session}`))]);
+  };
+  await Bun.sleep(1_000);
+  await eachHasItsOwn("first", "second");
+  // Nor when it goes to another page there.
+  await cdp((await h.browser.page(h.url("/users-own-tab")))!, "Page.navigate", { url: h.url("/users-next-page") });
+  await until("the user's next page", async () => (await h.browser.pages()).includes(h.url("/users-next-page")));
+  await Bun.sleep(1_000);
+  await eachHasItsOwn("first", "second");
+
+  const ups = h.ups();
+  await cdp((await h.browser.worker())!, "Runtime.evaluate", { expression: "setTimeout(() => chrome.runtime.reload(), 50)" });
+  await h.linked(ups + 1);
+  await eachHasItsOwn("first", "second");
+  await h.rech("-s=first", "close");
+  await h.only("only its own tab is closed", "/second", "/users-next-page");
+  await eachHasItsOwn("second");
+  await h.rech("-s=second", "close");
+  await h.only("the user's tab stays", "/users-next-page");
+  await until("no group is left", async () => !(await groupsIn(h.browser)).length);
+}, 240_000);

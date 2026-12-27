@@ -17,7 +17,7 @@ import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./cl
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
 import { FOCUS_USAGE, parseDurationMs, parseFocusArgs } from "./session-tabs.ts";
 import { createHash, randomBytes } from "crypto";
-import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, cpSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, constants as fsConstants } from "fs";
+import { writeFileSync, mkdirSync, fstatSync, statSync, appendFileSync, existsSync, realpathSync, accessSync, copyFileSync, unlinkSync, readFileSync, readdirSync, renameSync, readlinkSync, rmdirSync, rmSync, constants as fsConstants } from "fs";
 import { hostname, homedir, networkInterfaces } from "os";
 import { isIP, isIPv4 } from "net";
 import { join, basename, dirname, resolve, isAbsolute, sep } from "path";
@@ -1197,7 +1197,10 @@ export function syncExtensionDist(source: string, dest: string): boolean {
     if (statSync(from).isDirectory()) {
       changed = syncExtensionDist(from, to) || changed;
     } else if (!existsSync(to) || !readFileSync(from).equals(readFileSync(to))) {
-      cpSync(from, to, { dereference: true }); // this also replaces a file that is read-only, like the package it came from
+      // In its place, which also works for one that is read-only, like the package it came from. Bun 1.3's cpSync() left a
+      // file that was there as it was, and said nothing.
+      const next = `${to}.${process.pid}.new`;
+      try { copyFileSync(from, next); renameSync(next, to); } finally { rmSync(next, { force: true }); }
       changed = true;
     }
   }

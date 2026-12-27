@@ -7,7 +7,9 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
-import { dirname, join } from "path";
+import { basename, dirname, join } from "path";
+import { createShare, redeemInvite, writeShares, type ShareConfig } from "./shares.ts";
+import { bearerOf } from "./secret.ts";
 
 const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "extension-update.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const cleanups: Array<() => unknown> = [];
@@ -223,7 +225,7 @@ async function startHost(env: Record<string, string>, opts: { modern?: boolean; 
   /** Kill a session's browser process, as a crash would: its tabs stay. */
   const kill = (session: string) => process.kill(JSON.parse(readFileSync(join(root, "state", `${session}.json`), "utf8")).pid, "SIGKILL");
   const audit = () => readFileSync(join(root, ".rechrome", "audit.jsonl"), "utf8");
-  const api = async (path: string, body: object) => (await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { Authorization: `Bearer ${listener.key}` }, body: JSON.stringify(body) })).text();
+  const api = async (path: string, body: object, bearer = listener.key) => (await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { Authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) })).text();
   return { root, api, rech, cli, browser, daemonLog, lastSession, tabsOf, until, kill, audit };
 }
 
@@ -478,11 +480,14 @@ test("with an extension that closes tabs itself: what close says, and why sessio
   expect(back.code).toBe(0);
   expect(back.stderr).toMatch(/\[rech\] this session was lost at \S+ \(its process was killed or crashed\); it has its tab back/);
   expect(h.tabsOf(lost)).toEqual(["https://kept.test"]);
-  // The extension knows the session by the same id each time, and by no name.
+  // The extension knows the session by the same id each time, and by no name but its project's, here the folder's.
   const ids = h.cli().filter(l => l.session === lost && l.cmd === "open").map(l => JSON.parse(l.extension!));
-  expect(ids[0]).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto", background: true });
+  const project = { key: expect.stringMatching(/^[0-9a-f]{20}$/), name: basename(h.root) };
+  expect(ids[0]).toEqual({ session: expect.stringMatching(/^[0-9a-f]{20}$/), graceMs: 120_000, policy: "auto", project, background: true });
   expect(ids[1]).toEqual(ids[0]);
-  expect(JSON.parse(h.cli().find(l => l.session === one && l.cmd === "open")!.extension!).session).not.toBe(ids[0].session);
+  const other = JSON.parse(h.cli().find(l => l.session === one && l.cmd === "open")!.extension!);
+  expect(other.session).not.toBe(ids[0].session);
+  expect(other.project).toEqual(ids[0].project);
 
   // --- lost again, and closed: the extension will do it ------------------------------------------
   h.kill(lost);
@@ -508,6 +513,25 @@ test("with an extension that closes tabs itself: what close says, and why sessio
   const fresh = h.cli().filter(l => l.session === lost && l.cmd === "open").map(l => !!JSON.parse(l.extension!).fresh);
   expect(fresh).toEqual([false, false, true, false]);
 }, 120_000);
+
+test("a guest's sessions are never in the owner's project, whatever the guest says that it works on", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  const config: ShareConfig = { version: 1, shares: [] };
+  const share = createShare(config, { label: "alice", profiles: ["qa"], via: ["qa"], maxDevices: 2 });
+  const guests = ["laptop", "phone"].map(name => bearerOf(redeemInvite(config, share.id, name).token));
+  await writeShares(config, join(h.root, ".rechrome", "shares.json"));
+  const env = { PLAYWRIGHT_MCP_PROFILE_DIRECTORY: "QA", PLAYWRIGHT_MCP_EXTENSION_ID: "a".repeat(32), PLAYWRIGHT_MCP_EXTENSION_TOKEN: "token-QA" }; // as a client on this computer sends it
+  const run = async (identity: object, bearer?: string) => JSON.parse(await h.api("/run", { args: ["open", "https://a.test"], env, identity: { profile: "qa", ...identity } }, bearer));
+  const repo = (folder: string) => ({ key: `worktree:/ws/${folder}`, label: `github.com/o/repo#${folder}@${folder}` });
+  // The daemon looks for new shares every second.
+  await Bun.sleep(1_500);
+  for (const bearer of [undefined, ...guests]) for (const folder of ["main", "fix"]) expect(await run(repo(folder), bearer)).toMatchObject({ status: 0 });
+  const opened = h.cli().filter(l => l.cmd === "open"), projects = opened.map(l => JSON.parse(l.extension!).project);
+  expect(new Set(opened.map(l => l.session)).size).toBe(6);
+  expect(projects.map(project => project.name)).toEqual(["repo", "repo", "alice", "alice", "alice", "alice"]);
+  // The worktrees of a repository are together, and each guest is on its own.
+  expect(projects.map(project => projects.findIndex(({ key }) => key === project.key))).toEqual([0, 0, 2, 2, 4, 4]);
+}, 60_000);
 
 test("a session the daemon ends itself: the next command hears the real reason (#184)", async () => {
   const h = await startHost({}, { modern: true, profiles: "*" });

@@ -61,7 +61,7 @@ import { onlyBlankTabs, closeSessionTabs, describeCloseTabs, envDurationMs, exte
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
 
-// The name of a session's tab group in Chrome: what tells it from the others there. That is the name somebody gave the
+// The name of a session's tab group in Chrome while no other session of its project is open. That is the name somebody gave the
 // session (`--isolate=login`, `-s=login`), else the project it works for:
 //   "host/owner/repo#main@main"     -> "repo"            (a checkout in tree/main says nothing)
 //   "host/owner/repo#dir@feature"   -> "repo:feature"
@@ -69,17 +69,32 @@ const CERT_RENEW_THRESHOLD_DAYS = 7;
 //   "host:/path/to/dir"             -> "dir"             (no git)
 export const MAX_GROUP_LABEL_LEN = 24; // the extension cuts at the same length (connectedTabGroup.ts in the fork)
 const PLAIN_BRANCHES = new Set(["main", "master"]);
+// <remote>#<folder>@<branch>, as deriveIdentity() makes it. Only a remote has a "/", and the others may have a "#".
+const GIT_LABEL = /^(?:([^@#]*\/[^@#]*)#)?([^@:/]*)(?:@(.+))?$/;
+const lastOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? "";
 export function groupLabel(client: string, session = ""): string {
   const cut = (label: string) => label.length > MAX_GROUP_LABEL_LEN ? `${label.slice(0, MAX_GROUP_LABEL_LEN - 1)}…` : label;
   const name = session.replace(/^iso_/, "");
   if (name && !isIsoSession(session)) return cut(name);
   const of = (project: string, branch?: string) => cut(branch && !PLAIN_BRANCHES.has(branch) ? `${project}:${branch}` : project);
-  const lastOf = (path: string) => path.split("/").filter(Boolean).pop() ?? "";
   const url = client.match(/^https?:\/\/[^/]+\/[^/]+\/([^/]+?)(?:\/tree\/(.+))?$/);
   if (url) return of(url[1]!, url[2]);
-  const git = client.match(/^(?:(.*)#)?([^#@:/]*)(?:@(.+))?$/);
+  const git = client.match(GIT_LABEL);
   if (git && (git[1] || git[3])) return of(lastOf(git[1] ?? "") || git[2]!, git[3]);
   return cut(lastOf(client.replace(/^[^:/]+:(?=.)/, "")) || client);
+}
+
+/**
+ * The project whose sessions share a tab group: the repository, so that its worktrees are together, or the folder without
+ * one. `scope`: whose sessions they are, if not this computer's own. The key keeps them apart from everybody else's, whatever
+ * the client says its project is. A share's guest has one project, named after the share.
+ */
+export function projectOf(o: { label: string; key: string; scope?: string; share?: string; socketRoot: string }): { key: string; name: string } {
+  const remote = (o.label.match(/^https?:\/\/(.+?)(?:\/tree\/.+)?$/) ?? o.label.match(GIT_LABEL))?.[1];
+  // A remote like "../origin" is another repository in each folder. So is the folder's name alone: never use that as the key.
+  const base = o.share !== undefined ? "" : remote && !remote.startsWith(".") ? remote : o.key;
+  const name = o.share ?? (lastOf(base) || o.label);
+  return { key: createHash("sha256").update([o.socketRoot, "project", o.scope ?? "", base].join("\0")).digest("hex").slice(0, 20), name: name.slice(0, 64) };
 }
 
 // Idle sessions are reaped on a TTL (#183): a client that stops sending commands (it finished or
@@ -1648,6 +1663,7 @@ export async function serve() {
       let args: string[];
       let sessionId: string;
       let clientName = "";
+      let projectBase = ""; // none for a client that is known only by its address
       let clientEnv: Record<string, string> = {};
       if (Array.isArray(body)) {
         args = body;
@@ -1670,6 +1686,7 @@ export async function serve() {
           const hashInput = id?.profile ? `${keyBase}\u0000${id.profile}` : keyBase;
           sessionId = createHash("sha256").update(hashInput).digest("hex").slice(0, 8);
           clientName = labelBase || keyBase;
+          projectBase = keyBase;
           log(`session from identity: ${clientName}${id?.profile ? ` profile:${id.profile}` : ""} [${keyBase}] -> ${sessionId}`);
         } else {
           const clientAddr = remoteAddr();
@@ -2014,12 +2031,13 @@ export async function serve() {
         }
       }
 
+      const project = projectBase ? projectOf({ label: clientName, key: projectBase, scope: cred || scoped ? owner : "", share: cred?.share.label, socketRoot: tmpSocketRoot() }) : undefined;
       const childEnv: Record<string, string | undefined> = {
         ...(clientName ? { PLAYWRIGHT_MCP_CLIENT_NAME: groupLabel(clientName, clientSession) } : {}),
         ...passthroughEnv,
         // Which session the extension is connecting (session-tabs.ts). Without an address, a session
         // that takes its tabs back stays on the page it was on.
-        PLAYWRIGHT_MCP_EXTENSION_SESSION: extensionMode ? extensionSessionParam({ socketRoot: tmpSocketRoot(), session: namespacedSession, policy: TAB_POLICY, graceMs: TAB_GRACE_MS, fresh: endedSessions.get(namespacedSession)?.closed, background: !foreground }) : undefined,
+        PLAYWRIGHT_MCP_EXTENSION_SESSION: extensionMode ? extensionSessionParam({ socketRoot: tmpSocketRoot(), session: namespacedSession, policy: TAB_POLICY, graceMs: TAB_GRACE_MS, fresh: endedSessions.get(namespacedSession)?.closed, background: !foreground, project }) : undefined,
         // The session's process never brings a tab to the front by itself, whoever opened the session:
         // what is to be seen, focusSession() shows.
         PLAYWRIGHT_MCP_BACKGROUND: extensionMode ? "1" : undefined,

@@ -180,6 +180,7 @@ export class ExtensionUpdate {
     }
     writeFileSync(note, JSON.stringify({ version: ours, isDone: false } satisfies Brought));
     sync(shipped, installed); // the manifest last: the extension takes it as the sign that all files are there
+    if (versionIn(installed) !== ours) throw new Error(`the files in ${installed} could not be replaced`);
     writeFileSync(note, JSON.stringify({ version: ours, isDone: true } satisfies Brought));
     this._o.log(`extension: version ${ours} is in ${installed} now${theirs === failed ? "" : `, and ${theirs} in ${previous}`}`);
     return ours;

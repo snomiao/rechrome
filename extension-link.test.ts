@@ -19,7 +19,7 @@ function startLinks(o: { file?: string; tokens?: string[]; port?: number } = {})
     file = join(dir, "home", "extension-link.json");
   }
   const lines: string[] = [];
-  const links = new ExtensionLinks({ file, tokens: async () => o.tokens ?? [TOKEN], log: line => lines.push(line), waitMs: { first: 0, started: 1500, once: 1000, again: 1000 }, reloadMs: 1000 });
+  const links = new ExtensionLinks({ file, tokens: async () => o.tokens ?? [TOKEN], log: line => lines.push(line), waitMs: { first: 0, started: 1500, once: 1000, again: 1000 }, reloadMs: 1000, proofMs: 500 });
   links.start(o.port);
   cleanups.push(() => links.stop());
   return { links, file, lines, session: (token = TOKEN) => JSON.parse(links.forSession(token)!) as { opener: string; ticket: string; link: Link } };
@@ -100,14 +100,18 @@ test("after a reload of the extension, a session comes back with the key of the 
   const asked = askAgain(opener, link, seal(link, { folder: profile.folder }));
   await Bun.sleep(200);
   const seen: unknown[] = [];
-  let noTabs = false;
-  const extension = connect(link, { profile, onOpen: (url, firstWindow, again) => { seen.push([url, firstWindow, again]); return { noTabs }; } });
+  let noTabs = false, problem: string | undefined;
+  const extension = connect(link, { profile, onOpen: (url, firstWindow, again) => { seen.push([url, firstWindow, again]); return problem ? { error: problem } : { noTabs }; } });
   expect(await asked).toEqual({ opened: true, noTabs: false });
   expect(seen).toEqual([["chrome-extension://x/connect.html?mcpRelayUrl=1", false, true]]);
   noTabs = true;
   expect(await askAgain(opener, link, seal(link, { folder: profile.folder }))).toEqual({ opened: false, noTabs: true });
-  // Any other session opens as before.
   noTabs = false;
+  // It is there and has still to do with an earlier try: the session may wait longer than for one that is gone.
+  problem = "An earlier connection is just taking the tabs";
+  expect(await askAgain(opener, link, seal(link, { folder: profile.folder }))).toEqual({ opened: false, noTabs: false, busy: true });
+  problem = undefined;
+  // Any other session opens as before.
   await links.open(TOKEN, "chrome-extension://x/connect.html?mcpRelayUrl=2");
   expect(seen.at(-1)).toEqual(["chrome-extension://x/connect.html?mcpRelayUrl=2", false, undefined]);
   extension.ws.close();
@@ -480,3 +484,28 @@ test("RECH_LINK_PORT", () => {
   expect([undefined, "", "0", " 13774 ", "off", "No"].map(linkPort)).toEqual([undefined, undefined, 0, 13774, false, false]);
   for (const value of ["-1", "70000", "auto"]) expect(() => linkPort(value)).toThrow("RECH_LINK_PORT");
 });
+
+test("an extension that is too slow to show its profile is there all the same", async () => {
+  const { links, session } = startLinks(), { opener, link } = session(), profile = makeProfile();
+  let isSlow = true;
+  const answers: Promise<void>[] = [];
+  const slow = () => connect(link, { profile, onProve: async () => { if (isSlow) await answers[answers.push(Bun.sleep(1500)) - 1]; } });
+  const extension = slow();
+  await extension.up;
+  // Only one can be meant.
+  expect(await askAgain(opener, link, seal(link, { folder: profile.folder }))).toEqual({ opened: true, noTabs: false });
+  // The connection of the worker before is still there, or a copy of the profile is open: it doesn't say which one is meant.
+  const other = slow();
+  await other.up;
+  expect(await askAgain(opener, link, seal(link, { folder: profile.folder }))).toEqual({ opened: false, noTabs: false, busy: true });
+  expect([extension.opened.length, other.opened.length]).toEqual([1, 0]);
+  // Any other session goes through the connect page, which checks the token.
+  expect(await links.open(TOKEN, "chrome-extension://x/connect.html?mcpRelayUrl=2", profile.folder)).toBe(false);
+  // One that answers and is in another profile is not there.
+  isSlow = false;
+  const elsewhere = makeProfile();
+  expect(await askAgain(opener, link, seal(link, { folder: elsewhere.folder }))).toEqual({ opened: false, noTabs: false });
+  // The late ones still write to the profile's folder, which goes with the test.
+  await Promise.all(answers);
+  await Bun.sleep(50);
+}, 20_000);
