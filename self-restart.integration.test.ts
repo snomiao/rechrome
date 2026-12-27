@@ -25,7 +25,7 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   await mkdir(join(home, "socks", "cli"), { recursive: true });
   await mkdir(join(home, ".rechrome"));
   await writeFile(join(home, ".rechrome", "profiles.json"), JSON.stringify({ qa: { profileDir: "QA", extensionId: "a".repeat(32), token: "test-token" } }));
-  for (const name of await readdir(import.meta.dir)) if (/(?<!\.(test|spec))\.(ts|mjs)$/.test(name)) await copyFile(join(import.meta.dir, name), join(root, name));
+  for (const name of await readdir(import.meta.dir)) if (/(?<!\.(test|spec))\.(ts|mjs)$|^desktop-apps\.json$/.test(name)) await copyFile(join(import.meta.dir, name), join(root, name));
   await mkdir(join(root, "secret-rules"));
   await copyFile(join(import.meta.dir, "secret-rules", "gitleaks.toml"), join(root, "secret-rules", "gitleaks.toml"));
   await symlink(join(import.meta.dir, "node_modules"), join(root, "node_modules"));

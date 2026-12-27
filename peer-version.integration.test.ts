@@ -7,7 +7,7 @@ import { PROTOCOL } from "./peer-version.ts";
 // A real daemon of one rechrome version and CLIs of others, on one machine (one HOME), over its
 // management listener: each side says its version (peer-version.ts), the CLI names a daemon of
 // another version once with what to do, and an old peer on either side works as before.
-const MODULES = (await readdir(import.meta.dir)).filter(f => /\.(ts|mjs)$/.test(f) && !/\.(test|spec)\.ts$/.test(f));
+const MODULES = (await readdir(import.meta.dir)).filter(f => /\.(ts|mjs)$|^desktop-apps\.json$/.test(f) && !/\.(test|spec)\.ts$/.test(f));
 const cleanups: Array<() => void | Promise<void>> = [];
 afterAll(async () => { for (const c of cleanups.reverse()) await c(); });
 const reserve = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };

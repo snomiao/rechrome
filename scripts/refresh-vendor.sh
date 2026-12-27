@@ -47,7 +47,8 @@ bash scripts/check-vendor-src.sh  # the same guard release CI runs
 # The branch is regenerated from main on every run, so overwriting it is intended.
 git push -q --force origin "$BRANCH"
 
-pr="$(gh pr list --base main --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+# Not one from a fork: anybody can name a branch like this there.
+pr="$(gh pr list --base main --head "$BRANCH" --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')"
 if [[ -n "$pr" ]]; then
   echo "refresh-vendor: updated PR #$pr"
 else

@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! rechrome-tray — a native menu-bar / system-tray icon for the rechrome
 //! `serve` daemon.
 //!
@@ -17,6 +18,8 @@ mod imp {
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
     use std::process::Command;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use tao::event::{Event, StartCause};
@@ -236,22 +239,29 @@ mod imp {
         }
     }
 
+    /// A program to start. The tray has no console on Windows, so each would open one of its own there.
+    fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+        #[allow(unused_mut)]
+        let mut cmd = Command::new(program);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        cmd
+    }
+
     /// Whether `pm` (oxmgr `list` / pm2 `jlist`) has exactly `rechrome` registered. Exact match:
     /// other processes' names and paths often contain "rechrome" too (e.g. `rechrome-serve`).
     fn pm_registers_rechrome(pm: &str, list: &str) -> bool {
         // npm-installed managers are `.cmd` shims on Windows, which only cmd.exe resolves.
         let mut cmd = if cfg!(target_os = "windows") {
-            let mut c = Command::new("cmd");
+            let mut c = command("cmd");
             c.args(["/C", pm]);
             c
         } else {
-            Command::new(pm)
+            command(pm)
         };
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
-        }
         cmd.arg(list)
             .output()
             .map(|o| {
@@ -289,13 +299,13 @@ mod imp {
 
     /// `bunx <pm> <verb> rechrome` — mirrors how `rech` manages the daemon.
     fn pm_action(verb: &str) {
-        let _ = Command::new("bunx")
+        let _ = command("bunx")
             .args(["-y", pm_bin(), verb, "rechrome"])
             .spawn();
     }
 
     /// The settings window (`rech ui`): the one that `rech` named when it started the tray, or one on PATH.
-    /// None where it isn't installed, and then the menu doesn't offer it.
+    /// None where it isn't installed.
     fn settings_app() -> Option<std::path::PathBuf> {
         let name = if cfg!(windows) { "rechrome-settings.exe" } else { "rechrome-settings" };
         std::env::var_os("RECH_UI_BIN")
@@ -305,13 +315,34 @@ mod imp {
             .find(|path| path.is_file())
     }
 
+    /// `rech ui`, which fetches the settings window and opens it. `rech` says how to run it when it started the tray,
+    /// and only where there is a window to fetch.
+    fn rech_ui() -> Option<Command> {
+        let mut cmd = command(std::env::var_os("RECH_TRAY_RUNTIME")?);
+        cmd.arg(std::env::var_os("RECH_TRAY_SCRIPT")?).arg("ui");
+        Some(cmd)
+    }
+
+    /// What `rech ui` is doing.
+    const IDLE: u8 = 0;
+    const GETTING: u8 = 1;
+    const FAILED: u8 = 2;
+
+    fn settings_text(state: u8) -> &'static str {
+        match state {
+            GETTING => "Settings…  (opening)",
+            FAILED => "Settings…  (failed: `rech ui` says why)",
+            _ => "Settings…",
+        }
+    }
+
     fn open_in_browser(url: &str) {
         #[cfg(target_os = "macos")]
-        let _ = Command::new("open").arg(url).spawn();
+        let _ = command("open").arg(url).spawn();
         #[cfg(target_os = "windows")]
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        let _ = command("cmd").args(["/C", "start", "", url]).spawn();
         #[cfg(target_os = "linux")]
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        let _ = command("xdg-open").arg(url).spawn();
     }
 
     fn copy_to_clipboard(text: &str) {
@@ -331,7 +362,7 @@ mod imp {
             if tool[0] == "wl-copy" && std::env::var_os("WAYLAND_DISPLAY").is_none() {
                 continue;
             }
-            let mut cmd = Command::new(tool[0]);
+            let mut cmd = command(tool[0]);
             cmd.args(&tool[1..]).stdin(std::process::Stdio::piped());
             if let Ok(mut child) = cmd.spawn() {
                 let written = child.stdin.take().is_some_and(|mut stdin| {
@@ -455,10 +486,11 @@ mod imp {
             &hide_item,
         ]);
 
-        if settings_app().is_some() {
+        if settings_app().is_some() || rech_ui().is_some() {
             let _ = menu.insert(&settings_item, 1);
         }
 
+        let settings_state = Arc::new(AtomicU8::new(IDLE));
         let mut tray: Option<TrayIcon> = None;
         let mut current: Option<Parsed> = None;
         let mut last_health: Option<Health> = None;
@@ -517,6 +549,7 @@ mod imp {
                 }
                 Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                     refresh(&tray, &status_item, &mut current, &mut last_health);
+                    settings_item.set_text(settings_text(settings_state.load(Ordering::Relaxed)));
                 }
                 _ => {}
             }
@@ -530,8 +563,17 @@ mod imp {
                     pm_action("stop");
                 } else if ev.id == *settings_item.id() {
                     // Looked up again: it may have been replaced since. A thread waits for its end, or it stays a zombie.
-                    if let Some(mut child) = settings_app().and_then(|app| Command::new(app).spawn().ok()) {
+                    if let Some(mut child) = settings_app().and_then(|app| command(app).spawn().ok()) {
                         std::thread::spawn(move || child.wait());
+                    } else if let Some(mut rech) = rech_ui() {
+                        if settings_state.swap(GETTING, Ordering::Relaxed) != GETTING {
+                            settings_item.set_text(settings_text(GETTING));
+                            let state = settings_state.clone();
+                            std::thread::spawn(move || {
+                                let opened = rech.status().is_ok_and(|status| status.success());
+                                state.store(if opened { IDLE } else { FAILED }, Ordering::Relaxed);
+                            });
+                        }
                     }
                 } else if ev.id == open_id {
                     if let Some(p) = current.as_ref() {

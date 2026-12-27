@@ -480,6 +480,14 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
     client sends again) and closes its WebRTC connections. If the command fails, all of that is taken back.
   - A LaunchAgent has to name `rechrome-cli.mjs`, not `rech`: that one is a native program after its first run.
   - Test: `self-restart.integration.test.ts` (`RECH_RESTART_POLL_MS`).
+- **The tray icon and the settings window aren't in the npm package** (`desktop-apps.ts`). When `tray/` or `ui/` change on main,
+  `.github/workflows/desktop.yml` builds them into a prerelease of their own (`desktop-…`) and opens a pull request with
+  `desktop-apps.json`, their names and checksums. Users get them with the release after that one is merged. Easy to break:
+  - Nothing is saved before its checksum is right, and the address is no setting: a project's `.env.local` could change it.
+  - Never replace the files of a `desktop-…` release: published versions of rechrome know their checksums.
+  - `rech setup` starts a tray that is there, and never downloads one. A running tray stays until `rech tray hide`.
+  - What they are built from is listed in `SOURCES` (`scripts/desktop-apps.ts`) and twice in the workflow; a test compares them.
+  - Tests never show an icon or a window: stand-in programs, and a `ps` of their own (`desktop-apps.test.ts`).
 - **Every pull request runs `bun run test` and the tab tests in a real browser** on GitHub
   (`.github/workflows/test.yml`). The suite has time limits that a busy Mac misses: believe that run. The tab tests run with
   the pinned Chromium and with the newest Chrome for Testing (here: `RECH_TEST_CHROME=<path>`), on Mondays too. A new Chrome

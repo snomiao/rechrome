@@ -174,7 +174,7 @@ function packageCopy(text) {
   fs.mkdirSync(copy, { recursive: true });
   for (const name of fs.readdirSync(source)) {
     const from = path.join(source, name);
-    if ((name.endsWith(".ts") || name.endsWith(".mjs") || name === "cli-help.txt") && fs.statSync(from).isFile()) fs.copyFileSync(from, path.join(copy, name));
+    if ((name.endsWith(".ts") || name.endsWith(".mjs") || name === "cli-help.txt" || name === "desktop-apps.json") && fs.statSync(from).isFile()) fs.copyFileSync(from, path.join(copy, name));
     else if (["node_modules", "vendor", "secret-rules", "extension"].includes(name)) fs.symlinkSync(from, path.join(copy, name), "junction");
   }
   fs.writeFileSync(path.join(copy, "package.json"), text);

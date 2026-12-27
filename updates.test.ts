@@ -61,7 +61,7 @@ function globalInstall(home: string, installed: string) {
   const root = join(home, "bun", "install", "global", "node_modules", "rechrome");
   mkdirSync(root, { recursive: true });
   const { files } = JSON.parse(readFileSync(join(here, "package.json"), "utf8")) as { files: string[] };
-  for (const name of files) if (/\.(ts|mjs)$/.test(name) && existsSync(join(here, name))) copyFileSync(join(here, name), join(root, name));
+  for (const name of files) if (/\.(ts|mjs)$|^desktop-apps\.json$/.test(name) && existsSync(join(here, name))) copyFileSync(join(here, name), join(root, name));
   cpSync(join(here, "secret-rules"), join(root, "secret-rules"), { recursive: true });
   symlinkSync(join(here, "node_modules"), join(root, "node_modules"), "junction");
   writeFileSync(join(root, "package.json"), JSON.stringify({ name: "rechrome", version: installed, type: "module", bin: { rech: "./rechrome-cli.mjs", rechrome: "./rechrome-cli.mjs" } }));

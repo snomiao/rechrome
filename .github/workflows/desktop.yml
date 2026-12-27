@@ -1,0 +1,140 @@
+# The tray icon (tray/) and the settings window (ui/) for macOS and Windows. They aren't in the npm package: this puts them
+# into a release of their own when they change, and opens a pull request with their names and checksums (desktop-apps.json).
+# Once that is merged and released, `rech ui` and `rech tray show` fetch them. A pull request only compiles them.
+name: Desktop apps
+on:
+  # Both lists: SOURCES in scripts/desktop-apps.ts.
+  push:
+    branches: [main]
+    paths:
+      - 'tray/**'
+      - 'ui/**'
+      - 'admin-client.ts'
+      - 'rtc-channel.ts'
+      - 'e2e.ts'
+      - 'token.ts'
+      - 'peer-version.ts'
+      - 'scripts/desktop-apps.ts'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'tray/**'
+      - 'ui/**'
+      - 'admin-client.ts'
+      - 'rtc-channel.ts'
+      - 'e2e.ts'
+      - 'token.ts'
+      - 'peer-version.ts'
+      - 'scripts/desktop-apps.ts'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  compile:
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - run: bun run ui:build
+      - run: cargo test --locked --manifest-path tray/Cargo.toml
+      - run: cargo test --locked --manifest-path ui/src-tauri/Cargo.toml --features custom-protocol
+
+  plan:
+    if: github.event_name != 'pull_request' && github.repository == 'snomiao/rechrome' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      hash: ${{ steps.hash.outputs.hash }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Compare the sources with those of the last build
+        id: hash
+        run: |
+          hash="$(bun scripts/desktop-apps.ts hash)"
+          echo "hash=$hash" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.hash != 'same' || github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        # Each also builds for the other processor of its system. GitHub's Macs with an Apple processor are scarce.
+        os: [macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - run: bun scripts/desktop-apps.ts build desktop-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: desktop-out
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: automation/desktop-apps
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: ${{ runner.temp }}/desktop
+          merge-multiple: true
+      # A new tag for each attempt: a published rechrome knows the checksums of the old one's files. It is no version (v1.2.3),
+      # and never the latest release: release.yml looks at that one.
+      - name: Make the release
+        run: |
+          tag="desktop-$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT-${GITHUB_SHA::7}"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          bun scripts/desktop-apps.ts manifest "$tag" "$RUNNER_TEMP/desktop"
+          gh release create "$tag" "$RUNNER_TEMP"/desktop/*.gz --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Desktop apps ${GITHUB_SHA::7}" \
+            --notes "The tray icon and the settings window of rechrome. \`rech tray show\` and \`rech ui\` fetch them: there is nothing to install by hand."
+      - name: Download them as rechrome does
+        run: bun scripts/desktop-apps.ts check
+      # "fix": merging it has to release a rechrome that knows the new programs.
+      - name: Open the pull request
+        run: |
+          title="fix(desktop): the tray icon and the settings window of ${GITHUB_SHA::7}"
+          git switch -q -C "$BRANCH"
+          git add desktop-apps.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "$title"
+          # The branch is made anew from main on every run, so overwriting it is intended.
+          git push -q --force origin "$BRANCH"
+          # Not one from a fork: anybody can name a branch like this there.
+          pr="$(gh pr list --base main --head "$BRANCH" --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')"
+          if [[ -n "$pr" ]]; then
+            gh pr edit "$pr" --title "$title"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$title" --body "The tray icon or the settings window changed. They are built and in a release of their own; this names its files and their checksums. Merge it to give them to everybody with the next rechrome. Opened by desktop.yml."
+          fi
