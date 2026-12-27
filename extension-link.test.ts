@@ -488,7 +488,8 @@ test("RECH_LINK_PORT", () => {
 test("an extension that is too slow to show its profile is there all the same", async () => {
   const { links, session } = startLinks(), { opener, link } = session(), profile = makeProfile();
   let isSlow = true;
-  const slow = () => connect(link, { profile, onProve: async () => { if (isSlow) await Bun.sleep(1500); } });
+  const answers: Promise<void>[] = [];
+  const slow = () => connect(link, { profile, onProve: async () => { if (isSlow) await answers[answers.push(Bun.sleep(1500)) - 1]; } });
   const extension = slow();
   await extension.up;
   // Only one can be meant.
@@ -504,4 +505,7 @@ test("an extension that is too slow to show its profile is there all the same", 
   isSlow = false;
   const elsewhere = makeProfile();
   expect(await askAgain(opener, link, seal(link, { folder: elsewhere.folder }))).toEqual({ opened: false, noTabs: false });
+  // The late ones still write to the profile's folder, which goes with the test.
+  await Promise.all(answers);
+  await Bun.sleep(50);
 }, 20_000);
