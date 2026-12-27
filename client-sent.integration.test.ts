@@ -73,7 +73,7 @@ test.each([["click e1", 1], ["tab-list", 2]])("the connection to the daemon brea
   }
 }, 40_000);
 
-test.each(["127.0.0.1:9", "0.0.0.1:81"])("nobody listens at %s: the command wasn't sent, and nothing says that it may have run", async host => {
+test.each(["127.0.0.1:9", "255.255.255.255:81"])("nobody listens at %s: the command wasn't sent, and nothing says that it may have run", async host => {
   const { rech } = await setUp(() => Response.json(DONE));
   for (const env of [{}, { RECH_NO_CLIENT_DAEMON: "1" }] as Record<string, string>[]) {
     const { status, stderr } = await rech(["click", "e1"], { ...env, RECHROME_URL: `http://${host}/#key=k` });
@@ -92,8 +92,8 @@ async function listen(onSocket: (socket: net.Socket) => void): Promise<number> {
   return (server.address() as net.AddressInfo).port;
 }
 
-/** An address that no computer sends anything to. */
-const NO_ROUTE = "http://0.0.0.1:81/run";
+/** Connecting fails at once: TCP has no broadcast. 0.0.0.1 only does so on macOS; Linux waits for an answer. */
+const NO_ROUTE = "http://255.255.255.255:81/run";
 
 const click = { args: ["click", "e1"], body: '{"args":["click","e1"]}' };
 function newPool(dialMs?: number) {
