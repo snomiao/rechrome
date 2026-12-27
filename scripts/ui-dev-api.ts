@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { hostname } from "node:os";
 import {
   readTokenRegistry, writeTokenRegistry, readChromeProfileCache, detectListenChoices, chooseListenAddress,
-  freeListenerPort, addRtcListenerTo, rechromeVersion, RECH_DIR,
+  freeListenerPort, addRtcListenerTo, listenerLink, rechromeVersion, RECH_DIR,
 } from "../rechrome.ts";
 import { readListeners, listenerUrl } from "../listeners.ts";
 import { handleManageApi, type ManageCtx, type SessionRow } from "../manage-api.ts";
@@ -56,6 +56,8 @@ const ctx: ManageCtx = {
   outputDir: join(RECH_DIR, "output"),
   chromeAccessProblem: () => chromeProblem,
   reloadShares: async () => {}, // the daemon reloads shares.json on its own within a second
+  listenerLink,
+  connect: async () => ({ ok: false, text: "The dev API doesn't connect to other machines. In a terminal: rech connect" }),
 };
 
 // Sessions and Chrome access come from the daemon itself, refreshed in the background.

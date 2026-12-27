@@ -45,7 +45,7 @@ main { max-width: 1120px; margin: 0 auto; padding: 20px; }
 .hint { color: var(--muted); font-size: 13px; margin: 4px 0 12px; }
 .empty { color: var(--muted); padding: 18px; text-align: center; background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius); }
 
-.cards { display: grid; gap: 12px; }
+.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
 .card.dim { opacity: .65; }
 .card > header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -60,16 +60,27 @@ td.actions { text-align: right; white-space: nowrap; }
 td.actions > * + * { margin-left: 6px; }
 .card footer.actions { padding-top: 10px; border-top: 1px solid var(--border); }
 
-.form { display: grid; gap: 12px; margin-bottom: 12px; }
+.form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
 .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
 .row > .field { flex: 1; min-width: 160px; }
 .row.end { justify-content: flex-end; }
 .row.between { justify-content: space-between; align-items: center; }
-.field { display: grid; gap: 4px; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .field .label { font-size: 12px; font-weight: 600; color: var(--muted); }
 .field .hint { margin: 0; font-size: 12px; }
 input, select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; min-width: 0; width: 100%; }
 input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.row.top-aligned { align-items: flex-start; }
+.row.renew { margin-bottom: 10px; }
+.row.renew > .field { flex: 0 1 320px; }
+.duration, .line { display: flex; gap: 6px; }
+.duration { flex-wrap: wrap; }
+.duration > *, .line > input { flex: 1 1 110px; }
+input[readonly], input:disabled { background: var(--surface-2); color: var(--muted); }
+.more > summary { width: max-content; cursor: pointer; color: var(--muted); font-size: 13px; }
+.more > summary:hover { color: var(--text); }
+.more-body { display: grid; gap: 12px; padding: 10px 0 2px; }
+.card > .more { margin-bottom: 10px; }
 .toggle { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; user-select: none; }
 .toggle input { width: auto; }
 .toggle.disabled { opacity: .5; }
@@ -100,11 +111,13 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
 
 .picker { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--border); border-radius: 16px; padding: 4px 10px; cursor: pointer; background: var(--surface); }
+.chip .muted { min-width: 0; overflow-wrap: anywhere; }
 .chip input { width: auto; margin: 0; }
 .chip.on { border-color: var(--accent); background: var(--l3-bg); }
 
 .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .table { width: 100%; border-collapse: collapse; }
+.devices-wrap { overflow-x: auto; }
 .devices { width: 100%; border-collapse: collapse; margin-bottom: 4px; }
 .shares-table td { white-space: nowrap; }
 .shares-table td.clip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
@@ -118,6 +131,7 @@ th .arrow { font-size: 10px; min-width: 8px; }
 .link.strong { font-weight: 600; }
 .nowrap { white-space: nowrap; }
 .card.embedded { border: 0; box-shadow: none; padding: 0; background: transparent; }
+.folders { margin: 4px 0 10px; font-size: 13px; overflow-wrap: anywhere; }
 .exposure-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--surface-2); }
@@ -187,5 +201,7 @@ tr.dim td { opacity: .65; }
   .control { grid-template-columns: 1fr; }
   .card dl { grid-template-columns: 1fr; }
   .card dt { margin-top: 6px; }
-  .devices th:nth-child(3), .devices td:nth-child(3) { display: none; }
+  .devices :is(th, td):is(:nth-child(3), :nth-child(4)) { display: none; }
+  .devices td.actions { white-space: normal; }
+  .devices td.actions > * { margin: 2px 0 2px 6px; }
 }

@@ -297,6 +297,8 @@ One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending appr
 - `rech ui` reads the local management key directly outside any browser. It is not prebuilt in `bun i -g rechrome` (build from source with `bun run ui:build && bun run ui:app:build`, or set `RECH_UI_BIN`).
 - `rech admin link` prints a URL like `https://rechrome.pages.dev/admin/#?base=http://127.0.0.1:13777/api/&token=rech1_admin_…`. The page immediately strips the token from the address bar (keeping `#?base=…`), asks for confirmation, and trades the single-use invite (`--ttl`, default `24h`) for its own per-browser key (`--expires`, default `30d`). A second visit reports the link was already used.
 - Opening an `http://127.0.0.1` link in Chrome triggers Chrome's Local Network Access prompt once; allow it. For another machine, use `--webrtc`, `--listen tailscale`, or a loopback socket behind HTTPS (`--public-url`). Plain LAN HTTP admin sockets are refused because the key would travel unencrypted. Allowed CORS origins default to `https://rechrome.pages.dev` and loopback pages (add custom origins to `"origins": [...]` in `~/.rechrome/admin.json`).
+- Every sharing option of `rech share`, `rech listener`, `rech connect` and `rech admin link` has a field; those that few need are under **More**.
+- **Only on the machine itself** (the window or a terminal), not with an admin key: opening folders to `rech upload --host` or, while there are some, widening what leaves them; a listener's own links, which hold its key; and saving another machine's link (`rech connect`). An admin key can still make shares, and a share over a listener with an open folder reaches that folder.
 - **Isolation**: admin keys (`rech1_admin_…` in `~/.rechrome/admin.json`) only talk to `/api/*` on admin sockets/rooms; `/run` and profile routes refuse them, and share transports never serve `/api/*`. New admin links can only be created locally (`rech admin link` or `rech ui`), not from an admin browser session. Inspect and revoke with `rech admin ls`, `rech admin revoke <name>`, and `rech admin rm <name>`.
 
 #### Audit
@@ -319,7 +321,7 @@ Opt-in widening flags on `rech listener set <name>`:
 - `--read-secrets` / `--no-read-secrets` — allow `rech read-secret` and `rech read-storage` (`read-secrets` in `rech listener ls`). Caller chooses `--allow-domain`, so any reachable field or storage value (including saved passwords) can be piped out.
 - `--read-cookies` / `--no-read-cookies` — allow `rech read-cookie` (can extract `HttpOnly` session cookies).
 - `--read-headers` / `--no-read-headers` — allow `rech read-headers`.
-- `--uploads` / `--no-uploads` — enable or disable `rech upload` (on by default).
+- `--uploads` / `--no-uploads` — enable or disable `rech upload` (on by default). Its limits and host folders stay for the next time it is on; they can be changed or taken away while it is off.
 - `--upload-types <types>` — narrow uploads to these media types (`image/*,application/pdf`; `default` restores any type). `--upload-max-bytes <size>` — a per-file limit (`25m`; `none` removes it).
 - `--host-upload-dir <dir>` / `--no-host-uploads` — allow `rech upload --host <path>` from named host directories (off by default).
 - `--keep-downloads` / `--no-keep-downloads` — also retain browser downloads/recordings on the host (off by default).
