@@ -1,0 +1,17 @@
+name: drag-lab
+on: { push: { branches: ['ci/guide-e2e-mac*'] } }
+permissions: { contents: read }
+jobs:
+  lab:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@v2
+      - run: sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" || true
+      - run: bun lab/drag.ts
+        timeout-minutes: 12
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: lab, path: lab-out, retention-days: 3 }
