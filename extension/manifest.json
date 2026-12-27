@@ -14,7 +14,8 @@
     "idle",
     "scripting",
     "webNavigation",
-    "downloads"
+    "downloads",
+    "offscreen"
   ],
   "host_permissions": [
     "<all_urls>"

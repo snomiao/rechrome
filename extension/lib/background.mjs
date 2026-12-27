@@ -630,16 +630,16 @@ class ProjectGroups {
   }
   // Tabs of a lost session go to a "closing" group of its own, one per window. The others in the project's group stay.
   async toClosing(lost) {
-    const asked = lost.map(({ tabId, lostAt }) => ({ tabId, lostAt }));
+    const asked2 = lost.map(({ tabId, lostAt }) => ({ tabId, lostAt }));
     const left = /* @__PURE__ */ new Map();
     await this._do((isCurrent) => retryOnDrag(async () => {
       var _a;
       const isWaiting = (tab) => {
         const record = this._store.tabs.get(tab.id);
-        return (record == null ? void 0 : record.lostAt) !== void 0 && asked.some((t) => currentId(t.tabId) === tab.id && t.lostAt === record.lostAt) && record.groupId === tab.groupId && !tab.pinned && !this._store.going.has(tab.id);
+        return (record == null ? void 0 : record.lostAt) !== void 0 && asked2.some((t) => currentId(t.tabId) === tab.id && t.lostAt === record.lostAt) && record.groupId === tab.groupId && !tab.pinned && !this._store.going.has(tab.id);
       };
       const parts = /* @__PURE__ */ new Map();
-      for (const { tabId, lostAt } of asked) {
+      for (const { tabId, lostAt } of asked2) {
         const tab = await getTab$1(tabId);
         const record = tab && this._store.tabs.get(tab.id);
         if (!tab || !record || tab.groupId === NO_GROUP)
@@ -1580,12 +1580,12 @@ class OwnedTabs {
     if (!close)
       return { tabs };
     const waits = (tabId) => close === "all" && this._waitsUntil(tabId) !== void 0;
-    const asked = new Map(tabs.filter((tab) => close === "all" ? tab.closesAt === void 0 : close.includes(tab.id)).map((tab) => [tab.id, tab]));
-    const picked = [...asked.values()].filter((tab) => close !== "all" || !tab.inUse);
+    const asked2 = new Map(tabs.filter((tab) => close === "all" ? tab.closesAt === void 0 : close.includes(tab.id)).map((tab) => [tab.id, tab]));
+    const picked = [...asked2.values()].filter((tab) => close !== "all" || !tab.inUse);
     const usedSince = (tab, before) => lastUsed(tab) !== usedAtStart.get(before.id);
     const resultOf = (outcomes) => {
-      const all = new Map([...asked.keys()].map((id) => [id, outcomes.get(id) ?? "visible"]));
-      const found = [...asked.values()].filter((tab) => all.get(tab.id) !== "theirs");
+      const all = new Map([...asked2.keys()].map((id) => [id, outcomes.get(id) ?? "visible"]));
+      const found = [...asked2.values()].filter((tab) => all.get(tab.id) !== "theirs");
       return { tabs: found.map((tab) => ({ ...tab, closed: all.get(tab.id) === "closed" })), report: reportOf(all) };
     };
     return resultOf(await this._closeTabs(picked.map((tab) => tab.id), {
@@ -1594,7 +1594,7 @@ class OwnedTabs {
         const now = await look(tabId);
         if (now === null)
           return "theirs";
-        return !now || now.inUse && !asked.get(tabId).inUse ? "visible" : void 0;
+        return !now || now.inUse && !asked2.get(tabId).inUse ? "visible" : void 0;
       },
       check: (tab) => !isNobodys(tab) || waits(tab.id) ? "theirs" : usedSince(tab, picked.find(({ id }) => currentId(id) === tab.id)) ? "visible" : void 0
     }, beforeTheLast && ((outcomes) => beforeTheLast(resultOf(outcomes)))));
@@ -2275,6 +2275,16 @@ class FrontTabs {
     return true;
   }
 }
+let asked;
+function keepPriority() {
+  return asked ?? (asked = (async () => {
+    if (!await chrome.offscreen.hasDocument())
+      await chrome.offscreen.createDocument({ url: "offscreen.html", reasons: ["WORKERS"], justification: "Keeps the connection to the rech daemon while the computer is busy." });
+  })().catch((error) => {
+    debugLog("Error keeping the priority:", error);
+    asked = void 0;
+  }));
+}
 const STORE_KEY = "rechLinks";
 const RELOAD_KEY = "rechReloadedFor";
 const PROOF_KEY = "rechProof";
@@ -2405,6 +2415,7 @@ class DaemonLinks {
         }
         isUp = true;
         theirs = nonce;
+        void keepPriority();
         clearTimeout(tooLate);
         send({ method: "ready", params: { signature: await sign(link, "extension", [nonce, mine]) } });
         this._retries.delete(link.id);
@@ -2794,6 +2805,7 @@ class PlaywrightExtension {
   }
   // Returns the first tab of the session.
   async _startSession(connection, { tabs, tookBack, waitingGroup, again, relayUrl, clientName, session, background, pickedByUser, takeLink }) {
+    void keepPriority();
     if (connection.closed) {
       if (tookBack)
         this._waitAgain(session, tabs);

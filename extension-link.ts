@@ -116,7 +116,7 @@ export class ExtensionLinks {
   private _nextId = 1;
   private _running = 0;
 
-  constructor(private _o: { file: string; tokens: () => Promise<string[]>; log: (line: string) => void; waitMs?: typeof WAIT_MS; reloadMs?: number }) {
+  constructor(private _o: { file: string; tokens: () => Promise<string[]>; log: (line: string) => void; waitMs?: typeof WAIT_MS; reloadMs?: number; proofMs?: number }) {
     this._state = { daemon: randomBytes(8).toString("hex"), seen: {} };
     try {
       const { port, daemon, seen } = JSON.parse(readFileSync(_o.file, "utf8"));
@@ -214,12 +214,14 @@ export class ExtensionLinks {
     return sockets.length === 1 ? sockets[0] : undefined;
   }
 
-  private async _in(id: string, folder: string | undefined, how: Asked["how"]): Promise<Socket | undefined> {
+  private async _in(id: string, folder: string | undefined, how: Asked["how"]): Promise<Socket | "busy" | undefined> {
     if (!folder) return this._only(id);
     const sockets = [...this._sockets.get(id) ?? []];
     const proven = await Promise.all(sockets.map(ws => this._runsIn(ws, folder)));
     // A session that comes back only gets what it had, and no other extension has that.
     if (how === "again" && sockets.length === 1 && proven[0] === undefined) return sockets[0];
+    // One of them may be its extension, or the connection of the worker before, whose end isn't known yet.
+    if (how === "again" && !proven.includes(true) && proven.includes(undefined)) return "busy";
     if (sockets.length && !proven.includes(true)) this._o.log(`extension link: ${id.slice(0, 8)} didn't show that it runs in the session's profile${how === "again" ? "" : "; opening the connect page instead"}`);
     return sockets[proven.indexOf(true)];
   }
@@ -231,7 +233,8 @@ export class ExtensionLinks {
     // Chrome's log has a mark every 32 kB, which may fall into the first number.
     for (let tries = 0; tries < 2 && !folders.has(folder); tries++) {
       const proof = randomBytes(16).toString("hex");
-      if ((await this._call(ws, "prove", { proof }, PROOF_MS)).error) break;
+      // Too busy to say. That doesn't make it another profile's.
+      if ((await this._call(ws, "prove", { proof }, this._o.proofMs ?? PROOF_MS)).error) return undefined;
       try { if (isStoredIn(folder, extension, proof)) folders.add(folder); } catch (error) { problem = error as Error; }
     }
     // If it is just not there, this isn't the extension's profile. On macOS, a daemon may need Full Disk Access to look.
@@ -400,9 +403,9 @@ export class ExtensionLinks {
       // Not even with Chrome started for it, so the next session needn't wait. It is known again once it is back.
       if (how === "started" && !this._sockets.has(id) && delete this._state.seen[id]) this._save();
     }
-    const ws = await this._in(id, folder, how), isAgain = how === "again";
+    const isAgain = how === "again", ws = await this._in(id, folder, how);
     // It has asked once more since, and must not come back twice.
-    if (!ws || signal?.aborted) return "failed";
+    if (!ws || ws === "busy" || signal?.aborted) return ws === "busy" ? "busy" : "failed";
     const { error, result } = await this._call(ws, "open", { url: address.href, firstWindow, ...(isAgain ? { again: true } : {}) });
     if (error) this._o.log(`extension link: ${id.slice(0, 8)} could not ${isAgain ? "take a session back" : "open a session"} (${String(error).split("\n")[0]!.slice(0, 200)})${isAgain ? "" : "; opening the connect page instead"}`);
     // On a busy computer it takes a while to get all sessions back after the worker was away. They then wait longer for it.

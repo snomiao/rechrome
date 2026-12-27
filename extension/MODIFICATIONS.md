@@ -7,7 +7,7 @@ Modified by rechrome contributors:
 
 - `manifest.json`: version, and permissions for tab groups and for closing the tabs
   of a lost session (storage, alarms, idle, scripting, webNavigation), and for finding
-  the files that a session's pages download (downloads).
+  the files that a session's pages download (downloads), and for the process's priority (offscreen).
 - `src/ownedTabs.ts` (added): the list of tabs a rech session opened; closes them after
   a grace period when the session is lost, and gives them back when it returns, also after a
   reload of the extension.
@@ -18,6 +18,8 @@ Modified by rechrome contributors:
 - `src/daemonLink.ts` (added): a standing link to the rech daemon, over which a session opens
   without a start of Chrome, and the extension reloads itself for a newer version.
 - `src/ui/session.html` (added): the empty page where such a session's tab starts.
+- `src/priority.ts`, `src/ui/offscreen.html` (added): keep the extension's process out of the
+  background priority, or Chrome stops the worker on a busy computer.
 - `src/version.ts` (added): which version of the worker runs. `vite.sw.config.mts` builds it in.
 - `src/background.ts`, `src/connectedTabGroup.ts`, `src/pendingConnection.ts`,
   `src/relayConnection.ts`: concurrent clients, client tab groups, shorter titles,
