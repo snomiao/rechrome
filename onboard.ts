@@ -11,14 +11,17 @@
 //   after Ctrl+C, nothing else would.
 // - Chrome writes its settings up to 10 s late. So a step that is done may not be ticked yet, and nothing here waits for a
 //   tick: the folder can always be dragged.
+// - What the window says, each step, and how it ended go to ~/.rechrome/logs/setup.log. The window has no terminal of its own,
+//   and it may crash without a word: so it says its process id first, and setup looks every second whether that still runs.
 //
 // The window is for Windows so far. Elsewhere, and when it can't open, the guide in the browser does it (createSetupGuide).
 import { randomBytes } from "crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { windowsGuideTaskCommand, type WindowsDesktopSession } from "./daemon-manager.ts";
 import { chromeSettings, hasDeveloperMode } from "./extension-update.ts";
 import { compareVersions } from "./peer-version.ts";
+import { redactSecrets } from "./secret.ts";
 
 // With the manifest `key` field set, Chrome derives this ID deterministically from the key (not the path),
 // so we can locate the extension by ID even when the on-disk path differs from what Chrome stored.
@@ -59,8 +62,9 @@ export function isEnabled({ state, disable_reasons: reasons }: ExtensionRecord):
 }
 
 /** Whether both lead to the same folder. Windows doesn't care about case, and Chrome writes it as it was given. */
+// "native", because only that knows the short names of Windows (RUNNER~1).
 export function isSameFolder(a: string, b: string, platform = process.platform): boolean {
-  const real = (path: string) => { try { path = realpathSync(path); } catch { /* it is gone */ } return platform === "win32" ? path.toLowerCase() : path; };
+  const real = (path: string) => { try { path = realpathSync.native(path); } catch { /* it is gone */ } return platform === "win32" ? path.toLowerCase() : path; };
   return real(a) === real(b);
 }
 
@@ -262,6 +266,31 @@ export async function openAtScreen(o: { sessionId: number | undefined; profile: 
   else await o.open();
 }
 
+// ---------- the log ----------
+
+export type SetupLog = { path: string; write(text: string): void };
+const LOG_MAX_BYTES = 256 * 1024;
+
+/** One file for all setups, beside the daemon's. When it is full, its older half goes. */
+export function setupLog(logDir: string): SetupLog {
+  const path = join(logDir, "setup.log");
+  return {
+    path,
+    write(text) {
+      // An error's text can have anything in it. The extension's token has 43 characters, its id only 32.
+      const safe = redactSecrets(text).replace(/[^\s"'<>(){}:;,\\/]+@[\w.-]+/g, "(address)").replace(/[\w-]{33,}/g, "…").replace(/\s*[\r\n]\s*/g, " ").slice(0, 600);
+      try {
+        mkdirSync(logDir, { recursive: true });
+        if (existsSync(path) && statSync(path).size >= LOG_MAX_BYTES) {
+          const old = readFileSync(path), half = old.subarray(-LOG_MAX_BYTES / 2);
+          writeFileSync(path, half.subarray(half.indexOf("\n") + 1));
+        }
+        appendFileSync(path, `[${new Date().toISOString()}] setup ${process.pid}: ${safe}\n`, { mode: 0o600 });
+      } catch { /* setup goes on without a log */ }
+    },
+  };
+}
+
 // ---------- the window ----------
 
 /** What the window shows. */
@@ -284,11 +313,13 @@ export type WindowState = {
   close?: number;
 };
 export type OpenPage = { id: string; chrome: string; args: string[] };
-export type WindowEvent = { event: string; lang?: string; id?: string; effect?: string; why?: string; [more: string]: unknown };
+export type WindowEvent = { event: string; lang?: string; id?: string; effect?: string; why?: string; pid?: number; [more: string]: unknown };
 export type View = {
   write(state: WindowState): void;
   /** What has happened since the last call. */
   events(): WindowEvent[];
+  /** Whether the window's process still runs. */
+  isAlive(pid: number): boolean;
   /** The window is up and doesn't need what started it any more. */
   isShown(): void;
   /** `leave`: the window deletes the folder when it closes. */
@@ -312,6 +343,9 @@ export function fileView(dir: string, forget: () => void = () => {}): View {
       const lines = text.subarray(read, end).toString("utf8").split("\n");
       read = Math.max(read, end);
       return lines.flatMap(line => { try { const event = JSON.parse(line); return typeof event?.event === "string" ? [event] : []; } catch { return []; } });
+    },
+    isAlive(pid) {
+      try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
     },
     isShown: once,
     end(how) {
@@ -357,6 +391,8 @@ export async function openWindowsView(rechDir: string, session: WindowsDesktopSe
 // ---------- the loop ----------
 
 const SHOWN_MS = 20_000;
+/** When its process runs already: a slow computer may take this long to load what it draws with. */
+const SLOW_MS = 60_000;
 /** Chrome has written everything down by then. */
 const SAVED_MS = 12_000;
 /** For how long the last look counts while Chrome is writing its files. */
@@ -364,7 +400,7 @@ const REREAD_MS = 5_000;
 /** For how long an optional window stays when nobody does anything. */
 const PATIENCE_MS = 3 * 60_000;
 
-export type OnboardResult = { how: "done" | "closed" | "notShown" | "stopped" | "ignored"; why?: string };
+export type OnboardResult = { how: "done" | "closed" | "gone" | "notShown" | "stopped" | "ignored"; why?: string };
 export type Onboarding = {
   facts: () => ExtensionProgress;
   view: View;
@@ -381,6 +417,7 @@ export type Onboarding = {
   statusPage?: Omit<OpenPage, "id">;
   /** Each new step, for the terminal. */
   say?: (text: string) => void;
+  log?: SetupLog;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
@@ -405,10 +442,14 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
   let seen = o.facts(), seenAt = start;
   // An unreadable look has no time, and must not pass for an older one.
   let first = seen.isReadable ? seen.loadedAt : undefined;
-  let why: string | undefined;
+  let why: string | undefined, pid: number | undefined, hasFailed = false;
   for (;; await sleep(1000, o.signal)) {
+    // Before its events are read: the last thing that it wrote may be that it was closed.
+    const isGone = pid !== undefined && !view.isAlive(pid);
     for (const event of view.events()) {
-      lastMove = now();
+      o.log?.write(`window: ${JSON.stringify(event)}`);
+      if (event.event !== "problem") lastMove = now(); // only for the log, and nobody did that
+      if (event.event === "started" && Number.isSafeInteger(event.pid) && event.pid! > 0) pid = event.pid;
       if (typeof event.lang === "string") lang = langOf(event.lang);
       if (event.event === "shown") { isShown = true; view.isShown(); }
       else if (event.event === "pageOpened") { isPageOpen = true; hasPageFailed = hasCopied = false; }
@@ -421,8 +462,9 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       else if (event.event === "button" && event.id === "isOn") { saysItIsOn = true; nothingCame = undefined; hasCopied = false; }
       else if (event.event === "button" && event.id === "copyPath") hasCopied = true;
       else if (event.event === "closed") isClosed = true;
-      else if (event.event === "failed") { why = typeof event.why === "string" ? event.why.split("\n")[0]!.slice(0, 300) : undefined; isClosed = true; }
+      else if (event.event === "failed") { why = typeof event.why === "string" ? event.why.split("\n")[0]!.slice(0, 300) : undefined; isClosed = hasFailed = true; }
     }
+    if (isGone && !isClosed) o.log?.write(`window: process ${pid} ended without a word`);
     const looked = o.facts();
     if (looked.isReadable) first ??= looked.loadedAt;
     if (looked.isReadable || now() - seenAt > REREAD_MS) { seen = looked; if (looked.isReadable) seenAt = now(); }
@@ -433,7 +475,7 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
     }
     if (seen.devMode) { saysItIsOn = false; if (nothingCame === "notOn") nothingCame = undefined; }
     const step = nextStep({ ...seen, isPageOpen, saysItIsOn, hasToken: o.hasToken?.(), isOld: o.again && !(seen.loadedAt !== first && !Number.isNaN(seen.loadedAt)) });
-    if (step !== lastStep) { lastStep = step; lastMove = now(); }
+    if (step !== lastStep) { lastStep = step; lastMove = now(); o.log?.write(`step: ${step}`); }
 
     const text = ONBOARD_TEXT[lang ?? "en"], isDone = step === "done", isLoaded = isDone || step === "statusPage";
     const load = step === "otherFolder" ? text.otherFolder(seen.path!) : text[step === "switchOn" || step === "dragAgain" ? step : o.again ? "dragAgain" : "drag"];
@@ -459,9 +501,9 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       ...(step === "statusPage" ? { statusPage: o.statusPage } : o.page ? { page: o.page } : {}),
     };
     const isOver = isDone || !!o.signal?.aborted;
-    if (isClosed || (!isShown && (isOver || now() - start > SHOWN_MS))) {
+    if (isClosed || isGone || (!isShown && (isOver || now() - start > (pid === undefined ? SHOWN_MS : SLOW_MS)))) {
       view.end("remove");
-      return isDone ? { how: "done" } : isOver ? { how: "stopped" } : { how: isShown ? "closed" : "notShown", ...(why ? { why } : {}) };
+      return isDone ? { how: "done" } : isOver ? { how: "stopped" } : !isClosed ? { how: isGone ? "gone" : "notShown" } : { how: !isShown ? "notShown" : hasFailed ? "gone" : "closed", ...(why ? { why } : {}) };
     }
     if (o.optional && isShown && !isOver && now() - lastMove > PATIENCE_MS) {
       view.write({ ...state, close: 0 });
@@ -493,15 +535,21 @@ export async function showTheWay(o: Omit<Onboarding, "view" | "say"> & {
 }): Promise<OnboardResult["how"] | "webGuide"> {
   const webGuide = async (): Promise<"webGuide"> => { await o.openWebGuide(); return "webGuide"; };
   if (!o.openWindow) return webGuide();
+  o.log?.write(`opens the window${o.again ? ", to load the extension again" : ""}${o.optional ? ", optional" : ""}`);
   const view = await o.openWindow();
-  if (typeof view === "string") { o.say(view); return webGuide(); }
+  if (typeof view === "string") { o.log?.write(`end: no window: ${view}`); o.say(view); return webGuide(); }
   if (o.optional) o.say("A window opens at the screen. Setup can do without what it asks for: it also goes on when somebody closes the window, or nobody uses it for 3 minutes.");
   const { how, why } = await runOnboarding({ ...o, view, say: text => o.say(`On the screen: ${text}`) });
+  o.log?.write(`end: ${how}${why ? `: ${why}` : ""}`);
+  if (how === "gone") {
+    o.say(`The guide's window is gone${why ? ` after an error: ${why.replace(/\.$/, "")}.` : " without a word: it crashed, or something ended it."}${o.log ? ` Log: ${o.log.path}` : ""}`);
+    return webGuide();
+  }
   if (how === "notShown") {
     o.say(`The guide's window did not open${why ? `: ${why}` : "."}`);
     return webGuide();
   }
-  if (how === "closed") o.say(`The guide's window was closed${why ? ` (${why})` : ""}. Setup goes on.${o.guideUrl ? ` The same guide in the browser: ${o.guideUrl}` : ""}`);
+  if (how === "closed") o.say(`The guide's window was closed. Setup goes on.${o.guideUrl ? ` The same guide in the browser: ${o.guideUrl}` : ""}`);
   if (how === "ignored") o.say("Nobody used the guide's window. Setup goes on with the extension that Chrome has.");
   return how;
 }

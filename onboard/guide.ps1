@@ -14,6 +14,16 @@ function Report($name, $more=@{}) {
   # Setup may be reading it right now.
   foreach ($try in 1..5) { try { [IO.File]::AppendAllText("$run\events.jsonl", "$line`n", $utf8); return } catch { Start-Sleep -Milliseconds 50 } }
 }
+# An error that changes nothing for the person, for setup's log. Each only once: some would come every second.
+$told=@{}
+function Problem($at, $failure) {
+  $why=$failure.Exception.Message
+  if ($told.Count -lt 20 -and !$told["$at $why"]) { $told["$at $why"]=$true; Report 'problem' @{ at=$at; why=$why } }
+}
+# When setup doesn't listen any more, the window writes how it ended into that log itself.
+function LogEnd($text) {
+  try { [IO.File]::AppendAllText("$root\logs\setup.log", "[$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture))] window ${PID}: $text`n", $utf8) } catch { }
+}
 function ReadState {
   try {
     $stream=New-Object IO.FileStream("$run\state.json",'Open','Read','ReadWrite,Delete')
@@ -22,6 +32,8 @@ function ReadState {
 }
 
 try {
+# First of all, so that setup knows whose end to look for. It answers with the texts in this language.
+Report 'started' @{ lang=[Globalization.CultureInfo]::CurrentUICulture.Name; pid=$PID }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type -Namespace Win -Name Api -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -40,11 +52,9 @@ $isAware=$false; try { $isAware=[Win.Api]::SetProcessDpiAwarenessContext([IntPtr
 if (!$isAware) { [void][Win.Api]::SetProcessDPIAware() }
 [Windows.Forms.Application]::EnableVisualStyles()
 
-# Setup answers with the texts in this language.
-Report 'started' @{ lang=[Globalization.CultureInfo]::CurrentUICulture.Name }
 $current=$null; foreach ($i in 1..40) { $current=ReadState; if ($current -and $current.lang) { break }; Start-Sleep -Milliseconds 100 }
-if (!$current) { exit 3 }
-$beat=$current.beat; $silent=0; $left=$null; $isOver=$false; $isClosed=$false; $isOpening=$false; $hasStatusPage=$false; $zoomed=0; $shownButtons=-1
+if (!$current) { throw 'setup has written nothing' }
+$beat=$current.beat; $silent=0; $left=$null; $isOver=$false; $end='closed, as setup said'; $isClosed=$false; $isOpening=$false; $hasStatusPage=$false; $zoomed=0; $shownButtons=-1
 
 # ---------- drawing: all sizes are for a screen without scaling ----------
 $form=New-Object Windows.Forms.Form; $form.TopMost=$true; $form.FormBorderStyle='FixedDialog'; $form.MaximizeBox=$false; $form.AutoScaleMode='None'; $form.StartPosition='Manual'; $form.BackColor='White'
@@ -147,7 +157,7 @@ function OpenPage {
     if ($window.Current.Name -like "*$($wanted.id)*") { throw 'the page did not change' }
     Report 'pageOpened'
   } catch {
-    if (!$script:isClosed) { $why=$_.Exception.Message; try { [Windows.Forms.Clipboard]::SetText($page) } catch { }; Report 'pageFailed' @{ why=$why } }
+    if (!$script:isClosed) { $why=$_.Exception.Message; try { [Windows.Forms.Clipboard]::SetText($page) } catch { Problem 'copyPage' $_ }; Report 'pageFailed' @{ why=$why } }
   } finally { $script:isOpening=$false }
 }
 
@@ -176,7 +186,7 @@ $click={
     if ($from.Name -eq 'copyPath') { [Windows.Forms.Clipboard]::SetText($extension) } # first: setup then says that it is copied
     Report 'button' @{ id=$from.Name }
     if ($from.Name -eq 'openPage') { OpenPage } elseif ($from.Name -eq 'statusPage') { OpenStatusPage }
-  } catch { } # another program has the clipboard
+  } catch { Problem 'button' $_ } # another program may have the clipboard
 }
 foreach ($button in $buttons) { $button.Add_Click($click) }
 
@@ -190,7 +200,7 @@ function Tick {
   }
   elseif ($script:current.statusPage -and !$script:hasStatusPage -and !$script:isOpening) { OpenStatusPage }
   # Setup is gone. Counted here and not by the clock: that also goes on while the computer sleeps.
-  elseif ($script:silent -ge 15 -or !(Test-Path -LiteralPath $run)) { $script:isOver=$true; $form.Close() }
+  elseif ($script:silent -ge 15 -or !(Test-Path -LiteralPath $run)) { $script:isOver=$true; $script:end='closed: setup is gone'; $form.Close() }
 }
 
 $session=(Get-Process -Id $PID).SessionId
@@ -199,10 +209,12 @@ if ($SelfTest) { # for the tests: everything but the window itself
   Report 'shown' @{ session=$session; path=@((FolderData).GetFileDropList())[0]; step=$first.Text; buttons=@($buttons | ForEach-Object { $_.Text }); width=$form.ClientSize.Width }
   $form.Dispose(); exit 0
 }
-$timer=New-Object Windows.Forms.Timer; $timer.Interval=1000; $timer.Add_Tick({ try { Tick } catch { } })
-$form.Add_Shown({ try { Report 'shown' @{ session=$session }; $timer.Start(); OpenPage } catch { } })
-$form.Add_FormClosed({ $script:isClosed=$true; $timer.Stop(); if (!$script:isOver) { Report 'closed' } })
+$timer=New-Object Windows.Forms.Timer; $timer.Interval=1000; $timer.Add_Tick({ try { Tick } catch { Problem 'tick' $_ } })
+$form.Add_Shown({ try { Report 'shown' @{ session=$session }; $timer.Start(); OpenPage } catch { Problem 'shown' $_ } })
+$form.Add_FormClosed({ $script:isClosed=$true; $timer.Stop(); if ($script:isOver) { LogEnd $script:end } else { Report 'closed' @{ by=[string]$_.CloseReason } } })
+# It took so long that setup went on without it: then it must not open anything any more.
+if (!(Test-Path -LiteralPath $run)) { LogEnd 'came too late: setup is gone'; exit 4 }
 Draw $current; Place 0
 [void]$form.ShowDialog()
 if ($isOver -and (Test-Path -LiteralPath $run)) { Remove-Item -LiteralPath $run -Recurse -Force }
-} catch { Report 'failed' @{ why=$_.Exception.Message }; exit 1 }
+} catch { $why=$_.Exception.Message; if (Test-Path -LiteralPath $run) { Report 'failed' @{ why=$why } } else { LogEnd "failed: $why" }; exit 1 }

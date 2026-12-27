@@ -303,6 +303,9 @@ How a profile gets its auth token and extension, and the platform constraints be
     tab on; it knows Chrome's window by the number in the title. That page must have no text field: it could pass for the address bar.
   - The drag offers Copy and Link, never Move: let go over a folder of the Explorer, that would take `~/.rechrome/extension` away.
   - The script is ASCII with a BOM, for Windows PowerShell 5.1. Texts belong in `ONBOARD_TEXT`, in all three languages.
+  - Everything it says, each step and the end go to `~/.rechrome/logs/setup.log` (`setupLog`). `started` with its process id comes before
+    anything that can crash: only by that does setup notice a dead window. An error in a `catch` there goes to `Problem`.
+    Only `closed` means that a person closed it: after an error (`failed`) the browser's guide opens, and nobody has declined.
   - It always starts by a one-time task (`windowsGuideTaskCommand`), from SSH and administrators' terminals as well.
   - The extension has no token until a page of its own opens. In session 0 setup must not start Chrome (`openAtScreen`), so the window
     opens `status.html` (`statusPage`) and says "Done" only once setup has the token.

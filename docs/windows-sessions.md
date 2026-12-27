@@ -63,6 +63,8 @@ that setup needs, and closes once setup has that.
   the script), setup says so and opens its guide in the browser. Nobody signed in
   at the screen? Setup says that, too. In session 0, it opens no Chrome, but prints
   the address to open in the browser at the screen.
+- What the window did and how it ended is in `~/.rechrome/logs/setup.log`. If it crashes,
+  setup says so within a few seconds and opens its guide in the browser.
 - Close it whenever you like: setup goes on, and prints the address of the guide.
 - If the profile has an extension that works, but an old one or one from another folder,
   the window closes by itself when nobody uses it for 3 minutes. Setup then goes on with

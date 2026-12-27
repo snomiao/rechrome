@@ -32,7 +32,7 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { afterGuide, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, isBehind, isEnabled, langOf, openAtScreen, openWindowsView, renewWorker, runningVersion, showTheWay, STATUS_PAGE, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
+import { afterGuide, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, isBehind, isEnabled, langOf, openAtScreen, openWindowsView, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
@@ -4684,7 +4684,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
       profile: profileDisplay, folder: EXTENSION_DIST_DIR, again, optional, signal, page, statusPage, hasToken: statusPage && hasToken, guideUrl: hasToken && url,
       openWindow: IS_WINDOWS ? async () => openWindowsView(RECH_DIR, await desktopSession()) : undefined,
       openWebGuide: async () => { if (hasToken) await openWebGuide(profileDir, profileDisplay); },
-      say: text => console.log(`      ${text}`),
+      say: text => console.log(`      ${text}`), log: setupLog(LOG_DIR),
     });
     person = afterGuide(person, how, { again, optional });
     return how;

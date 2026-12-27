@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   afterGuide, buildOpenPageHtml, chromePageArguments, EXTENSION_ID, extensionProgress, fileView, guideNeed, isBehind, isSameFolder, langOf, newViewFolder, nextStep, ONBOARD_TEXT,
-  openAtScreen, openWindowsView, renewWorker, runningVersion, runOnboarding, showTheWay, STATUS_PAGE, workerStep, type ExtensionProgress, type Facts, type Onboarding, type OpenPage, type View, type WindowEvent, type WindowState,
+  openAtScreen, openWindowsView, renewWorker, runningVersion, runOnboarding, setupLog, showTheWay, STATUS_PAGE, workerStep, type ExtensionProgress, type Facts, type Onboarding, type OpenPage, type View, type WindowEvent, type WindowState,
 } from "./onboard.ts";
 
 const root = mkdtempSync(join(tmpdir(), "rech-onboard-"));
@@ -199,16 +199,19 @@ test("over SSH on Windows no Chrome is started: whoever is at the screen is told
 const PAGE: OpenPage = { id: "0123", chrome: "chrome.exe", args: ["--profile-directory=Profile 1", "--new-window", "http://127.0.0.1:1/setup/x/open/0123"] };
 const SHOWN: WindowEvent[] = [{ event: "started", lang: "en-US" }, { event: "shown" }];
 
+const STARTED = { event: "started", lang: "en-US", pid: 4711 };
+
 /** Plays a window. `script` says what happens in which second, and what Chrome has written by then. */
-function play(script: Record<number, { events?: WindowEvent[]; chrome?: ExtensionProgress; abort?: true }>, more: Partial<Onboarding> = {}) {
+function play(script: Record<number, { events?: WindowEvent[]; chrome?: ExtensionProgress; abort?: true; dies?: true }>, more: Partial<Onboarding> = {}) {
   let second = 0, facts = more.facts?.() ?? empty;
   const states: WindowState[] = [], said: string[] = [], ends: string[] = [], stop = new AbortController();
-  let shown = 0;
-  const enter = () => { const now = script[second]; if (now?.chrome) facts = now.chrome; if (now?.abort) stop.abort(); };
+  let shown = 0, isAlive = true;
+  const enter = () => { const now = script[second]; if (now?.chrome) facts = now.chrome; if (now?.abort) stop.abort(); if (now?.dies) isAlive = false; };
   enter();
   const view: View = {
     write: state => { states.push(structuredClone(state)); },
     events: () => script[second]?.events ?? [],
+    isAlive: () => isAlive,
     isShown: () => { shown++; },
     end: how => { ends.push(how); },
   };
@@ -283,6 +286,14 @@ test("a window that says nothing for 20 s was never there", async () => {
   expect(p.second()).toBe(21);
   expect(p.states.every(s => s.lang === null)).toBe(true);
   expect(p.ends).toEqual(["remove"]);
+});
+
+test("a window whose process runs has a minute to come up", async () => {
+  const slow = play({ 4: { events: [STARTED] }, 45: { events: [{ event: "shown" }] }, 50: { chrome: loaded } });
+  expect(await runOnboarding(slow.options)).toEqual({ how: "done" });
+  const never = play({ 4: { events: [STARTED] } });
+  expect(await runOnboarding(never.options)).toEqual({ how: "notShown" });
+  expect(never.second()).toBe(61);
 });
 
 test("a window that fails says why", async () => {
@@ -367,6 +378,86 @@ test("another folder is named, and only a new load ends the way for an old versi
   expect((await runOnboarding(again.options)).how).toBe("done");
   expect(again.second()).toBe(6);
   expect(again.states[2]!.steps[1]!.text).toBe(ONBOARD_TEXT.en.dragAgain);
+});
+
+// ---------- the log ----------
+
+/** Plays the window with a log, up to what setup does after it. */
+async function playLogged(script: Parameters<typeof play>[0], more: Partial<Onboarding> = {}) {
+  const log = setupLog(join(home, ".rechrome", "logs")), p = play(script, { log, ...more }), said: string[] = [];
+  let webGuides = 0;
+  const how = await showTheWay({ ...p.options, openWindow: async () => p.options.view, openWebGuide: async () => { webGuides++; }, say: text => said.push(text) });
+  const lines = readFileSync(log.path, "utf8").trimEnd().split("\n");
+  for (const line of lines) expect(line).toMatch(/^\[\d{4}-\d\d-\d\dT[\d:.]+Z\] setup \d+: ./);
+  return { how, webGuides, said, path: log.path, second: p.second(), ends: p.ends, log: lines.map(line => line.replace(/^.*? setup \d+: /, "")) };
+}
+
+test("the log has every event, every new step, and the end", async () => {
+  const p = await playLogged({ 1: { events: [STARTED, { event: "shown" }] }, 3: { events: [{ event: "pageOpened" }] }, 5: { events: [{ event: "problem", at: "button", why: "the clipboard is in use" }] }, 8: { events: [{ event: "closed", by: "UserClosing" }] } });
+  expect(p.log).toEqual([
+    "opens the window", "step: openPage", 'window: {"event":"started","lang":"en-US","pid":4711}', 'window: {"event":"shown"}', 'window: {"event":"pageOpened"}', "step: developerMode",
+    'window: {"event":"problem","at":"button","why":"the clipboard is in use"}', 'window: {"event":"closed","by":"UserClosing"}', "end: closed",
+  ]);
+  const log = setupLog(join(home, "other")), { options } = play({});
+  await showTheWay({ ...options, log, openWindow: async () => "Nobody is signed in.", openWebGuide: async () => {}, say: () => {} });
+  expect(readFileSync(log.path, "utf8")).toContain("end: no window: Nobody is signed in.");
+});
+
+test("a window that died without a word is noticed at once, and the browser's guide opens", async () => {
+  // Before it was up, and long after.
+  for (const [script, second] of [[{ 1: { events: [STARTED] }, 3: { dies: true } }, 3], [{ 1: { events: [STARTED, { event: "shown" }, { event: "pageOpened" }] }, 400: { dies: true } }, 400]] as const) {
+    const p = await playLogged(script as unknown as Parameters<typeof play>[0]);
+    expect(p).toMatchObject({ how: "webGuide", webGuides: 1, second, ends: ["remove"] });
+    expect(p.said.at(-1)).toBe(`The guide's window is gone without a word: it crashed, or something ended it. Log: ${p.path}`);
+    expect(p.log.slice(-2)).toEqual(["window: process 4711 ended without a word", "end: gone"]);
+  }
+});
+
+test("a window that said its last word before it ended has not crashed, and an idle one is left alone", async () => {
+  const closed = await playLogged({ 1: { events: [STARTED, { event: "shown" }] }, 3: { dies: true, events: [{ event: "closed" }] } });
+  expect(closed).toMatchObject({ how: "closed", webGuides: 0 });
+  const failed = await playLogged({ 1: { events: [STARTED] }, 3: { dies: true, events: [{ event: "failed", why: "no desktop" }] } });
+  expect(failed).toMatchObject({ how: "webGuide", said: ["The guide's window did not open: no desktop"] });
+  expect(failed.log.at(-1)).toBe("end: notShown: no desktop");
+  const done = await playLogged({ 1: { events: [STARTED, { event: "shown" }] }, 3: { dies: true, chrome: loaded } });
+  expect(done).toMatchObject({ how: "done", webGuides: 0 });
+  // Its error comes long after it was up: nobody closed it.
+  const broke = await playLogged({ 1: { events: [STARTED, { event: "shown" }] }, 3: { dies: true, events: [{ event: "failed", why: "out of memory" }] } }, { optional: true });
+  expect(broke).toMatchObject({ how: "webGuide", webGuides: 1 });
+  expect(broke.said.at(-1)).toBe(`The guide's window is gone after an error: out of memory. Log: ${broke.path}`);
+  expect(broke.log.at(-1)).toBe("end: gone: out of memory");
+  const idle = await playLogged({ 1: { events: [STARTED, { event: "shown" }, { event: "pageOpened" }] }, 900: { chrome: loaded } });
+  expect(idle).toMatchObject({ how: "done", second: 900 });
+});
+
+test("an error in the window doesn't count as somebody using it", async () => {
+  const p = await playLogged({ 1: { events: [STARTED, { event: "shown" }, { event: "pageOpened" }] }, 100: { events: [{ event: "problem", at: "tick", why: "x" }] } }, { facts: () => loaded, again: true, optional: true });
+  expect(p).toMatchObject({ how: "ignored", second: 182 });
+  expect(p.log[0]).toBe("opens the window, to load the extension again, optional");
+});
+
+test("the log keeps no secret and no address, and stays small", () => {
+  const { path, write } = setupLog(join(home, "logs")), token = `rech1_${"A".repeat(28)}`, key = "aB3-_".repeat(9).slice(0, 43);
+  write(JSON.stringify({ why: `me@example.com\n${token} ${key} http://x/?key=short C:\\Users\\you@example.org\\x ${STATUS_PAGE}` }));
+  write("two\r\nlines");
+  const text = readFileSync(path, "utf8");
+  for (const secret of ["@", "example", token, key, "short"]) expect(text).not.toContain(secret);
+  expect(text).toContain(EXTENSION_ID);
+  expect(text).toEndWith(": two lines\n");
+  writeFileSync(path, `${"x".repeat(99)}\n`.repeat(3000));
+  write("the newest");
+  const lines = readFileSync(path, "utf8").split("\n");
+  expect(readFileSync(path).length).toBeLessThan(150 * 1024);
+  expect(lines[0]).toBe("x".repeat(99));
+  expect(lines.at(-2)).toEndWith(": the newest");
+  // Where no log can be written, setup goes on.
+  expect(() => setupLog(path).write("x")).not.toThrow();
+});
+
+test("only a process that is gone counts as dead", async () => {
+  const view = fileView(home), proc = Bun.spawn([process.execPath, "-e", ""], { stdout: "ignore", stderr: "ignore" });
+  await proc.exited;
+  expect([view.isAlive(process.pid), view.isAlive(proc.pid)]).toEqual([true, false]);
 });
 
 // ---------- which guide ----------
@@ -507,6 +598,9 @@ test("the window's script is safe for Windows PowerShell 5.1, and lets nobody mo
   expect(text).toContain("DragDropEffects]'Copy,Link'");
   expect(text).toContain("$script:silent -ge 15");
   expect(text).toContain(`$statusPage='${STATUS_PAGE}'`);
+  // Setup looks for the end of this process: so it has to know it before anything can crash.
+  expect(text.indexOf("Report 'started' @{ lang=[Globalization.CultureInfo]::CurrentUICulture.Name; pid=$PID }")).toBeWithin(1, text.indexOf("Add-Type"));
+  for (const at of ["tick", "shown", "button", "copyPage"]) expect(text).toContain(`catch { Problem '${at}' $_ }`);
   expect(text).not.toMatch(/token|RECHROME_URL|User Data|Preferences/);
 });
 
@@ -523,7 +617,8 @@ test.skipIf(process.platform !== "win32")("Windows PowerShell reads the script, 
   const events = view.events();
   expect(events.filter(event => event.event === "failed")).toEqual([]);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({ code: 0, stderr: "" });
-  expect(events[0]).toMatchObject({ event: "started", lang: expect.any(String) });
+  expect(events[0]).toMatchObject({ event: "started", lang: expect.any(String), pid: expect.any(Number) });
+  expect(view.isAlive(events[0]!.pid!)).toBe(false);
   const shown = events.find(event => event.event === "shown")!;
   expect(isSameFolder(String(shown.path), ours)).toBe(true);
   expect(String(shown.step)).toEndWith(ONBOARD_TEXT.zh.developerMode);
