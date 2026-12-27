@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   afterGuide, buildOpenPageHtml, chromePageArguments, EXTENSION_ID, extensionProgress, fileView, guideNeed, isBehind, isSameFolder, langOf, MAC_TEXT, newViewFolder, nextStep, ONBOARD_TEXT,
-  openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, runOnboarding, setupLog, shortPath, showTheWay, STATUS_PAGE, textFor, workerStep, type ExtensionProgress, type Facts, type Onboarding, type OpenPage, type View, type WindowEvent, type WindowState,
+  openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, runOnboarding, setupLog, shortPath, showTheWay, STATUS_PAGE, textFor, TOKEN_MS, tokenWait, workerStep, type ExtensionProgress, type Facts, type Onboarding, type OpenPage, type View, type WindowEvent, type WindowState,
 } from "./onboard.ts";
 
 const root = mkdtempSync(join(tmpdir(), "rech-onboard-"));
@@ -116,8 +116,9 @@ test.each<[string, Partial<Facts>, string]>([
   ["another folder, without Developer mode", { ...loaded, isOurs: false, devMode: false }, "developerMode"],
   ["switched off", { ...loaded, enabled: false }, "switchOn"],
   ["the old version runs", { ...loaded, isOld: true }, "dragAgain"],
-  ["there, without a token", { ...loaded, hasToken: false }, "statusPage"],
-  ["there, with its token", { ...loaded, hasToken: true }, "done"],
+  ["there, its token isn't yet", { ...loaded, hasToken: false }, "token"],
+  ["there, and its token is late", { ...loaded, hasToken: false, isTokenLate: true }, "statusPage"],
+  ["there, with its token", { ...loaded, hasToken: true, isTokenLate: true }, "done"],
   ["there", loaded, "done"],
   ["there before the page opened", { ...loaded, isPageOpen: false }, "done"],
 ])("next step: %s", (_name, facts, step) => {
@@ -256,13 +257,59 @@ test("the whole way: each step is ticked once Chrome has written it down", async
   expect(new Set(p.states.map(s => s.beat)).size).toBe(p.states.length);
 });
 
-test("the window opens the extension's page and stays until setup has the token", async () => {
+test("the window waits for the token that the extension makes by itself, and opens no page for it", async () => {
+  const statusPage = { chrome: "chrome.exe", args: ["--profile-directory=Profile 1", STATUS_PAGE] };
+  const p = play({ 1: { events: [...SHOWN, { event: "pageOpened" }], chrome: { ...empty, devMode: true } }, 5: { chrome: loaded } }, { statusPage, hasToken: () => p.second() >= 11 });
+  expect(await runOnboarding(p.options)).toEqual({ how: "done" });
+  expect(p.second()).toBe(11);
+  expect(p.states.some(state => state.statusPage)).toBe(false);
+  expect(p.states[5]).toMatchObject({ note: { text: ONBOARD_TEXT.en.token }, buttons: [], steps: [{ done: true }, { done: true }] });
+  expect(p.states[5]!.page).toBeUndefined();
+  expect(p.said.at(-1)).toBe(ONBOARD_TEXT.en.token);
+  // Another load starts the wait anew.
+  const twice = play({ 1: { events: [...SHOWN, { event: "pageOpened" }] }, 2: { chrome: loaded }, 10: { chrome: { ...loaded, enabled: false } }, 12: { chrome: loaded } }, { statusPage, hasToken: () => twice.second() >= 22 });
+  expect(await runOnboarding(twice.options)).toEqual({ how: "done" });
+  expect(twice.states.some(state => state.statusPage)).toBe(false);
+});
+
+test("an extension that was away gets the whole time again for its token", () => {
+  let now = 0;
+  const isLate = tokenWait(() => now), other = "b".repeat(32);
+  const at = (second: number, id: string | undefined) => { now = second * 1000; return isLate(id); };
+  expect(at(0, EXTENSION_ID)).toBe(false);
+  expect(at(14, EXTENSION_ID)).toBe(false);
+  expect(at(15, EXTENSION_ID)).toBe(true);
+  expect(at(16, undefined)).toBe(false); // removed, or it has its token
+  expect(at(17, EXTENSION_ID)).toBe(false);
+  expect(at(31, EXTENSION_ID)).toBe(false);
+  expect(at(32, EXTENSION_ID)).toBe(true);
+  expect(at(33, other)).toBe(false);
+  expect(at(48, other)).toBe(true);
+});
+
+// Both guide-e2e scripts read there whether the extension made its token by itself.
+test("the log says when setup waited for the token, and whether it opened the extension's page", async () => {
+  for (const [tokenAt, steps] of [[11, ["token", "done"]], [25, ["token", "statusPage", "done"]]] as const) {
+    const log = setupLog(mkdtempSync(join(root, "log-")));
+    const p = play({ 1: { events: [...SHOWN, { event: "pageOpened" }] }, 5: { chrome: loaded } }, { statusPage: { chrome: "chrome.exe", args: [STATUS_PAGE] }, hasToken: () => p.second() >= tokenAt, log });
+    expect(await runOnboarding(p.options)).toEqual({ how: "done" });
+    expect([...readFileSync(log.path, "utf8").matchAll(/^\[[^\]]+\] setup \d+: step: (token|statusPage|done)$/gm)].map(line => line[1]!)).toEqual([...steps]);
+  }
+});
+
+test("in every language the window says that nothing has to be copied", () => {
+  const nothing = { en: "You don't have to copy anything", zh: "不用复制任何内容", ja: "何もコピーする必要はありません" };
+  for (const lang of ["en", "zh", "ja"] as const) for (const text of [ONBOARD_TEXT[lang].token, ONBOARD_TEXT[lang].done]) expect(text).toContain(nothing[lang]);
+});
+
+test("when the token is late, the window opens the extension's page and stays until setup has it", async () => {
   const statusPage = { chrome: "chrome.exe", args: ["--profile-directory=Profile 1", STATUS_PAGE] };
   const p = play({ 1: { events: [...SHOWN, { event: "pageOpened" }], chrome: { ...empty, devMode: true } }, 5: { chrome: loaded } }, { statusPage, hasToken: () => p.second() >= 300 });
   expect(await runOnboarding(p.options)).toEqual({ how: "done" });
   expect(p.second()).toBe(300);
-  expect(p.states[4]!.statusPage).toBeUndefined();
-  for (const state of [p.states[5]!, p.states[299]!]) {
+  const late = 5 + TOKEN_MS / 1000;
+  for (const state of p.states.slice(0, late)) expect(state.statusPage).toBeUndefined();
+  for (const state of [p.states[late]!, p.states[299]!]) {
     expect(state).toMatchObject({ statusPage, note: { text: ONBOARD_TEXT.en.statusPage }, buttons: [{ id: "statusPage" }], steps: [{ done: true }, { done: true }] });
     expect(state.close).toBeUndefined();
     expect(state.page).toBeUndefined();
@@ -915,7 +962,7 @@ test("on a Mac, a page that fails leaves the clipboard to whoever has got furthe
 });
 
 test("on a Mac, nobody waits for the page any more once the folder is loaded", () => {
-  for (const more of [{ statusPage: {} }, { close: 8 }]) {
+  for (const more of [{}, { statusPage: {} }, { close: 8 }]) {
     const o = opening();
     o.opener.open(o.state);
     o.new();
@@ -948,7 +995,7 @@ onMac("macOS runs the script, builds the window and the folder to drag, and no t
     // The longest note that each step can have.
     const steps = [await secondStep(lang, LONG_PATH), await secondStep(lang, `/Users/someone/${"書類".repeat(30)}/packages/extension/dist`)];
     expect(steps[0]).toEndWith("/extension/dist");
-    for (const [i, note] of [text.copied, text.notAllowed, `${text.waiting}\n${text.optional}`, text.statusPage, text.notOn].entries()) {
+    for (const [i, note] of [text.copied, text.notAllowed, `${text.waiting}\n${text.optional}`, text.statusPage, text.notOn, text.token].entries()) {
       view.write({ ...p.states[0]!, lang, drag: { path: ours, label: "extension", hint: text.dragHere }, steps: [{ text: text.developerMode, done: true }, { text: steps[i] ?? text.dragAgain, done: false }], note: { text: note, kind: "info" }, buttons: [{ id: "openPage", text: text.openPage }, { id: "copyPath", text: text.copyPath }] });
       const result = Bun.spawnSync(macGuide([dir, ME, "--self-test"]), { env: macEnv(), timeout: 60_000 }), events = view.events();
       expect({ code: result.exitCode, events: events.map(event => event.event) }).toEqual({ code: 0, events: ["started", "shown"] });

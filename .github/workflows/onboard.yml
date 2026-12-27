@@ -6,6 +6,7 @@ on:
       - 'onboard.ts'
       - 'onboard.test.ts'
       - 'onboard/**'
+      - 'extension/**'
       - 'daemon-manager.ts'
       - 'windows-session.test.ts'
       - 'scripts/guide-e2e.ps1'

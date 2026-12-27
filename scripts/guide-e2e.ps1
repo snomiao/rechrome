@@ -165,6 +165,13 @@ function ExitCode { ExitCodeOf $script:job.name }
 function SetupLog { ReadText $script:job.log }
 # What setup and its window wrote down about the window (rechrome's own log).
 function WindowLog { ReadText "$rech\logs\setup.log" }
+# How long the extension took to make its token. Opening its page hides that it made none, so that fails.
+function TokenTime($log, $terminal) {
+  if ($log -match '(?m) setup \d+: step: statusPage\r?$' -or $terminal -match 'Watching for the token automatically') { throw "the extension made no token in time by itself: setup had to open its page. Setup's log: $(Tail $log)" }
+  if ($log -match '(?ms)^\[([^\]\r\n]+)\] setup \d+: step: token\r?$.*?^\[([^\]\r\n]+)\] setup \d+: step: done\r?$') {
+    $from=$Matches[1]; $to=$Matches[2]; "the token took $([Math]::Round(([DateTimeOffset]::Parse($to)-[DateTimeOffset]::Parse($from)).TotalSeconds,1)) s of 15"
+  } else { "setup's log doesn't say how long the token took" }
+}
 # In a window of its own, with a keyboard: setup then knows that somebody is there. Only what it prints goes to a file.
 function StartSetup($name) {
   $script:job=$null; $file=CommandFile $name 'setup --profile Default'
@@ -487,7 +494,8 @@ Case 'c-token' @('c-loaded') {
   $isFound=Wait 60 { if ((GuideSays) -match 'Done\.') { $script:saidDone=$true }; (SetupLog) -match '\[3/5\] Extension and token detected' }
   if (!$isFound) { throw "no token within 60 s. Terminal: $(Tail (SetupLog))" }
   if (!$script:saidDone) { $script:saidDone=[bool](Wait 5 { (GuideSays) -match 'Done\.' }) }
-  Shot 'c-done' -OnlyGuide; $script:why="found; the window said Done: $($script:saidDone)"
+  Shot 'c-done' -OnlyGuide; $took=TokenTime (WindowLog) (SetupLog)
+  $script:why="found; $took; the window said Done: $($script:saidDone)"
 }
 Case 'c-exit-code' @('c-token') {
   $isOver=Wait 200 { $null -ne (ExitCode) }

@@ -1,7 +1,8 @@
 /*! Rechrome fork: modified by rechrome contributors (2026).
  * Playwright: Copyright (c) Microsoft Corporation; Apache-2.0.
  * See LICENSE, NOTICE, MODIFICATIONS.md and THIRD_PARTY_NOTICES.txt. */
-import { c as clientExports, j as jsxRuntimeExports, r as reactExports, A as AuthTokenSection, T as TabItem, B as Button, g as getOrCreateAuthToken } from "./authToken.js";
+import { g as getOrCreateAuthToken } from "./token.js";
+import { c as clientExports, j as jsxRuntimeExports, r as reactExports, A as AuthTokenSection, T as TabItem, B as Button } from "./authToken.js";
 const SUPPORTED_PROTOCOL_VERSION = 2;
 const BACKGROUND_RESPONSE_TIMEOUT_MS = 1e4;
 async function retireExpiredAttempt(originalUrl) {

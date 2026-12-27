@@ -108,7 +108,7 @@ export function guideNeed({ progress, isOld, wanted, hasSomebody, platform = pro
 
 // ---------- the next step ----------
 
-export type Step = "openPage" | "developerMode" | "drag" | "otherFolder" | "switchOn" | "dragAgain" | "statusPage" | "done" | "cannotSee";
+export type Step = "openPage" | "developerMode" | "drag" | "otherFolder" | "switchOn" | "dragAgain" | "token" | "statusPage" | "done" | "cannotSee";
 export type Facts = ExtensionProgress & {
   /** The Extensions page was opened, or the person was told how. */
   isPageOpen: boolean;
@@ -116,12 +116,14 @@ export type Facts = ExtensionProgress & {
   saysItIsOn?: boolean;
   /** Chrome runs the old version, and the folder was not loaded again since. */
   isOld?: boolean;
-  /** False while the extension has no token: it makes one when a page of its own opens. */
+  /** False while setup can't find the extension's token. The extension makes it by itself. */
   hasToken?: boolean;
+  /** It should be there by now (TOKEN_MS). */
+  isTokenLate?: boolean;
 };
 
 export function nextStep(facts: Facts): Step {
-  if (facts.isReadable && facts.isOurs && facts.enabled && !facts.isOld) return facts.hasToken === false ? "statusPage" : "done";
+  if (facts.isReadable && facts.isOurs && facts.enabled && !facts.isOld) return facts.hasToken !== false ? "done" : facts.isTokenLate ? "statusPage" : "token";
   if (!facts.isPageOpen) return "openPage";
   if (!facts.isReadable) return "cannotSee";
   if (facts.devMode === false && !facts.saysItIsOn) return "developerMode";
@@ -134,7 +136,24 @@ export function nextStep(facts: Facts): Step {
 
 export type Lang = "en" | "zh" | "ja";
 const PAGE = "chrome://extensions/";
-/** The extension makes its token when a page of its own opens, and this one does nothing else. */
+/**
+ * For how long setup waits for the token of an extension that is there. From 0.3.1 on, the extension makes it right after it was
+ * loaded, and Chrome then has it on the disk 6 to 10 s later (measured with 148). It is late when the extension is older, or the
+ * disk can't be read.
+ */
+export const TOKEN_MS = 15_000;
+/**
+ * Tells whether the token is late. To be asked at every look, with the id of an extension that has no token, else with undefined:
+ * an extension that was away has a new token to make, and gets the whole time for it.
+ */
+export function tokenWait(now: () => number = Date.now): (extensionId: string | undefined) => boolean {
+  let waitsFor: string | undefined, since = 0;
+  return extensionId => {
+    if (extensionId !== waitsFor) { waitsFor = extensionId; since = now(); }
+    return extensionId !== undefined && now() - since >= TOKEN_MS;
+  };
+}
+/** An older extension only makes its token when a page of its own opens, and this one does nothing else. */
 export const STATUS_PAGE = `chrome-extension://${EXTENSION_ID}/status.html`;
 export const ONBOARD_TEXT = {
   en: {
@@ -156,9 +175,10 @@ export const ONBOARD_TEXT = {
     cannotSee: "Chrome's settings can't be read right now, so nothing is ticked here. You can do both steps anyway.",
     copied: "Copied. If you can't drag: at chrome://extensions/, press Load unpacked, paste the path, and choose the folder.",
     optional: "You can also close this window: setup goes on with what is there.",
-    statusPage: "Loaded. Now a page of the extension opens in Chrome, which setup needs to connect. If none opens, press the button.",
+    token: "Loaded. Setup now connects by itself, which takes a few seconds. You don't have to copy anything.",
+    statusPage: "Loaded. Now a page of the extension opens in Chrome, which setup needs to connect. You don't have to copy anything from it. If none opens, press the button.",
     openStatusPage: "Open the extension's page",
-    done: "Done. This window closes by itself.",
+    done: "Done. You don't have to copy anything. This window closes by itself.",
     pageTitle: "Open Chrome's Extensions page",
     pageHelp: "Click the address bar, paste this address, and press Enter:",
     pageCopy: "Copy", pageCopied: "Copied",
@@ -182,9 +202,10 @@ export const ONBOARD_TEXT = {
     cannotSee: "现在读不到 Chrome 的设置，所以这里不会打勾。两个步骤照样可以做。",
     copied: "已复制。如果不能拖：在 chrome://extensions/ 点左上角的「加载未打包的扩展程序」，粘贴路径，选择这个文件夹。",
     optional: "也可以直接关掉这个窗口，安装会用现有的扩展继续。",
-    statusPage: "已加载。接下来 Chrome 会打开扩展自己的页面，安装需要它才能连接。如果没有打开，请按下面的按钮。",
+    token: "已加载。接下来会自动连接，需要几秒钟。不用复制任何内容。",
+    statusPage: "已加载。接下来 Chrome 会打开扩展自己的页面，安装需要它才能连接。不用从里面复制任何内容。如果没有打开，请按下面的按钮。",
     openStatusPage: "打开扩展自己的页面",
-    done: "完成，这个窗口会自动关闭。",
+    done: "完成。不用复制任何内容，这个窗口会自动关闭。",
     pageTitle: "打开 Chrome 的扩展页",
     pageHelp: "点击地址栏，粘贴这个地址，然后回车：",
     pageCopy: "复制", pageCopied: "已复制",
@@ -208,9 +229,10 @@ export const ONBOARD_TEXT = {
     cannotSee: "いまは Chrome の設定を読めないため、チェックが付きません。どちらの手順もそのまま進められます。",
     copied: "コピーしました。ドラッグできないときは、chrome://extensions/ で「パッケージ化されていない拡張機能を読み込む」を押し、パスを貼り付けてフォルダーを選んでください。",
     optional: "このウィンドウを閉じてもかまいません。セットアップは今の拡張機能で続きます。",
-    statusPage: "読み込まれました。次に、接続に必要な拡張機能のページが Chrome で開きます。開かないときは、下のボタンを押してください。",
+    token: "読み込まれました。このあと自動で接続します。数秒かかります。何もコピーする必要はありません。",
+    statusPage: "読み込まれました。次に、接続に必要な拡張機能のページが Chrome で開きます。そこから何もコピーする必要はありません。開かないときは、下のボタンを押してください。",
     openStatusPage: "拡張機能のページを開く",
-    done: "完了しました。このウィンドウは自動で閉じます。",
+    done: "完了しました。何もコピーする必要はありません。このウィンドウは自動で閉じます。",
     pageTitle: "Chrome の拡張機能ページを開く",
     pageHelp: "アドレスバーをクリックし、このアドレスを貼り付けて Enter を押してください：",
     pageCopy: "コピー", pageCopied: "コピーしました",
@@ -356,7 +378,7 @@ export type WindowState = {
   buttons: { id: "openPage" | "copyPath" | "isOn" | "statusPage"; text: string }[];
   /** Opened when the window comes up, and with the button. `id` is in its title. */
   page?: OpenPage;
-  /** STATUS_PAGE: opened once as soon as it is here, and with its button. */
+  /** STATUS_PAGE, when the token is late: opened once as soon as it is here, and with its button. */
   statusPage?: Omit<OpenPage, "id">;
   /** Set at the end: the window closes after this many seconds, and deletes its folder. */
   close?: number;
@@ -499,7 +521,7 @@ export type Onboarding = {
   again?: boolean;
   /** Setup can do without it: the window closes when nobody does anything. */
   optional?: boolean;
-  /** Whether setup has the extension's token. Until then the window opens `statusPage` and stays. */
+  /** Whether setup has the extension's token. Until then the window stays, and opens `statusPage` when it is late. */
   hasToken?: () => boolean;
   statusPage?: Omit<OpenPage, "id">;
   /** Each new step, for the terminal. */
@@ -526,6 +548,7 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
   let beat = 0, lang: Lang | null = null, isShown = false, said = "";
   let isPageOpen = !o.page, pageProblem: "pageFailed" | "notAllowed" | undefined, saysItIsOn = false, isClosed = false;
   let hasCopied = false, lastStep: Step | undefined, lastMove = start;
+  const isTokenLate = tokenWait(now);
   let droppedAt: number | undefined, nothingCame: "notLoaded" | "notOn" | "reload" | undefined;
   let seen = o.facts(), seenAt = start;
   // An unreadable look has no time, and must not pass for an older one.
@@ -572,13 +595,15 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       // A drop that the page doesn't take leaves it counting: until it is loaded again, it takes no other one (DragWrapper in Chrome).
       if (nothingCame === "notOn") nothingCame = "reload";
     }
-    const step = nextStep({ ...seen, isPageOpen, saysItIsOn, hasToken: o.hasToken?.(), isOld: o.again && !(seen.loadedAt !== first && !Number.isNaN(seen.loadedAt)) });
+    const facts: Facts = { ...seen, isPageOpen, saysItIsOn, hasToken: o.hasToken?.(), isOld: o.again && !(seen.loadedAt !== first && !Number.isNaN(seen.loadedAt)) };
+    let step = nextStep(facts);
+    if (isTokenLate(step === "token" ? EXTENSION_ID : undefined)) step = nextStep({ ...facts, isTokenLate: true });
     if (step !== lastStep) { lastStep = step; lastMove = now(); o.log?.write(`step: ${step}`); }
 
-    const text = textFor(lang ?? "en", o.platform), isDone = step === "done", isLoaded = isDone || step === "statusPage";
+    const text = textFor(lang ?? "en", o.platform), isDone = step === "done", isWaiting = step === "token" || step === "statusPage", isLoaded = isDone || isWaiting;
     const load = step === "otherFolder" ? text.otherFolder(shortPath(seen.path!)) : text[step === "switchOn" || step === "dragAgain" ? step : o.again ? "dragAgain" : "drag"];
     const note = isDone ? { text: text.done, kind: "good" as const }
-      : step === "statusPage" ? { text: text.statusPage, kind: "info" as const }
+      : isWaiting ? { text: text[step as "token" | "statusPage"], kind: "info" as const }
       : hasCopied ? { text: text.copied, kind: "info" as const }
       : pageProblem ? { text: text[pageProblem], kind: "bad" as const }
       : nothingCame ? { text: text[nothingCame], kind: "bad" as const }
@@ -591,12 +616,12 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       ],
       drag: { path: o.folder, label: "extension", hint: text.dragHere },
       note,
-      buttons: step === "statusPage" ? (o.statusPage ? [{ id: "statusPage", text: text.openStatusPage }] : []) : [
+      buttons: isWaiting ? (step === "statusPage" && o.statusPage ? [{ id: "statusPage", text: text.openStatusPage }] : []) : [
         ...(o.page ? [{ id: "openPage" as const, text: text.openPage }] : []),
         { id: "copyPath", text: text.copyPath },
         ...(step === "developerMode" ? [{ id: "isOn" as const, text: text.isOn }] : []),
       ],
-      ...(step === "statusPage" ? { statusPage: o.statusPage } : o.page ? { page: o.page } : {}),
+      ...(isWaiting ? (step === "statusPage" ? { statusPage: o.statusPage } : {}) : o.page ? { page: o.page } : {}),
     };
     const isOver = isDone || !!o.signal?.aborted;
     if (isClosed || isGone || (!isShown && (isOver || now() - start > (pid === undefined ? SHOWN_MS : SLOW_MS)))) {

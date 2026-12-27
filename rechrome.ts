@@ -32,7 +32,7 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, langOf, openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
+import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, langOf, openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, tokenWait, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
@@ -2876,6 +2876,11 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
 export const waitingForExtension = (platform: NodeJS.Platform = process.platform) =>
   `Waiting for the extension. Load it ${platform === "win32" ? "at chrome://extensions/, as described below" : "in the previous tab"}; this page updates automatically.`;
 
+/** What the guide calls its closed part with the field for a token. */
+const TOKEN_HELP = "Token not detected or refused?";
+export const connectionFailed = (error: string) =>
+  `Connection failed: ${error}. Check the daemon and reload the extension if needed, then click Retry connection. A replacement token can also be pasted under "${TOKEN_HELP}".`;
+
 export function buildSetupHtml(extDistDir: string, profileDisplay: string, checkUrl?: string, platform: NodeJS.Platform = process.platform): string {
   const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -2928,14 +2933,17 @@ ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" rol
 
   <details class="step" data-check="bridge" open>
     <summary>Step 2 — Verify the connection</summary>
-    <p>Switch back here. Setup watches for the extension and token automatically, then tests the connection.</p>
+    <p>Switch back here. Setup finds the extension and its token by itself, then tests the connection. You don’t have to copy anything.</p>
     ${checkUrl ? `<button type="button" id="revalidate" data-url="${escapeHtml(checkUrl)}">Revalidate installation</button>` : '<p>Run your setup command again in the terminal to revalidate the installation.</p>'}
     <p id="validationStatus" role="status" aria-live="polite"></p>
     <p class="note">After installation is detected, setup continues in the terminal to read the token and verify the browser connection.</p>
-    <p><a id="extensionStatusLink" href="chrome-extension://${EXTENSION_ID}/status.html" target="_blank" rel="noopener">Open extension status ↗</a></p>
-    <p class="note">If Chrome blocks the link, copy this URL into the address bar of a new tab:</p>
-    <div class="path"><code id="extensionStatusUrl">chrome-extension://${EXTENSION_ID}/status.html</code><button type="button" id="copyStatusUrl">Copy status URL</button></div>
-    ${checkUrl ? `<details><summary>Token not detected? Paste it manually</summary><p>Open the extension status page above, copy its auth token, and paste it here.</p><input id="manualToken" type="password" autocomplete="off" aria-label="Extension auth token"><button type="button" id="submitToken">Use token</button></details>` : ''}
+    <details><summary>${TOKEN_HELP}</summary>
+      <p>An older extension only makes it when a page of its own opens. Open that page, then come back here:</p>
+      <p><a id="extensionStatusLink" href="chrome-extension://${EXTENSION_ID}/status.html" target="_blank" rel="noopener">Open extension status ↗</a></p>
+      <p class="note">If Chrome blocks the link, copy this URL into the address bar of a new tab:</p>
+      <div class="path"><code id="extensionStatusUrl">chrome-extension://${EXTENSION_ID}/status.html</code><button type="button" id="copyStatusUrl">Copy status URL</button></div>
+      ${checkUrl ? `<p>If setup still doesn't find the token, it can't read Chrome's files. Only then, or when the connection was refused, copy the token from that page, and paste it here:</p><input id="manualToken" type="password" autocomplete="off" aria-label="Extension auth token"><button type="button" id="submitToken">Use token</button>` : ''}
+    </details>
   </details>
 
   <details class="step" data-check="registration" open>
@@ -4722,6 +4730,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
         .finally(() => { showing = undefined; });
     const deadline = Date.now() + 15 * 60_000;
     let statusOpenedFor: string | undefined;
+    const isTokenLate = tokenWait();
     let terminalToken: string | undefined;
     let guideToken: string | undefined; // the guide gives it only once, and the window may still be open
     let manualPromptStarted = false;
@@ -4730,6 +4739,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
       while (Date.now() < deadline) {
         const found = await findInstalledExtension(profileDir);
         if (!found) {
+          isTokenLate(undefined);
           guide.update("extension", waitingForExtension());
           await Bun.sleep(1000);
           continue;
@@ -4742,6 +4752,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
         const automatic = userDataDir ? readExtensionTokenFromProfile(userDataDir, profileDir, extId) : null;
         const token = candidate && /^[A-Za-z0-9_-]{20,256}$/.test(candidate) ? candidate : automatic;
         ready = token ? { extId, token } : undefined;
+        const isLate = isTokenLate(ready ? undefined : extId);
         // The one it has now may be the wrong or the old one: the person is just loading the right one.
         if (ready && showing && person.isThere && (optional || !extensionProgress(userDataDir, profileDir, EXTENSION_DIST_DIR).isOurs)) {
           await Bun.sleep(1000);
@@ -4749,10 +4760,15 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
         }
         if (ready) {
           guide.update("bridge", "Extension and token detected. Testing the browser connection…");
-          console.log(`      Extension ${extId} and auth token detected${candidate ? " (provided token)" : " automatically"}`);
+          console.log(`      Extension ${extId} and auth token detected${candidate ? " (provided token)" : " automatically: nothing has to be copied"}`);
           return ready;
         }
-        guide.update("token", "Extension installed. Waiting for its auth token. Open the extension status page using the link below to initialize it, or paste a token manually.");
+        if (!isLate) {
+          guide.update("token", "Extension installed. It makes its token by itself, which takes a few seconds. You don't have to copy anything.");
+          await Bun.sleep(1000);
+          continue;
+        }
+        guide.update("token", `Extension installed, but setup can't find its token yet. Open the extension status page using the link under "${TOKEN_HELP}". If that doesn't help, paste the token there.`);
         if (statusOpenedFor !== extId && !showing) { // else the window opens it
           statusOpenedFor = extId;
           const statusPage = `chrome-extension://${extId}/status.html`;
@@ -4852,7 +4868,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     // silently for fifteen minutes after a failed handshake (or even with no guide).
     if (!setupBridgeCanRetry(isTTY, !!guide, !!opts.yes)) break;
     const safeError = bridgeError.replaceAll(token, "[redacted]").replaceAll(serveKey, "[redacted]").slice(0, 700);
-    guide?.update("error", `Connection failed: ${safeError}. Check the daemon and reload the extension if needed, then click Retry connection. A replacement token can also be pasted below.`);
+    guide?.update("error", connectionFailed(safeError));
     if (guide && !guide.isUsed) await openWebGuide(profileDir, profileDisplay); // it has the button, and a field for the token
     while (Date.now() < bridgeDeadline && !guide?.takeRetry()) await Bun.sleep(500);
     const replacement = guide?.takeToken() || (userDataDir ? readExtensionTokenFromProfile(userDataDir, profileDir, extId) : null);

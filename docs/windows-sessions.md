@@ -44,8 +44,10 @@ While somebody has to load the extension, `rech setup` opens a small window
 (`onboard/guide.ps1`, run by Windows PowerShell) at the screen where the same user
 is signed in. It opens the Extensions page in the right Chrome profile, holds the
 extension's folder to drag onto it, and ticks a step once Chrome has saved it,
-which can take 10 seconds. Then it opens a page of the extension, which makes the token
-that setup needs, and closes once setup has that.
+which can take 10 seconds. The extension makes the token that setup needs by itself, and
+the window closes once setup has that. Nothing has to be copied. Only when no token comes
+within 15 seconds (an extension from before 0.3.1, for example), the window opens a page of
+the extension, which makes one.
 
 - Setup starts it with a one-time task named `Rechrome Guide-<random>`, which it
   deletes as soon as the window is up. So the window appears at the screen also
