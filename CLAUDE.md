@@ -337,8 +337,8 @@ How a profile gets its auth token and extension, and the platform constraints be
     macOS holds that up while it asks for permission (Automation), and the window goes on. It asks each Chrome by its process id, because
     `tell application "Google Chrome"` may reach one with other data. After a no (-1743) nothing asks again: window and page say what to do.
   - The Mac's window never takes the focus, stands beside Chrome's, and moves only until the person has moved it (`spot`, `place`).
-  Test with `onboard.test.ts`: on a Mac it also builds and runs the script without showing it (`--self-test`, `--hidden`); `guide.js` has not
-  been through a whole setup in CI. The other script is only read and tried on Windows, and there `scripts/guide-e2e.ps1` goes through
+  Test with `onboard.test.ts`: on a Mac it also builds and runs the script without showing it (`--self-test`, `--hidden`).
+  The other script is only read and tried on Windows, and there `scripts/guide-e2e.ps1` goes through
   the whole setup with a real drag (`.github/workflows/onboard.yml`; pictures in its artifact). Only for disposable computers.
   - On a Mac setup passes its own process id to `guide.js`: the window ends when its parent is another one. A failure to open the page
     that comes late (`isPast`) only goes to the log: the person has gone on by hand by then.
