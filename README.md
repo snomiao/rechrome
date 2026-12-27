@@ -287,14 +287,15 @@ Changes apply immediately — the daemon reloads `~/.rechrome/listeners.json` an
 ### The settings window, or the settings page
 
 ```bash
-rech ui                  # native Tauri window (requires a source build or RECH_UI_BIN)
+rech ui                  # its own window (macOS and Windows)
 rech admin link          # single-use link to https://rechrome.pages.dev/admin/
 rech admin link --webrtc # manage from anywhere over WebRTC, no open port
 ```
 
 One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending approvals, revoke), live sessions, quick remote control (local window only), the [audit trail](#audit), and authorized browsers.
 
-- `rech ui`, or "Settings…" in the tray's menu, reads the local management key directly outside any browser. It is not prebuilt in `bun i -g rechrome` (build from source with `bun run ui:build && bun run ui:app:build`, or set `RECH_UI_BIN`).
+- `rech ui`, or "Settings…" in the tray's menu, reads the local management key directly outside any browser.
+- The window and the tray icon aren't in the npm package. `rech ui` and `rech tray show` download theirs once from rechrome's GitHub releases (a few MB, macOS and Windows, arm64 and x64), check its checksum and keep it in `~/.rechrome/apps`. `RECH_APP_DOWNLOAD=0` forbids that. On Linux, or for your own build: `bun run ui:app:build`, or `cargo build --release` in `tray/`. A copy of yours on `PATH` comes first, and rechrome doesn't update it. On Windows the window needs Microsoft's [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 has.
 - `rech admin link` prints a URL like `https://rechrome.pages.dev/admin/#?base=http://127.0.0.1:13777/api/&token=rech1_admin_…`. The page immediately strips the token from the address bar (keeping `#?base=…`), asks for confirmation, and trades the single-use invite (`--ttl`, default `24h`) for its own per-browser key (`--expires`, default `30d`). A second visit reports the link was already used.
 - Opening an `http://127.0.0.1` link in Chrome triggers Chrome's Local Network Access prompt once; allow it. For another machine, use `--webrtc`, `--listen tailscale`, or a loopback socket behind HTTPS (`--public-url`). Plain LAN HTTP admin sockets are refused because the key would travel unencrypted. Allowed CORS origins default to `https://rechrome.pages.dev` and loopback pages (add custom origins to `"origins": [...]` in `~/.rechrome/admin.json`).
 - Every sharing option of `rech share`, `rech listener`, `rech connect` and `rech admin link` has a field; those that few need are under **More**.
@@ -480,7 +481,7 @@ The token goes encrypted from that page to this one setup on `127.0.0.1`, never 
 **Platform & daemon commands:**
 
 - `rech serve` runs the daemon in the foreground; `rech serve daemon` registers/starts it under `oxmgr` (or `pm2` fallback) while keeping any client `RECHROME_URL`.
-- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon. It is blue while all is well, amber when the daemon answers but rejects the key, red when it is not running, and grey before setup; its tooltip and menu say so in words. On macOS the menu bar shows the icon only. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
+- `rech tray [show|start|hide|stop|quit]` controls the menu-bar tray icon, and `show` [downloads it](#the-settings-window-or-the-settings-page) when it isn't there yet. After an update of rechrome, the icon that is running stays until `rech tray hide` and `rech tray show`. It is blue while all is well, amber when the daemon answers but rejects the key, red when it is not running, and grey before setup; its tooltip and menu say so in words. On macOS the menu bar shows the icon only. `rech uninstall` stops and removes the daemon from `oxmgr`/`pm2`.
 - **macOS Full Disk Access**: launchd/oxmgr daemons need Full Disk Access for their `bun` binary to read `~/Library/Application Support/Google/Chrome` (or keep `rech serve` under a Terminal session). See [Keeping `rech serve` running on macOS](docs/macos-daemon.md) and [oxmgr env leak troubleshooting](docs/oxmgr-env-leak.md).
 - **Windows interactive desktop**: Chrome's extension bridge must share Chrome's interactive Windows session, not session 0. See [Windows desktop sessions](docs/windows-sessions.md), also for [setup's window](docs/windows-sessions.md#setups-window).
 - **AI coding agent skills**: agents automating setup can use [rechrome setup skill](skills/rechrome-setup/SKILL.md) (macOS) or [Windows desktop UI skill](skills/windows-desktop-ui/SKILL.md). `rech setup` auto-detects Codex and Claude Code hints; override with `RECH_SETUP_AGENT=codex|claude|none`.
@@ -618,6 +619,7 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 | `RECH_SERVE_MANAGED`, `RECH_SERVE_IDLE_TIMEOUT_MS` | `RECH_SERVE_MANAGED=1` disables orphan idle exit; timeout ms (`0` disables) | `300000` (5 min) |
 | `RECH_SESSION_CLOSE_TIMEOUTS`, `RECH_WATCHDOG_TIMEOUTS` | Consecutive relay timeouts before closing session / exiting daemon | `2` / `3` |
 | `RECH_TRAY`, `RECH_TRAY_BIN`, `RECH_UI_BIN` | `RECH_TRAY=0` disables tray; binary overrides for tray and `rech ui` | Auto-detected |
+| `RECH_APP_DOWNLOAD` | `0`: never download the tray icon or the settings window | On |
 | `PLAYWRIGHT_CLI` | Custom playwright-cli command string | Vendored `lib/` or `vendor/` fork |
 | `PLAYWRIGHT_MCP_PROFILE_DIRECTORY` | Fallback Chrome profile (directory, display name, or email; `RECHROME_URL ?profile=` wins) | — |
 | `PLAYWRIGHT_MCP_EXTENSION_ID`, `PLAYWRIGHT_MCP_EXTENSION_TOKEN`, `PLAYWRIGHT_MCP_USER_DATA_DIR`, `PLAYWRIGHT_MCP_LOAD_EXTENSION` | Local override / passthrough settings (server registry wins on scoped listeners) | From `profiles.yaml` |

@@ -33,6 +33,7 @@ import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
 import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, isRefused, isSameFolder, langOf, openAtScreen, openMacView, openWindowsView, pathState, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, tokenWait, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
+import { APP_NAMES, fetchApp, fetchedApp, whyNotFetched, type AppName } from "./desktop-apps.ts";
 import { createHandover, type Handover, type HandoverOptions } from "./token-handover.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
@@ -3586,18 +3587,63 @@ function trayGuiAvailable(): boolean {
   return true;
 }
 
-// Resolve the tray binary: explicit override, then the copy shipped beside
-// `rech` (packaged installs), then the dev cargo build, then PATH.
-function findTrayBinary(): string | undefined {
-  const ext = IS_WINDOWS ? ".exe" : "";
-  const candidates = [
-    process.env.RECH_TRAY_BIN,
-    join(import.meta.dir, "tray", `rechrome-tray${ext}`),
-    join(import.meta.dir, "tray", "target", "release", `rechrome-tray${ext}`),
-    join(import.meta.dir, "tray", "target", "debug", `rechrome-tray${ext}`),
-  ].filter(Boolean) as string[];
-  for (const c of candidates) if (existsSync(c)) return c;
-  return Bun.which(`rechrome-tray${ext}`) ?? undefined;
+const APPS_DIR = join(RECH_DIR, "apps");
+/** Where an app (desktop-apps.ts) is looked for: the variable that names it, its folder and its Rust build in a checkout. */
+const APP_PLACES = {
+  "rechrome-tray": { variable: "RECH_TRAY_BIN", folder: "tray", target: ["tray", "target"], build: "(cd tray && cargo build --release)" },
+  "rechrome-settings": { variable: "RECH_UI_BIN", folder: "ui", target: ["ui", "src-tauri", "target"], build: "bun run ui:app:build" },
+} as const;
+
+/** An app that is on this computer: the one that a variable names, a build in this checkout, one on PATH, or the fetched one. */
+function findApp(app: AppName): { path: string; onPath?: boolean } | undefined {
+  const file = app + (IS_WINDOWS ? ".exe" : "");
+  const { variable, folder, target } = APP_PLACES[app];
+  const own = [
+    process.env[variable],
+    join(import.meta.dir, folder, file),
+    join(import.meta.dir, ...target, "release", file),
+    join(import.meta.dir, ...target, "debug", file),
+  ].find(path => path && existsSync(path));
+  if (own) return { path: resolve(own) };
+  const onPath = Bun.which(file);
+  if (onPath) return { path: resolve(onPath), onPath: true };
+  const fetched = fetchedApp(app, APPS_DIR);
+  return fetched ? { path: fetched } : undefined;
+}
+
+/** The app, fetched when it isn't here. */
+async function getApp(app: AppName): Promise<{ path: string; onPath?: boolean }> {
+  const found = findApp(app);
+  if (found) return found;
+  const { variable, build } = APP_PLACES[app];
+  const problem = whyNotFetched(app);
+  if (problem) throw new Error(`${problem === "none" ? `rechrome's ${APP_NAMES[app]} isn't built in this install.` : problem} In the repo: ${build} (needs Rust), or point ${variable} at the program.`);
+  return { path: await fetchApp(app, APPS_DIR) };
+}
+
+/** A copy on PATH comes before the fetched one, as somebody put it there. It gets old without anybody noticing, so say it. */
+function ownCopyNote(app: AppName, found: { path: string; onPath?: boolean }): string {
+  return found.onPath && !whyNotFetched(app) ? `\nIt is your own copy, ${found.path}, which rechrome doesn't update. Without it, rechrome gets the one that belongs to this version.` : "";
+}
+
+/**
+ * Starts a program that outlives this command, and watches it for a moment. `problem`: it couldn't start, or ended at once.
+ * `onStart` gets its pid before that moment. A variable that is undefined in `env` isn't handed on.
+ */
+async function startApp(path: string, { env = {}, onStart, watchMs = 2000 }: { env?: Record<string, string | undefined>; onStart?: (pid: number) => void; watchMs?: number } = {}): Promise<{ pid?: number; problem?: string }> {
+  try {
+    // In the home folder: Windows can't delete a folder that a program was started in.
+    const child = cpSpawn(path, [], { cwd: HOME, detached: true, stdio: "ignore", env: { ...process.env, ...env } });
+    child.unref();
+    const ended = new Promise<string | undefined>(done => {
+      child.once("error", error => done(error.message));
+      child.once("exit", (code, signal) => done(code === 0 ? undefined : `it ended at once (${signal ?? `exit code ${code}`})`));
+    });
+    if (child.pid) onStart?.(child.pid);
+    return { problem: await Promise.race([ended, Bun.sleep(watchMs).then(() => undefined)]), pid: child.pid };
+  } catch (error) {
+    return { problem: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 // Verify a PID is actually a rechrome-tray process, not an unrelated process that
@@ -3651,28 +3697,54 @@ function isTrayRunning(): boolean {
 }
 
 // Start (and "show") the tray. quiet=true is used by `rech setup` auto-start so
-// a missing binary / headless box stays silent rather than noisy.
+// a missing binary / headless box stays silent rather than noisy, and nothing is downloaded.
 async function startTray({ quiet = false }: { quiet?: boolean } = {}): Promise<void> {
   if (process.env.RECH_TRAY === "0") return;
   if (!trayGuiAvailable()) {
     if (!quiet) console.log("tray: no desktop GUI session detected — skipped.");
     return;
   }
-  if (isTrayRunning()) {
+  const alreadyRunning = () => {
+    if (!isTrayRunning()) return false;
     if (!quiet) console.log("tray: already running.");
+    return true;
+  };
+  if (alreadyRunning()) return;
+  const tray = quiet ? findApp("rechrome-tray") : await getApp("rechrome-tray");
+  if (!tray) return;
+  // For "Settings…" in its menu: the window, and for when it isn't here (any more), the command that gets it.
+  const settings = findApp("rechrome-settings")?.path;
+  const [runtime, script] = selfCommand();
+  const canFetch = !whyNotFetched("rechrome-settings");
+  mkdirSync(RECH_DIR, { recursive: true });
+  // Getting it may have taken minutes, and another command may have started one meanwhile.
+  if (alreadyRunning()) return;
+  const { pid, problem } = await startApp(tray.path, {
+    env: {
+      ...(settings ? { RECH_UI_BIN: settings } : {}),
+      // Also when there is nothing to tell: otherwise the tray would run what a project's .env.local says.
+      RECH_TRAY_RUNTIME: canFetch ? runtime : undefined,
+      RECH_TRAY_SCRIPT: canFetch ? script : undefined,
+    },
+    // At once: on Windows, this file is all that the next command knows of the tray.
+    onStart: pid => writeFileSync(TRAY_PID_FILE, String(pid)),
+  });
+  if (problem) {
+    if (pid) try { if (readFileSync(TRAY_PID_FILE, "utf8") === String(pid)) unlinkSync(TRAY_PID_FILE); } catch {}
+    if (!quiet) throw new Error(`tray: ${tray.path} didn't start: ${problem}`);
     return;
   }
-  const bin = findTrayBinary();
-  if (!bin) {
-    if (!quiet)
-      console.error("tray: binary not found. Build it with:  (cd tray && cargo build --release)");
-    return;
-  }
-  const settings = findSettingsApp(); // for "Settings…" in its menu
-  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore", env: { ...process.env, ...(settings ? { RECH_UI_BIN: settings } : {}) } });
-  child.unref(); // outlive this CLI invocation
-  if (child.pid) await Bun.write(TRAY_PID_FILE, String(child.pid));
-  if (!quiet) console.log(`tray: started (pid ${child.pid}).`);
+  if (!quiet) console.log(`tray: started (pid ${pid}).${ownCopyNote("rechrome-tray", tray)}`);
+}
+
+/** The last line of `rech setup`: what else there is. */
+function sayApps(): void {
+  const has = (app: AppName) => !!findApp(app) || !whyNotFetched(app);
+  const lines = [
+    ...(has("rechrome-settings") ? ["`rech ui` opens the settings window"] : []),
+    ...(has("rechrome-tray") && process.env.RECH_TRAY !== "0" && trayGuiAvailable() && !isTrayRunning() ? ["`rech tray show` shows rechrome's icon in the menu bar or taskbar"] : []),
+  ];
+  if (lines.length) console.log(`\n${lines.join("; ")}.`);
 }
 
 function stopTray(): void {
@@ -5972,19 +6044,6 @@ async function statusVersionLine(url: string, daemon: PeerVersion, restarts?: st
   return daemon.version === ours ? `rechrome ${ours} (the daemon and this rech)` : `the daemon runs rechrome ${daemon.version}, this rech ${ours}`;
 }
 
-/** The settings app (ui/src-tauri): RECH_UI_BIN, a build in this checkout, or one on PATH. */
-function findSettingsApp(): string | undefined {
-  const ext = IS_WINDOWS ? ".exe" : "";
-  const candidates = [
-    process.env.RECH_UI_BIN,
-    join(import.meta.dir, "ui", `rechrome-settings${ext}`),
-    join(import.meta.dir, "ui", "src-tauri", "target", "release", `rechrome-settings${ext}`),
-    join(import.meta.dir, "ui", "src-tauri", "target", "debug", `rechrome-settings${ext}`),
-  ].filter(Boolean) as string[];
-  for (const c of candidates) if (existsSync(c)) return c;
-  return Bun.which(`rechrome-settings${ext}`) ?? undefined;
-}
-
 /**
  * `rech ui`: rechrome's settings open in their own native window (Tauri), never in a browser. The
  * window reads the management key itself, so no browser tab, extension or shared Chrome profile
@@ -5993,11 +6052,10 @@ function findSettingsApp(): string | undefined {
 async function openUi(): Promise<void> {
   const management = (await readListeners().catch(() => null))?.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
   if (!management) throw new Error("No local rech daemon is configured on this machine. Set one up first: rech setup");
-  const bin = findSettingsApp();
-  if (!bin) throw new Error("The rechrome settings app isn't built in this install. In the repo: bun run ui:build && bun run ui:app:build (needs Rust), or point RECH_UI_BIN at the binary.");
-  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore" });
-  child.unref();
-  console.log("Opened rechrome settings.");
+  const app = await getApp("rechrome-settings");
+  const { problem } = await startApp(app.path);
+  if (problem) throw new Error(`The settings window (${app.path}) didn't start: ${problem}.${IS_WINDOWS ? " It needs Microsoft's WebView2 Runtime, which some computers with Windows 10 don't have: https://developer.microsoft.com/microsoft-edge/webview2/" : ""}`);
+  console.log(`Opened rechrome settings.${ownCopyNote("rechrome-settings", app)}`);
 }
 
 // ---- rech admin: links for the hosted settings page (admin.ts) ---------------------------------
@@ -6466,6 +6524,7 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
       await setup(opts); // setup closes envWatcher itself before printing Done
       // Auto-start the tray (best-effort, silent on headless / missing binary).
       await startTray({ quiet: true }).catch(() => {});
+      if (!process.exitCode) sayApps();
     },
     tray: trayCommand,
     provisionProfile: async (name, { headed, experimental }) => {

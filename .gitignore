@@ -43,4 +43,5 @@ network.js
 client-daemon.js
 onboard.js
 token-handover.js
+desktop-apps.js
 /ui/dist
