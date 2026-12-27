@@ -246,6 +246,9 @@ test("without Developer mode the extension is left alone, and the log says what 
   await h.later(6 * MINUTE);
   expect(h.reloads).toEqual([]);
   account(true);
+  // It may be in the other file than the local setting.
+  writeFileSync(join(folder, "Preferences"), JSON.stringify({ account_values: { extensions: { ui: { developer_mode: true } } } }));
+  writeFileSync(join(folder, "Secure Preferences"), JSON.stringify({ extensions: { ui: { developer_mode: false } } }));
   await h.later(6 * MINUTE);
   expect(h.reloads).toHaveLength(1);
 });

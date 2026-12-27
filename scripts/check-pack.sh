@@ -62,6 +62,8 @@ for (const entry of entries) {
     if (!packed.has(rel)) missing.add(`${entry} imports "${m[1]}" (${rel}), which the tarball does not contain`);
   }
 }
+// Files that no import names: the window that `rech setup` opens on Windows (onboard.ts).
+for (const file of ["onboard/guide.ps1"]) if (!packed.has(file)) missing.add(`onboard.ts starts ${file}, which the tarball does not contain`);
 if (missing.size) {
   console.error("check-pack: the tarball is missing modules its own entrypoints import:");
   for (const m of missing) console.error("  - " + m);

@@ -293,6 +293,29 @@ How a profile gets its auth token and extension, and the platform constraints be
   install entry), and **branded Google Chrome 149+ rejects `--load-extension`** outright (stderr:
   `--load-extension is not allowed in Google Chrome, ignoring`). setup opens the install guide in the
   *correct* profile (`openInChromeProfile` via `--profile-directory`) — a new tab, never a restart.
+- **On Windows, setup shows a window of its own** (`onboard.ts`, `onboard/guide.ps1`); macOS and Linux, and a window that can't
+  open, have the guide in the browser (`createSetupGuide`). All decisions are in `onboard.ts` (`nextStep`, `runOnboarding`): the
+  script only draws `state.json`, opens the page, holds the folder, and writes `events.jsonl`. Easy to break:
+  - "Can't be read" is not "off": `hasDeveloperMode` answers undefined, and the account's value comes first, whichever of Chrome's
+    two files has it. Chrome writes both up to 10 s late, so never wait for a tick before the folder can be dragged.
+  - Never tell anybody to remove the extension: that deletes the profile's token. Another folder is replaced by dragging ours on top.
+  - chrome:// addresses on the command line give an empty tab on Windows. The window opens `<route>/open/<number>` and sends that same
+    tab on; it knows Chrome's window by the number in the title. That page must have no text field: it could pass for the address bar.
+  - A folder dropped while Developer mode is off leaves Chrome's page counting (`DragWrapper`): it takes no other one until F5 (`reload`).
+  - The drag offers Copy and Link, never Move: let go over a folder of the Explorer, that would take `~/.rechrome/extension` away.
+  - The script is ASCII with a BOM, for Windows PowerShell 5.1. Texts belong in `ONBOARD_TEXT`, in all three languages.
+  - Everything it says, each step and the end go to `~/.rechrome/logs/setup.log` (`setupLog`). `started` with its process id comes before
+    anything that can crash: only by that does setup notice a dead window. An error in a `catch` there goes to `Problem`.
+    Only `closed` means that a person closed it: after an error (`failed`) the browser's guide opens, and nobody has declined.
+  - It always starts by a one-time task (`windowsGuideTaskCommand`), from SSH and administrators' terminals as well.
+  - The extension has no token until a page of its own opens. In session 0 setup must not start Chrome (`openAtScreen`), so the window
+    opens `status.html` (`statusPage`) and says "Done" only once setup has the token.
+  - A window that setup can do without (`optional`) must end by itself: nobody may be at the screen. Who closed it isn't asked again.
+  - Which version runs, only the daemon knows (`extensionLinks` in `/ping`), and only for registered profiles. No link doesn't mean an
+    old version: Chrome may just be closed. Only without one while a session is open is it from before 0.2.6 (`renewWorker`). From
+    0.2.6 on the daemon reloads it, which takes longer than its 30 s between two looks.
+  Test with `onboard.test.ts`. The script itself is only read and tried on Windows, and there `scripts/guide-e2e.ps1` goes through
+  the whole setup with a real drag (`.github/workflows/onboard.yml`; pictures in its artifact). Only for disposable computers.
 - **`rech provision-profile <name> --experimental`** is the only fully-automated path: it runs on
   **Chromium / Chrome for Testing** (which still honors `--load-extension`), launches headless with
   `--load-extension`, seeds the token into `localStorage` over CDP (`provisionExtensionToken`), and

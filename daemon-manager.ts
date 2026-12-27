@@ -169,7 +169,7 @@ export function windowsSessionWarning(info: WindowsDesktopSession): string | und
   return `WARNING: serve PID ${info.pid} runs in Windows session ${info.sessionId}, outside this user's active desktop. Chrome's extension may never connect (Extension connection timeout).${desktop}`;
 }
 
-const psLiteral = (value: string) => `'${value.replaceAll("'", "''")}'`;
+export const psLiteral = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 // No URLs, tokens, or inherited credential environment in task arguments. The
 // new serve reads the normal machine-wide configuration in ~/.rechrome.
@@ -184,6 +184,24 @@ export function windowsInteractiveServeCommand(opts: { bun: string; script: stri
     `$trigger=New-ScheduledTaskTrigger -AtLogOn -User ${psLiteral(opts.userSid)}`,
     `Register-ScheduledTask -TaskName ${name} -Action $action -Principal $principal -Settings $settings -Trigger $trigger -Force | Out-Null`,
     `Start-ScheduledTask -TaskName ${name}`,
+  ].join("; ");
+}
+
+/**
+ * Starts the guide's window (onboard/guide.ps1) at the user's screen. A one-time task does it, wherever setup runs: in session 0
+ * (SSH) a window would be seen by nobody, and from an administrator's terminal Chrome takes no drag. `dir` is all it is told.
+ */
+export function windowsGuideTaskCommand(opts: { task: string; script: string; dir: string; userSid: string }): string {
+  const args = `-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "${opts.script}" -Dir "${opts.dir}"`;
+  return [
+    `$ErrorActionPreference='Stop'`,
+    // Setup deletes its task once the window is up. After Ctrl+C before that, the next setup does.
+    `try { Get-ScheduledTask -TaskName 'Rechrome Guide-*' -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Running' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue } catch { }`,
+    `$action=New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Argument ${psLiteral(args)}`,
+    `$principal=New-ScheduledTaskPrincipal -UserId ${psLiteral(opts.userSid)} -LogonType Interactive -RunLevel Limited`,
+    `$settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries`,
+    `Register-ScheduledTask -TaskName ${psLiteral(opts.task)} -Action $action -Principal $principal -Settings $settings -Force | Out-Null`,
+    `Start-ScheduledTask -TaskName ${psLiteral(opts.task)}`,
   ].join("; ");
 }
 

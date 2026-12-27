@@ -38,5 +38,43 @@ stop and delete the `Rechrome Interactive Serve-<user SID>` task there; ordinary
 active sessions for the same user should verify the reported serve session:
 Task Scheduler chooses the interactive token rather than targeting a session ID.
 
+## Setup's window
+
+While somebody has to load the extension, `rech setup` opens a small window
+(`onboard/guide.ps1`, run by Windows PowerShell) at the screen where the same user
+is signed in. It opens the Extensions page in the right Chrome profile, holds the
+extension's folder to drag onto it, and ticks a step once Chrome has saved it,
+which can take 10 seconds. Then it opens a page of the extension, which makes the token
+that setup needs, and closes once setup has that.
+
+- Setup starts it with a one-time task named `Rechrome Guide-<random>`, which it
+  deletes as soon as the window is up. So the window appears at the screen also
+  when setup runs over SSH, and it has no administrator rights: from a program
+  with them, Chrome takes no drag.
+- The window and setup talk through a folder of their own,
+  `~/.rechrome/onboard/<random>`, with no token or key in it. The window closes when
+  setup ends. After Ctrl+C it does so within 15 seconds. If that was before the window
+  came up, its task stays until the next setup deletes it.
+- To open the page, it starts Chrome with a page of setup's in a new window, and
+  then types `chrome://extensions/` into that window's address bar. It presses Enter
+  only when that window is in front and has the address. If it can't, it copies the
+  address and says where to paste it.
+- When the window doesn't come up within 20 seconds (a company policy may forbid
+  the script), setup says so and opens its guide in the browser. Nobody signed in
+  at the screen? Setup says that, too. In session 0, it opens no Chrome, but prints
+  the address to open in the browser at the screen.
+- What the window did and how it ended is in `~/.rechrome/logs/setup.log`. If it crashes,
+  setup says so within a few seconds and opens its guide in the browser.
+- Close it whenever you like: setup goes on, and prints the address of the guide.
+- If the profile has an extension that works, but an old one or one from another folder,
+  the window closes by itself when nobody uses it for 3 minutes. Setup then goes on with
+  the extension that is there, and doesn't ask again after you closed the window.
+
+At the end, setup looks which version of the extension Chrome runs. Chrome can go on
+running an old one from its cache, although it has the new folder. From 0.2.6 on, the
+extension reloads itself, and setup waits 45 seconds for that. If it only waits for a
+session to end, setup says so and is done. Otherwise the window asks for the folder once
+more, once only.
+
 References: [Interactive task principals](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal)
 and [task settings](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset).

@@ -40,3 +40,13 @@ test("setup preserves transport errors even when closing the temporary session a
   })).rejects.toThrow("daemon unreachable");
   expect(commands).toEqual(["open", "close"]);
 });
+
+test("setup looks while the session is open, and what it finds can't fail the probe", async () => {
+  const seen: string[] = [];
+  const run = (status: number) => async (_url: string, args: string[]) => { seen.push(args[1]!); return { status, stdout: "", stderr: "" }; };
+  const look = async () => { seen.push("look"); throw new Error("no answer"); };
+  expect((await probeSetupBridge("unused", "setup-look", env, identity, run(0), look)).status).toBe(0);
+  expect(seen.splice(0)).toEqual(["open", "look", "close"]);
+  expect((await probeSetupBridge("unused", "setup-look", env, identity, run(1), look)).status).toBe(1);
+  expect(seen).toEqual(["open", "close"]);
+});

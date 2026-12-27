@@ -1,0 +1,58 @@
+# The window that `rech setup` opens on Windows: test.yml runs on Linux only, and nothing there can read a PowerShell script.
+name: Setup window
+on:
+  pull_request:
+    paths:
+      - 'onboard.ts'
+      - 'onboard.test.ts'
+      - 'onboard/**'
+      - 'daemon-manager.ts'
+      - 'windows-session.test.ts'
+      - 'scripts/guide-e2e.ps1'
+      - '.github/workflows/onboard.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      # These tests import nothing from node_modules.
+      - run: bun test ./onboard.test.ts ./windows-session.test.ts
+  # The whole of `rech setup`, used by a script with a real mouse and keyboard. It uses Chrome's default profile: only for
+  # disposable computers. Pictures of every step are in the artifact.
+  whole-setup:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    # Bash is Git's here. Without this, vendor-cli.sh could get the one of WSL, which has no system installed.
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bun install --frozen-lockfile
+      - name: Prepare the pinned Playwright client
+        run: bash scripts/vendor-cli.sh
+      # As in the README. By npm, because Bun doesn't run the script that fetches its program. If it doesn't run, setup asks, and the test says yes.
+      - name: Install the process manager
+        run: npm i -g oxmgr && oxmgr --version || echo "oxmgr doesn't run here"
+      - name: Go through the setup as a person would
+        timeout-minutes: 16
+        shell: cmd
+        run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts\guide-e2e.ps1 -Out "%GITHUB_WORKSPACE%\guide-e2e-out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guide-e2e
+          path: guide-e2e-out
+          retention-days: 3
+          if-no-files-found: warn

@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { join } from "path";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { buildSetupHtml, createSetupGuide, OPEN_EXTENSIONS_SCRIPT } from "./rechrome.ts";
+import { buildSetupHtml, waitingForExtension, createSetupGuide, OPEN_EXTENSIONS_SCRIPT } from "./rechrome.ts";
 
 test("guide remains reachable after non-TTY stdin closes", async () => {
   const modulePath = join(import.meta.dir, "rechrome.ts"); // URL.pathname is "/C:/…" on Windows
@@ -71,6 +71,36 @@ test("guide rejects cross-origin writes, invalid tokens and unknown routes", asy
     expect(guide.takeToken()).toBeUndefined();
     expect((await fetch(new URL('/status', endpoint))).status).toBe(404);
   } finally { guide.close(); }
+});
+
+test("the page for the window is behind a number of its own, and holds no way to the guide", async () => {
+  const guide = createSetupGuide("/tmp/ext", "Test");
+  try {
+    const { id, url } = guide.openPage;
+    expect(url).toBe(`${guide.url}/open/${id}`);
+    const response = await fetch(url, { headers: { "Accept-Language": "ja,en;q=0.8" } }), html = await response.text();
+    expect(response.status).toBe(200);
+    expect(html).toMatch(new RegExp(`<title>[^<]*${id}</title>`));
+    expect(html).toContain('lang="ja"');
+    expect(html).not.toContain(new URL(guide.url).pathname);
+    expect(guide.isUsed).toBe(false); // that is not somebody who follows the guide
+    expect((await fetch(url, { headers: { Host: "example.com" } })).status).toBe(403);
+    expect((await fetch(url, { method: "POST" })).status).toBe(404);
+    expect((await fetch(`${guide.url}/open/0000`)).status).toBe(404);
+    expect((await fetch(new URL(`/open/${id}`, url))).status).toBe(404);
+    await fetch(guide.url);
+    expect(guide.isUsed).toBe(true);
+  } finally { guide.close(); }
+});
+
+test("on Windows, the guide doesn't speak of a tab that Chrome doesn't open there", () => {
+  const html = buildSetupHtml("C:\\ext", "Test", undefined, "win32");
+  expect(html).not.toContain("previous tab");
+  expect(html).not.toContain("Ctrl+Shift+Tab");
+  expect(waitingForExtension("win32")).toBe("Waiting for the extension. Load it at chrome://extensions/, as described below; this page updates automatically.");
+  expect(waitingForExtension("darwin")).toContain("in the previous tab");
+  expect(html).toContain("Open a new tab, type <code>chrome://extensions/</code>");
+  expect(buildSetupHtml("/ext", "Test", undefined, "linux")).toContain("Ctrl+Shift+Tab");
 });
 
 test("guide renders the three-stage flow and safely escapes profile and path", () => {
