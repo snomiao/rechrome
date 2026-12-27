@@ -143,7 +143,7 @@ function pageOpener({ start, startHelper, copy, report, problem, place }) {
     follow(state) {
       if (!helper) return;
       // The folder is loaded: nobody needs that page any more, and the question may stay unanswered.
-      if (state.statusPage || typeof state.close === 'number') return end();
+      if (!state.page || typeof state.close === 'number') return end();
       if (helper.isRunning()) {
         // Its question may be on the screen, or behind another window.
         if (++age === 45) failed({ why: 'macOS may still be asking, or Chrome does not answer', reason: 'notAllowed' }, state);

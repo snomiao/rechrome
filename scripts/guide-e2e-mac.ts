@@ -223,6 +223,12 @@ const exitCode = () => job && codeIn(job.exit);
 const setupLog = () => job ? plain(readText(job.log)) : "";
 /** What setup and its window wrote down about the window (rechrome's own log). */
 const windowLog = () => readText(join(rech, "logs", "setup.log"));
+/** How long the extension took to make its token. Opening its page hides that it made none, so that fails. */
+function tokenTime(log: string, terminal: string): string {
+  if (/ setup \d+: step: statusPage$/m.test(log) || /Watching for the token automatically/.test(terminal)) throw new Error(`the extension made no token in time by itself: setup had to open its page. Setup's log: ${tail(log)}`);
+  const [, from, to] = /^\[([^\]\n]+)\] setup \d+: step: token$.*?^\[([^\]\n]+)\] setup \d+: step: done$/ms.exec(log) ?? [];
+  return from && to ? `the token took ${Math.round((Date.parse(to) - Date.parse(from)) / 100) / 10} s of 15` : "setup's log doesn't say how long the token took";
+}
 const type = (keys: string) => { if (job) appendFileSync(job.keys, keys); };
 async function startSetup(name: string) {
   job = undefined;
@@ -764,7 +770,7 @@ async function main() {
     if (!await wait(120, async () => { await isLoaded(); return /\[3\/5\] Extension and token detected/.test(setupLog()); })) throw new Error(`no token within 120 s. Terminal: ${tail(setupLog())}. The window says: ${await guideTold()}`);
     if (!saidDone) await wait(5, async () => { await isLoaded(); return saidDone; });
     await shot("c-done", true);
-    return `found; the window said Done: ${saidDone}`;
+    return `found; ${tokenTime(windowLog(), setupLog())}; the window said Done: ${saidDone}`;
   });
   await test("c-exit-code", ["c-token"], async () => {
     if (!await wait(200, () => exitCode() !== undefined)) throw new Error(`setup still runs after 200 s${/Done! Test with/.test(setupLog()) ? ", although it said Done" : ""}. Terminal: ${tail(setupLog())}`);

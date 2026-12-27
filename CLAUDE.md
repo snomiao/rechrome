@@ -291,8 +291,10 @@ If the consumer is the globally-installed `playwright-cli-multi-tab` binary, tha
 
 How a profile gets its auth token and extension, and the platform constraints behind the design:
 
-- **Token lives in the extension's `localStorage['auth-token']`** (per-profile, lazily minted on
-  first load of `status.html`/`connect.html`; random 32-byte base64url). The daemon's token-bypass
+- **Token lives in the extension's `localStorage['auth-token']`** (per-profile; random 32-byte base64url). The
+  extension makes it by itself right after it was installed, updated or started (0.3.1: `priority.ts` opens the offscreen page for it).
+  Older ones make it on the first load of `status.html`/`connect.html`. `ui/token.ts` is the only place that makes tokens: never put an
+  `await` between its look and its write, or two pages make two. The daemon's token-bypass
   connect compares `?token=` against this value (`extension/src/ui/connect.tsx`).
 - **`rech setup` auto-reads the token** straight from the profile's `Local Storage/leveldb`
   (`readExtensionTokenFromProfile` in `extension-token.ts`) — read-only, never takes LevelDB's lock,
@@ -323,7 +325,8 @@ How a profile gets its auth token and extension, and the platform constraints be
     anything that can crash: only by that does setup notice a dead window. An error in a `catch` there goes to `Problem`.
     Only `closed` means that a person closed it: after an error (`failed`) the browser's guide opens, and nobody has declined.
   - On Windows it always starts by a one-time task (`windowsGuideTaskCommand`), from SSH and administrators' terminals as well.
-  - The extension has no token until a page of its own opens. In session 0 setup must not start Chrome (`openAtScreen`), so the window
+  - The extension makes its token by itself, and Chrome has it on the disk 6 to 10 s later. Setup waits `TOKEN_MS` for it (step
+    `token`), and only then has the window open `status.html`: for an older extension, or a disk that can't be read. In session 0 setup must not start Chrome (`openAtScreen`), so the window
     opens `status.html` (`statusPage`) and says "Done" only once setup has the token.
   - A window that setup can do without (`optional`) must end by itself: nobody may be at the screen. Who closed it isn't asked again.
   - Which version runs, only the daemon knows (`extensionLinks` in `/ping`), and only for registered profiles. No link doesn't mean an

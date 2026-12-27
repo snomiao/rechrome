@@ -55,7 +55,7 @@ Never quit, kill, or restart the user's Chrome to complete setup. Never modify C
 
 ## Verify and finish
 
-- Setup detects the extension and reads its token automatically. If initialization is needed, open the extension status URL shown by the guide in the same profile. Do not rely on a visible toolbar icon.
+- The extension makes its token by itself, and setup finds both automatically, usually within 20 seconds. Nothing has to be copied. When no token comes (an extension from before 0.3.1), setup opens the extension's status page, which makes one; its address is in the guide under **Token not detected or refused?**. Do not rely on a visible toolbar icon.
 - Let the CLI complete its bridge connection check. Use manual token entry only when automatic detection fails, and keep tokens out of tool output, screenshots, chat, and committed files. Do not replace the token reader with raw LevelDB byte scans.
 - At the save prompt, use the destination requested by the user. When merely adding access to a profile, choose **Skip saving URL (register profile only)** to avoid replacing the project's default profile. Choose no additional profiles unless requested.
 - Report completion only after the CLI confirms the bridge check and registration. `Registered` alone does not prove a working connection. `rech profile ls` checks the current worktree's default session; a successful setup probe is separate, so an idle listing after setup is not necessarily failure.

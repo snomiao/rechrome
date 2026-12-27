@@ -7,7 +7,8 @@ Modified by rechrome contributors:
 
 - `manifest.json`: version, and permissions for tab groups and for closing the tabs
   of a lost session (storage, alarms, idle, scripting, webNavigation), and for finding
-  the files that a session's pages download (downloads), and for the process's priority (offscreen).
+  the files that a session's pages download (downloads), and for the process's priority and
+  the token (offscreen).
 - `src/ownedTabs.ts` (added): the list of tabs a rech session opened; closes them after
   a grace period when the session is lost, and gives them back when it returns, also after a
   reload of the extension.
@@ -18,14 +19,16 @@ Modified by rechrome contributors:
 - `src/daemonLink.ts` (added): a standing link to the rech daemon, over which a session opens
   without a start of Chrome, and the extension reloads itself for a newer version.
 - `src/ui/session.html` (added): the empty page where such a session's tab starts.
-- `src/priority.ts`, `src/ui/offscreen.html` (added): keep the extension's process out of the
-  background priority, or Chrome stops the worker on a busy computer.
+- `src/priority.ts`, `src/ui/offscreen.html`, `src/ui/offscreen.ts` (added): keep the extension's
+  process out of the background priority, or Chrome stops the worker on a busy computer, and make
+  the token right after the installation.
 - `src/version.ts` (added): which version of the worker runs. `vite.sw.config.mts` builds it in.
 - `src/background.ts`, `src/connectedTabGroup.ts`, `src/pendingConnection.ts`,
   `src/relayConnection.ts`: concurrent clients, client tab groups, shorter titles,
   recovery from stalled relay connections, whose tab is whose, and why a connection ends.
 - `src/protocolHandlers.ts`: says when the client opens or closes a tab.
-- `src/ui/authToken.tsx`: tells the worker about a new token.
+- `src/ui/authToken.tsx`: tells the worker about a new token. What makes tokens moved to
+  `src/ui/token.ts`.
 - `src/ui/connect.tsx`: client name forwarding on token-bypass connections and
   recovery from a stalled extension service worker.
 - `vite.config.mts`, `vite.sw.config.mts`: ship licensing documents and retain

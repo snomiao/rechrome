@@ -1671,7 +1671,7 @@ function connectTime(value) {
     return void 0;
   }
 }
-const workerVersion = () => "0.3.0";
+const workerVersion = () => "0.3.1";
 const PLAYWRIGHT_GROUP_TITLE = "pw";
 const NON_DEBUGGABLE_SCHEMES = ["chrome:", "edge:", "devtools:"];
 const CONNECTED_BADGE = { text: "✓", color: "#4CAF50", title: "Connected to Playwright client" };
@@ -2276,14 +2276,34 @@ class FrontTabs {
   }
 }
 let asked;
+let last = Promise.resolve();
+function inTurn(task) {
+  const result = last.then(task);
+  last = result.catch(() => {
+  });
+  return result;
+}
+async function open(reason, justification) {
+  if (await chrome.offscreen.hasDocument())
+    return false;
+  await chrome.offscreen.createDocument({ url: "offscreen.html", reasons: [reason], justification });
+  return true;
+}
 function keepPriority() {
-  return asked ?? (asked = (async () => {
-    if (!await chrome.offscreen.hasDocument())
-      await chrome.offscreen.createDocument({ url: "offscreen.html", reasons: ["WORKERS"], justification: "Keeps the connection to the rech daemon while the computer is busy." });
-  })().catch((error) => {
+  return asked ?? (asked = inTurn(async () => {
+    await open("WORKERS", "Keeps the connection to the rech daemon while the computer is busy.");
+  }).catch((error) => {
     debugLog("Error keeping the priority:", error);
     asked = void 0;
   }));
+}
+function ensureToken() {
+  return inTurn(async () => {
+    if (await open("LOCAL_STORAGE", "Makes the token with which programs on this computer connect.") && !asked)
+      await chrome.offscreen.closeDocument();
+  }).catch((error) => {
+    debugLog("Error making the token:", error);
+  });
 }
 const STORE_KEY = "rechLinks";
 const RELOAD_KEY = "rechReloadedFor";
@@ -2547,6 +2567,8 @@ class PlaywrightExtension {
     // rechrome: connect pages that have not said yet what they are here for, and when they opened.
     __publicField(this, "_loading", /* @__PURE__ */ new Map());
     chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
+    chrome.runtime.onInstalled.addListener(() => void ensureToken());
+    chrome.runtime.onStartup.addListener(() => void ensureToken());
     chrome.tabs.onCreated.addListener((tab) => {
       const url = tab.pendingUrl || tab.url;
       if (url == null ? void 0 : url.startsWith(chrome.runtime.getURL("connect.html")))

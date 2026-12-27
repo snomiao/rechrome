@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { join } from "path";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { buildSetupHtml, waitingForExtension, createSetupGuide, OPEN_EXTENSIONS_SCRIPT } from "./rechrome.ts";
+import { buildSetupHtml, connectionFailed, waitingForExtension, createSetupGuide, OPEN_EXTENSIONS_SCRIPT } from "./rechrome.ts";
 
 test("guide remains reachable after non-TTY stdin closes", async () => {
   const modulePath = join(import.meta.dir, "rechrome.ts"); // URL.pathname is "/C:/…" on Windows
@@ -111,6 +111,13 @@ test("guide renders the three-stage flow and safely escapes profile and path", (
   expect(html).toContain('type="password"');
   expect(html).toContain('chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/status.html');
   expect(html).toContain('Copy status URL');
+  expect(html).toContain('You don’t have to copy anything.');
+  // Only for whoever needs it.
+  const [before, after] = html.split('<details><summary>Token not detected or refused?</summary>');
+  expect(before).not.toContain('status.html');
+  expect(after).toContain('status.html');
+  expect(after).toContain('when the connection was refused');
+  expect(connectionFailed('no answer')).toContain('pasted under "Token not detected or refused?"');
   expect(html).toContain('This page works while rech setup is running, including with piped input.');
   expect(html).not.toContain('Click the extension icon');
   expect(html).toContain('&lt;script&gt;profile&lt;/script&gt;');
