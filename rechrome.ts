@@ -32,6 +32,7 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
+import { afterGuide, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, isBehind, isEnabled, langOf, openAtScreen, openWindowsView, renewWorker, runningVersion, showTheWay, STATUS_PAGE, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
@@ -385,6 +386,8 @@ export async function openSetupGuide(profileDir: string, setupHtmlPath: string):
   const guideUrl = /^https?:\/\//.test(setupHtmlPath) ? new URL(setupHtmlPath) : pathToFileURL(setupHtmlPath);
   guideUrl.hash = `setup-${randomBytes(6).toString("hex")}`;
   if (!openInChromeProfile(profileDir, guideUrl.toString())) return false;
+  // Chrome on Windows drops chrome:// addresses from its command line and shows an empty tab. The guide says what to do.
+  if (process.platform === "win32") return false;
   if (process.platform !== "darwin") {
     openInChromeProfile(profileDir, "chrome://extensions/");
     return openInChromeProfile(profileDir, guideUrl.toString());
@@ -1160,9 +1163,7 @@ const LEGACY_EXTENSION_DIST_DIR = join(import.meta.dir, "lib/playwright-multi-ta
 // the ephemeral bunx temp dir being cleaned up between invocations.
 export const EXTENSION_DIST_DIR = join(HOME, ".rechrome", "extension");
 
-// With the manifest `key` field set, Chrome derives this ID deterministically from the key (not the path),
-// so we can locate the extension by ID even when the on-disk path differs from what Chrome stored.
-export const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm";
+export { EXTENSION_ID };
 
 /** Brings ~/.rechrome/extension up to this rech's files. */
 function ensureExtensionDistInstalled(): void {
@@ -1207,24 +1208,11 @@ export function syncExtensionDist(source: string, dest: string): boolean {
   return changed;
 }
 
-/** What Chrome recorded about an extension in a profile. */
-type ExtensionRecord = {
-  path?: string;
-  state?: number; // 0 = explicitly disabled
-  last_update_time?: string; // when it was loaded or reloaded, in microseconds since 1601
-  service_worker_registration_info?: { version?: string }; // of the worker that Chrome runs
-};
-
-/** Chrome may keep unpacked extensions in either file; Secure Preferences wins when both have the same one. */
-async function extensionRecords(userDataDir: string, profileDir: string): Promise<Record<string, ExtensionRecord>> {
-  const records: Record<string, ExtensionRecord> = {};
-  for (const name of ["Preferences", "Secure Preferences"]) {
-    try {
-      const data = await file(join(userDataDir, profileDir, name)).json();
-      Object.assign(records, data?.extensions?.settings ?? {});
-    } catch {}
-  }
-  return records;
+/** When the extension's files last changed. */
+function extensionChangedAt(dist: string): number {
+  // Not mtime: a copy can keep the original's. Not the folders and dotfiles either: Finder leaves .DS_Store files behind.
+  const files = readdirSync(dist, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && !entry.name.startsWith("."));
+  return Math.max(...files.map(entry => statSync(join(entry.parentPath, entry.name)).ctimeMs));
 }
 
 /**
@@ -1235,22 +1223,17 @@ async function extensionRecords(userDataDir: string, profileDir: string): Promis
 export async function extensionReloadNote(dist = EXTENSION_DIST_DIR): Promise<string | undefined> {
   const [userDataDir, cache, manifest] = [await findChromeUserDataDir(), await readChromeProfileCache(), extensionManifest(dist)];
   if (!userDataDir || !cache || !manifest) return;
-  const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
-  // Not mtime: a copy can keep the original's. Not the folders and dotfiles either: Finder leaves .DS_Store files behind.
-  const files = readdirSync(dist, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && !entry.name.startsWith("."));
-  const changedAt = Math.max(...files.map(entry => statSync(join(entry.parentPath, entry.name)).ctimeMs));
+  const changedAt = extensionChangedAt(dist);
   const reload: string[] = [], elsewhere: string[] = [];
   let reloadsItself = false;
   for (const [dir, { user_name, name }] of Object.entries(cache)) {
-    const record = (await extensionRecords(userDataDir, dir))[EXTENSION_ID];
-    if (!record?.path || record.state === 0) continue;
+    const progress = extensionProgress(userDataDir, dir, dist), { path, worker } = progress;
+    if (!path || !progress.enabled) continue;
     const who = `${user_name || name || dir} [${dir}]`;
-    const worker = record.service_worker_registration_info?.version;
-    const loadedAt = Number(record.last_update_time) / 1000 - 11_644_473_600_000;
-    if (real(record.path) !== real(dist)) elsewhere.push(`${who}: ${record.path}`);
-    else if ((worker && worker !== manifest.version) || loadedAt < changedAt) {
+    if (!progress.isOurs) elsewhere.push(`${who}: ${path}`);
+    else if (isBehind(progress, manifest.version, changedAt)) {
       reload.push(who);
-      reloadsItself ||= !!worker && worker !== manifest.version && (compareVersions(worker, "0.2.6") ?? -1) >= 0;
+      reloadsItself ||= worker !== manifest.version && canReloadItself(worker);
     }
   }
   const notes: string[] = [];
@@ -1281,20 +1264,20 @@ async function findInstalledExtension(
   // Read each profile's settings once so we can prioritize stable-ID matches over path fallbacks.
   const perProfile: Array<{ prof: string; settings: Record<string, ExtensionRecord> }> = [];
   for (const prof of profiles) {
-    perProfile.push({ prof, settings: await extensionRecords(userDataDir, prof) });
+    perProfile.push({ prof, settings: extensionRecords(join(userDataDir, prof)) });
   }
   // Pass 1: stable ID match (manifest `key` set, path-independent). This must win over any path
   // fallback so a stale legacy install sitting on a known path can't shadow the current extension.
   for (const { prof, settings } of perProfile) {
     for (const [extId, info] of Object.entries(settings)) {
-      if (!info?.path || info.state === 0) continue; // state 0 = explicitly disabled
+      if (!info?.path || !isEnabled(info)) continue;
       if (extId === EXTENSION_ID) return { id: extId, profile: prof };
     }
   }
   // Pass 2: path equality fallback for legacy keyless installs without a stable ID.
   for (const { prof, settings } of perProfile) {
     for (const [extId, info] of Object.entries(settings)) {
-      if (!info?.path || info.state === 0) continue;
+      if (!info?.path || !isEnabled(info)) continue;
       let storedPath = info.path as string;
       try { storedPath = realpathSync(storedPath); } catch {}
       if (knownPaths.has(storedPath)) return { id: extId, profile: prof };
@@ -2321,10 +2304,14 @@ export async function probeSetupBridge(
   env: Record<string, string>,
   identity: { key: string; label: string; profile?: string },
   run: typeof callServe = callServe,
+  /** Looks at something that is only there while a session is open. It can't make the probe fail. */
+  whileOpen?: () => Promise<unknown>,
 ): Promise<Awaited<ReturnType<typeof callServe>>> {
   try {
     // The bundled CLI has no --wait option. about:blank needs no page-load override.
-    return await run(url, [`-s=${session}`, "open", "about:blank"], env, identity, true);
+    const probe = await run(url, [`-s=${session}`, "open", "about:blank"], env, identity, true);
+    if (probe.status === 0) await whileOpen?.().catch(() => {});
+    return probe;
   } finally {
     // Never claim or close an existing worktree session, or mask the probe error with cleanup errors.
     await run(url, [`-s=${session}`, "close"], env, identity, true).catch(() => {});
@@ -2822,6 +2809,8 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
   let manualToken: string | undefined;
   let retry = false;
   let readyDelivered = false;
+  let isUsed = false;
+  const openId = randomBytes(8).toString("hex");
   let checks = { extension: false, token: false, bridge: false, registration: false };
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0, maxRequestBodySize: 4096,
@@ -2829,6 +2818,10 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
       const url = new URL(request.url);
       const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
       if (url.host !== `127.0.0.1:${server.port}`) return new Response("Invalid host", { status: 403 });
+      // For the window (onboard.ts), which finds Chrome's by the number in this page's title.
+      if (url.pathname === `${route}/open/${openId}` && request.method === "GET")
+        return new Response(buildOpenPageHtml(openId, langOf(request.headers.get("Accept-Language"))), { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
+      if (url.pathname.startsWith(route)) isUsed = true;
       if (url.pathname === route && request.method === "GET")
         return new Response(buildSetupHtml(extDistDir, profileDisplay, `${route}/status`), { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
       if (url.pathname !== `${route}/status`) return new Response("Not found", { status: 404 });
@@ -2851,6 +2844,8 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
   });
   return {
     url: `http://127.0.0.1:${server.port}${route}`,
+    /** The page that the window sends on to the Extensions page. */
+    openPage: { id: openId, url: `http://127.0.0.1:${server.port}${route}/open/${openId}` },
     update(phase: SetupPhase, message: string) {
       state = { ...state, phase, message };
       if (phase !== "error") {
@@ -2864,8 +2859,11 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
     },
     takeToken() { const value = manualToken; manualToken = undefined; return value; },
     markRegistered() { checks.registration = true; },
+    /** Somebody has opened it. */
+    get isUsed() { return isUsed; },
     takeRetry() { const value = retry; retry = false; return value; },
     async deliverSuccess() {
+      if (!isUsed) return; // nobody has it open
       const deadline = Date.now() + 10_000;
       while (!readyDelivered && Date.now() < deadline) await Bun.sleep(100);
       await Bun.sleep(250);
@@ -2874,7 +2872,11 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
   };
 }
 
-export function buildSetupHtml(extDistDir: string, profileDisplay: string, checkUrl?: string): string {
+/** What the guide's live status says until the extension is there. */
+export const waitingForExtension = (platform: NodeJS.Platform = process.platform) =>
+  `Waiting for the extension. Load it ${platform === "win32" ? "at chrome://extensions/, as described below" : "in the previous tab"}; this page updates automatically.`;
+
+export function buildSetupHtml(extDistDir: string, profileDisplay: string, checkUrl?: string, platform: NodeJS.Platform = process.platform): string {
   const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[char]!);
@@ -2902,7 +2904,7 @@ export function buildSetupHtml(extDistDir: string, profileDisplay: string, check
 <body>
 <h1>rechrome — Extension Setup</h1>
 <p>Chrome profile: <strong>${escapeHtml(profileDisplay)}</strong></p>
-<p>The previous tab is <strong>Chrome Extensions</strong>. Keep this guide open while you install.</p>
+<p>${platform === "win32" ? "" : "The previous tab is <strong>Chrome Extensions</strong>. "}Keep this guide open while you install.</p>
 ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" role="status" aria-live="polite">Connecting to setup…</p><ul id="verifiedChecks"><li>○ Extension detected — pending</li><li>○ Token detected — pending</li><li>○ Browser connection verified — pending</li><li>○ Profile registered — pending</li></ul></div>' : ''}
 
 <main id="start">
@@ -2915,12 +2917,13 @@ ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" rol
     </div>
     <p id="copyStatus" class="note" role="status" aria-live="polite"></p>
     <ol>
-      <li>Switch to the <strong>Extensions</strong> tab immediately to the left, or press <strong>Ctrl+Shift+Tab</strong>.</li>
+      ${platform === "win32" ? "<li>Open a new tab, type <code>chrome://extensions/</code> into its address bar, and press <strong>Enter</strong>.</li>"
+        : "<li>Switch to the <strong>Extensions</strong> tab immediately to the left, or press <strong>Ctrl+Shift+Tab</strong>.</li>"}
       <li>Enable <strong>Developer mode</strong>, then click <strong>Load unpacked</strong>.</li>
       <li>Paste the path into the folder picker and select the folder. On macOS, press <strong>⌘⇧G</strong>, paste, press <strong>Enter</strong>, then click <strong>Select</strong>. On Windows or Linux, use the location field.</li>
       <li>Return to this guide. Installation is detected automatically.</li>
     </ol>
-    <p class="note">If the Extensions tab did not open, type <code>chrome://extensions/</code> into a new tab’s address bar and press Enter.</p>
+    ${platform === "win32" ? "" : '<p class="note">If the Extensions tab did not open, type <code>chrome://extensions/</code> into a new tab’s address bar and press Enter.</p>'}
   </details>
 
   <details class="step" data-check="bridge" open>
@@ -4664,44 +4667,94 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   }
 
   let guide: ReturnType<typeof createSetupGuide> | undefined;
+  let person: Person = { isThere: isTTY && !opts.yes, hasLoadedAgain: false, hasDeclined: false };
+  // Asked once: it takes PowerShell a second or two.
+  let desktop: Promise<WindowsDesktopSession | undefined> | undefined;
+  const desktopSession = async () => IS_WINDOWS ? desktop ??= inspectWindowsSession().catch(() => undefined) : undefined;
+  /**
+   * Has somebody load the extension's folder in this profile, or load it `again`. `optional`: setup can go on without.
+   * `hasToken` is left out when setup is over: then the guide in the browser says that all is done, and closes.
+   */
+  async function showSetupWay(profileDir: string, profileDisplay: string, o: { again: boolean; optional: boolean; hasToken?: () => boolean; signal: AbortSignal }) {
+    const { url, openPage } = guide!, chrome = IS_WINDOWS ? findChromeBinary() : null, { hasToken, again, optional, signal } = o;
+    const start = (address: string) => chrome ? { chrome, args: chromePageArguments(userDataDir!, profileDir, address) } : undefined;
+    const page: OpenPage | undefined = chrome ? { id: openPage.id, ...start(openPage.url)! } : undefined, statusPage = start(STATUS_PAGE);
+    const how = await showTheWay({
+      facts: () => extensionProgress(userDataDir!, profileDir, EXTENSION_DIST_DIR),
+      profile: profileDisplay, folder: EXTENSION_DIST_DIR, again, optional, signal, page, statusPage, hasToken: statusPage && hasToken, guideUrl: hasToken && url,
+      openWindow: IS_WINDOWS ? async () => openWindowsView(RECH_DIR, await desktopSession()) : undefined,
+      openWebGuide: async () => { if (hasToken) await openWebGuide(profileDir, profileDisplay); },
+      say: text => console.log(`      ${text}`),
+    });
+    person = afterGuide(person, how, { again, optional });
+    return how;
+  }
+  const atScreen = async (profile: string, address: string, open: () => unknown) =>
+    openAtScreen({ sessionId: (await desktopSession())?.sessionId, profile, address, open, say: text => console.log(`      ${text}`) });
+  const openWebGuide = (profileDir: string, profileDisplay: string) => atScreen(profileDisplay, guide!.url, async () => {
+    console.log(`      Live setup guide: ${guide!.url}`);
+    if (!await openSetupGuide(profileDir, guide!.url))
+      console.log(`      ${IS_WINDOWS ? "Open chrome://extensions/ in the selected profile, as the guide says." : "Open chrome://extensions/ in the selected profile if the tab did not open."}`);
+  });
   async function getExtAndToken(profileDir: string, profileDisplay: string, _profileKey: string, providedToken?: string): Promise<{ extId: string; token: string } | null> {
+    if (!userDataDir || !existsSync(join(userDataDir, profileDir))) { // Chrome would make a new profile
+      console.error(`      Chrome has no folder for this profile: ${profileDir}`);
+      return null;
+    }
     ensureExtensionDistInstalled();
     const reloadNote = await extensionReloadNote();
     if (reloadNote) console.log(`      ${reloadNote}`);
     guide?.close();
     guide = createSetupGuide(EXTENSION_DIST_DIR, profileDisplay);
-    console.log(`      Live setup guide: ${guide.url}`);
-    if (!await openSetupGuide(profileDir, guide.url))
-      console.log("      Open chrome://extensions/ in the selected profile if the tab did not open.");
+    const before = extensionProgress(userDataDir, profileDir, EXTENSION_DIST_DIR), wanted = extensionManifest(EXTENSION_DIST_DIR)?.version;
+    const isOld = before.isOurs && before.enabled && isBehind(before, wanted, extensionChangedAt(EXTENSION_DIST_DIR));
+    // Setup went on with whatever extension it found, and still does when nobody loads another one.
+    const optional = !!await findInstalledExtension(profileDir);
+    const stop = new AbortController();
+    let showing: Promise<unknown> | undefined;
+    let ready: { extId: string; token: string } | undefined;
+    if (guideNeed({ progress: before, isOld, wanted, hasSomebody: person.isThere }) !== "no")
+      showing = showSetupWay(profileDir, profileDisplay, { again: isOld, optional, hasToken: () => ready?.extId === EXTENSION_ID, signal: stop.signal })
+        .catch(error => console.error(`      The guide could not be shown: ${error instanceof Error ? error.message : String(error)}`))
+        .finally(() => { showing = undefined; });
     const deadline = Date.now() + 15 * 60_000;
     let statusOpenedFor: string | undefined;
     let terminalToken: string | undefined;
+    let guideToken: string | undefined; // the guide gives it only once, and the window may still be open
     let manualPromptStarted = false;
     const promptAbort = new AbortController();
     try {
       while (Date.now() < deadline) {
         const found = await findInstalledExtension(profileDir);
         if (!found) {
-          guide.update("extension", "Waiting for the extension. Load it in the previous tab; this page updates automatically.");
+          guide.update("extension", waitingForExtension());
           await Bun.sleep(1000);
           continue;
         }
         const extId = found.id;
         guide.setExtensionId(extId);
-        const manual = guide.takeToken() || terminalToken || providedToken;
+        guideToken = guide.takeToken() || guideToken;
+        const manual = guideToken || terminalToken || providedToken;
         const candidate = manual?.replace(/^PLAYWRIGHT_MCP_EXTENSION_TOKEN=/, "").trim();
         const automatic = userDataDir ? readExtensionTokenFromProfile(userDataDir, profileDir, extId) : null;
         const token = candidate && /^[A-Za-z0-9_-]{20,256}$/.test(candidate) ? candidate : automatic;
-        if (token) {
+        ready = token ? { extId, token } : undefined;
+        // The one it has now may be the wrong or the old one: the person is just loading the right one.
+        if (ready && showing && person.isThere && (optional || !extensionProgress(userDataDir, profileDir, EXTENSION_DIST_DIR).isOurs)) {
+          await Bun.sleep(1000);
+          continue;
+        }
+        if (ready) {
           guide.update("bridge", "Extension and token detected. Testing the browser connection…");
           console.log(`      Extension ${extId} and auth token detected${candidate ? " (provided token)" : " automatically"}`);
-          return { extId, token };
+          return ready;
         }
         guide.update("token", "Extension installed. Waiting for its auth token. Open the extension status page using the link below to initialize it, or paste a token manually.");
-        if (statusOpenedFor !== extId) {
+        if (statusOpenedFor !== extId && !showing) { // else the window opens it
           statusOpenedFor = extId;
-          openInChromeProfile(profileDir, `chrome-extension://${extId}/status.html`);
-          console.log("      Watching for the token automatically. You can also paste it in the live guide.");
+          const statusPage = `chrome-extension://${extId}/status.html`;
+          await atScreen(profileDisplay, statusPage, () => openInChromeProfile(profileDir, statusPage));
+          console.log(`      Watching for the token automatically. You can also paste it in the live guide: ${guide.url}`);
         }
         if (rl && !manualPromptStarted) {
           manualPromptStarted = true;
@@ -4709,11 +4762,14 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
         }
         await Bun.sleep(1000);
       }
+      if (ready) return ready; // somebody was still busy with the window
       guide.update("error", "Setup timed out after 15 minutes. Run setup again to resume.");
       console.error("      Extension/token detection timed out; run setup again to resume.");
       return null;
     } finally {
       promptAbort.abort();
+      stop.abort();
+      await showing;
     }
   }
 
@@ -4753,6 +4809,20 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     PLAYWRIGHT_MCP_PROFILE_DIRECTORY: profileEmail,
     ...(userDataDir ? { PLAYWRIGHT_MCP_USER_DATA_DIR: userDataDir } : {}),
   };
+  /** What the daemon says about the extension's link in this profile. It leaves out profiles that aren't registered yet. */
+  const extensionLinks = () => fetch(serviceUrl(url, "ping"), { headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(5000) })
+    .then(async r => (await r.json()).extensionLinks as Record<string, string | null> | undefined).catch(() => undefined);
+  let seenLink: string | null | undefined;
+  /** To call while a session is open: the extension gets its link a moment later. */
+  const lookAtLink = async (ms: number) => {
+    seenLink = undefined;
+    for (const end = Date.now() + ms; ; await Bun.sleep(250)) {
+      const links = await extensionLinks();
+      if (links && !(profileEmail in links)) return;
+      if (links) seenLink = links[profileEmail] ?? null;
+      if (!links || runningVersion(seenLink) || Date.now() > end) return;
+    }
+  };
   let bridgeVerified = false;
   let bridgeError = "";
   const bridgeDeadline = Date.now() + 15 * 60_000;
@@ -4760,7 +4830,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     guide?.takeRetry();
     guide?.update("bridge", "Extension and token detected. Testing the browser connection…");
     try {
-      const probe = await probeSetupBridge(rechUrl.toString(), probeSession, probeEnv, probeIdentity);
+      const probe = await probeSetupBridge(rechUrl.toString(), probeSession, probeEnv, probeIdentity, callServe, IS_WINDOWS ? () => lookAtLink(5000) : undefined);
       bridgeVerified = probe.status === 0;
       if (bridgeVerified) {
         console.log("✓ [4/5] Extension bridge connected successfully");
@@ -4780,6 +4850,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     if (!setupBridgeCanRetry(isTTY, !!guide, !!opts.yes)) break;
     const safeError = bridgeError.replaceAll(token, "[redacted]").replaceAll(serveKey, "[redacted]").slice(0, 700);
     guide?.update("error", `Connection failed: ${safeError}. Check the daemon and reload the extension if needed, then click Retry connection. A replacement token can also be pasted below.`);
+    if (guide && !guide.isUsed) await openWebGuide(profileDir, profileDisplay); // it has the button, and a field for the token
     while (Date.now() < bridgeDeadline && !guide?.takeRetry()) await Bun.sleep(500);
     const replacement = guide?.takeToken() || (userDataDir ? readExtensionTokenFromProfile(userDataDir, profileDir, extId) : null);
     if (replacement) {
@@ -4868,6 +4939,22 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   console.log("✓ [5/5] Profile registration saved");
   guide?.update("ready", "Success — extension installed, token detected, browser connected, and profile registered.");
   await guide?.deliverSuccess();
+
+  // Only now does the daemon say which version runs in this profile.
+  const wanted = extensionManifest(EXTENSION_DIST_DIR)?.version;
+  if (IS_WINDOWS && wanted) {
+    await renewWorker({
+      links: extensionLinks, seen: seenLink,
+      profile: profileEmail, wanted, hasAsked: person.hasLoadedAgain, canAsk: person.isThere && !person.hasDeclined,
+      ask: async () => await showSetupWay(profileDir, profileDisplay, { again: true, optional: true, signal: AbortSignal.timeout(10 * 60_000) }) === "done",
+      linkInSession: async () => {
+        seenLink = undefined;
+        await probeSetupBridge(rechUrl.toString(), probeSession, probeEnv, probeIdentity, callServe, () => lookAtLink(10_000)).catch(() => {});
+        return seenLink;
+      },
+      say: text => console.log(`      ${text}`),
+    });
+  }
   guide?.close();
 
   // Additional profiles

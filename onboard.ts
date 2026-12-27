@@ -1,0 +1,616 @@
+// Helps somebody load the extension into a Chrome profile, which nobody but them can do: Chrome wants Developer mode on,
+// and a folder on its Extensions page. `rech setup` uses it.
+//
+//   setup ── state.json ──▶ window (onboard/guide.ps1) ── events.jsonl ──▶ setup
+//
+// - All decisions are here, from what Chrome has written down about the profile. The window only draws what it is told,
+//   opens the page, and holds the folder to drag. So everything but that can be tested without a desktop.
+// - Both files are in a folder of their own, ~/.rechrome/onboard/<random>. The window comes from a task at the user's
+//   screen, so it has no other connection to setup. No token or key ever goes in there.
+// - Setup writes the state every second, also when nothing is new. A window that hears nothing for 15 s closes itself:
+//   after Ctrl+C, nothing else would.
+// - Chrome writes its settings up to 10 s late. So a step that is done may not be ticked yet, and nothing here waits for a
+//   tick: the folder can always be dragged.
+//
+// The window is for Windows so far. Elsewhere, and when it can't open, the guide in the browser does it (createSetupGuide).
+import { randomBytes } from "crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import { join } from "path";
+import { windowsGuideTaskCommand, type WindowsDesktopSession } from "./daemon-manager.ts";
+import { chromeSettings, hasDeveloperMode } from "./extension-update.ts";
+import { compareVersions } from "./peer-version.ts";
+
+// With the manifest `key` field set, Chrome derives this ID deterministically from the key (not the path),
+// so we can locate the extension by ID even when the on-disk path differs from what Chrome stored.
+export const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm";
+
+// ---------- what Chrome has written down ----------
+
+/** What Chrome recorded about an extension in a profile. */
+export type ExtensionRecord = {
+  path?: string;
+  state?: number; // 0 = explicitly disabled
+  disable_reasons?: number | number[]; // newer versions have only this
+  last_update_time?: string; // when it was loaded or reloaded, in microseconds since 1601
+  service_worker_registration_info?: { version?: string }; // of the worker that Chrome runs
+};
+export type ExtensionProgress = {
+  /** False when Chrome's files can't be read, or Chrome is just writing them. */
+  isReadable: boolean;
+  /** Undefined when it can't be seen. That is not "off". */
+  devMode: boolean | undefined;
+  /** The folder that the extension was loaded from. */
+  path?: string;
+  isOurs: boolean;
+  enabled: boolean;
+  /** In milliseconds. NaN when Chrome doesn't say. */
+  loadedAt: number;
+  /** The version that Chrome runs, by its own record. After a new load that can be wrong for a while. */
+  worker?: string;
+};
+
+/** Chrome may keep unpacked extensions in either file; Secure Preferences wins when both have the same one. */
+export function extensionRecords(folder: string, { preferences, secure } = chromeSettings(folder)): Record<string, ExtensionRecord> {
+  return { ...preferences?.extensions?.settings, ...secure?.extensions?.settings };
+}
+
+export function isEnabled({ state, disable_reasons: reasons }: ExtensionRecord): boolean {
+  return state !== 0 && !(Array.isArray(reasons) ? reasons.length : reasons);
+}
+
+/** Whether both lead to the same folder. Windows doesn't care about case, and Chrome writes it as it was given. */
+export function isSameFolder(a: string, b: string, platform = process.platform): boolean {
+  const real = (path: string) => { try { path = realpathSync(path); } catch { /* it is gone */ } return platform === "win32" ? path.toLowerCase() : path; };
+  return real(a) === real(b);
+}
+
+export function extensionProgress(userDataDir: string, profileDir: string, wantedPath: string): ExtensionProgress {
+  const folder = join(userDataDir, profileDir), settings = chromeSettings(folder);
+  const record = extensionRecords(folder, settings)[EXTENSION_ID];
+  const path = typeof record?.path === "string" && record.path ? record.path : undefined;
+  return {
+    isReadable: !!(settings.preferences || settings.secure) && (!settings.isBroken || !!path),
+    devMode: hasDeveloperMode(folder, settings),
+    path,
+    isOurs: !!path && isSameFolder(path, wantedPath),
+    enabled: !!path && isEnabled(record!),
+    loadedAt: Number(record?.last_update_time) / 1000 - 11_644_473_600_000,
+    worker: record?.service_worker_registration_info?.version,
+  };
+}
+
+/** Whether Chrome runs what was in the folder before. `changedAt`: when its files last changed. */
+export function isBehind({ worker, loadedAt }: Pick<ExtensionProgress, "worker" | "loadedAt">, version: string | undefined, changedAt: number): boolean {
+  return (!!worker && worker !== version) || loadedAt < changedAt;
+}
+
+/** From 0.2.6 on, the extension can reload itself for a newer version, and the daemon has it do that. */
+export const canReloadItself = (worker: string | undefined): boolean => !!worker && (compareVersions(worker, "0.2.6") ?? -1) >= 0;
+
+/** Whether setup needs somebody at the screen: "must" to go on at all, "may" when what is there works as well. */
+export function guideNeed({ progress, isOld, wanted, hasSomebody, platform = process.platform }: {
+  progress: ExtensionProgress; isOld: boolean; wanted: string | undefined; hasSomebody: boolean; platform?: NodeJS.Platform;
+}): "must" | "may" | "no" {
+  if (!progress.path || !progress.enabled) return "must";
+  if (progress.isOurs && !isOld) return "no";
+  if (platform !== "win32") return "may"; // the guide in the browser, which setup doesn't wait for
+  if (!hasSomebody) return "no";
+  // `renewWorker` waits for that at the end. For new files of the same version, nothing reloads it.
+  return progress.isOurs && progress.worker !== wanted && canReloadItself(progress.worker) ? "no" : "may";
+}
+
+// ---------- the next step ----------
+
+export type Step = "openPage" | "developerMode" | "drag" | "otherFolder" | "switchOn" | "dragAgain" | "statusPage" | "done" | "cannotSee";
+export type Facts = ExtensionProgress & {
+  /** The Extensions page was opened, or the person was told how. */
+  isPageOpen: boolean;
+  /** The person says that Developer mode is on. Chrome may not have written it down yet. */
+  saysItIsOn?: boolean;
+  /** Chrome runs the old version, and the folder was not loaded again since. */
+  isOld?: boolean;
+  /** False while the extension has no token: it makes one when a page of its own opens. */
+  hasToken?: boolean;
+};
+
+export function nextStep(facts: Facts): Step {
+  if (facts.isReadable && facts.isOurs && facts.enabled && !facts.isOld) return facts.hasToken === false ? "statusPage" : "done";
+  if (!facts.isPageOpen) return "openPage";
+  if (!facts.isReadable) return "cannotSee";
+  if (facts.devMode === false && !facts.saysItIsOn) return "developerMode";
+  if (!facts.path) return "drag";
+  if (!facts.isOurs) return "otherFolder";
+  return facts.enabled ? "dragAgain" : "switchOn";
+}
+
+// ---------- the texts ----------
+
+export type Lang = "en" | "zh" | "ja";
+const PAGE = "chrome://extensions/";
+/** The extension makes its token when a page of its own opens, and this one does nothing else. */
+export const STATUS_PAGE = `chrome-extension://${EXTENSION_ID}/status.html`;
+export const ONBOARD_TEXT = {
+  en: {
+    title: "rechrome setup",
+    profile: (name: string) => `Chrome profile: ${name}`,
+    developerMode: "1. Turn on Developer mode, at the top right of the Extensions page",
+    drag: "2. Drag the folder below onto that page",
+    dragAgain: "2. Drag the folder below onto that page once more: Chrome still runs the old version",
+    switchOn: "2. The extension is there, but switched off. Switch it on, on that page",
+    otherFolder: (path: string) => `2. Drag the folder below onto that page too. Chrome uses another one: ${path}`,
+    dragHere: "Hold here, drag it onto the Extensions page, and let go",
+    openPage: "Extensions page", copyPath: "Copy path", isOn: "It is on",
+    opening: "Opening the Extensions page…",
+    waiting: "A step is ticked once Chrome has saved it. This can take 10 seconds.",
+    notLoaded: "Nothing was loaded yet. Let go of the folder in the middle of the Extensions page.",
+    notOn: "Nothing was loaded: Developer mode is off. If Chrome shows a list of files, go back, turn it on, and drag the folder again.",
+    pageFailed: `The page didn't open. Paste this into Chrome's address bar and press Enter: ${PAGE}`,
+    cannotSee: "Chrome's settings can't be read right now, so nothing is ticked here. You can do both steps anyway.",
+    copied: "Copied. If you can't drag: at chrome://extensions/, press Load unpacked, paste the path, and choose the folder.",
+    optional: "You can also close this window: setup goes on with what is there.",
+    statusPage: "Loaded. Now a page of the extension opens in Chrome, which setup needs to connect. If none opens, press the button.",
+    openStatusPage: "Open the extension's page",
+    done: "Done. This window closes by itself.",
+    pageTitle: "Open Chrome's Extensions page",
+    pageHelp: "Click the address bar, paste this address, and press Enter:",
+    pageCopy: "Copy", pageCopied: "Copied",
+  },
+  zh: {
+    title: "rechrome 安装引导",
+    profile: (name: string) => `Chrome 配置：${name}`,
+    developerMode: "1. 打开扩展页右上角的「开发者模式」",
+    drag: "2. 把下面的文件夹拖进扩展页",
+    dragAgain: "2. 把下面的文件夹再拖进扩展页一次：Chrome 还在用旧版",
+    switchOn: "2. 扩展已加载，但被关闭了。请在扩展页打开它的开关",
+    otherFolder: (path: string) => `2. 把下面的文件夹也拖进扩展页。Chrome 用的是另一个：${path}`,
+    dragHere: "按住这里，拖到扩展页里松开",
+    openPage: "打开扩展页", copyPath: "复制路径", isOn: "已经打开了",
+    opening: "正在打开扩展页…",
+    waiting: "Chrome 保存后，步骤前会出现对勾，最多需要 10 秒。",
+    notLoaded: "还没有加载。请把文件夹拖到扩展页中间再松开。",
+    notOn: "没有加载：开发者模式还没打开。如果 Chrome 显示的是文件列表，请返回，打开开发者模式，再拖一次。",
+    pageFailed: `扩展页没有打开。请把这个地址粘贴到 Chrome 的地址栏并回车：${PAGE}`,
+    cannotSee: "现在读不到 Chrome 的设置，所以这里不会打勾。两个步骤照样可以做。",
+    copied: "已复制。如果不能拖：在 chrome://extensions/ 点左上角的「加载未打包的扩展程序」，粘贴路径，选择这个文件夹。",
+    optional: "也可以直接关掉这个窗口，安装会用现有的扩展继续。",
+    statusPage: "已加载。接下来 Chrome 会打开扩展自己的页面，安装需要它才能连接。如果没有打开，请按下面的按钮。",
+    openStatusPage: "打开扩展自己的页面",
+    done: "完成，这个窗口会自动关闭。",
+    pageTitle: "打开 Chrome 的扩展页",
+    pageHelp: "点击地址栏，粘贴这个地址，然后回车：",
+    pageCopy: "复制", pageCopied: "已复制",
+  },
+  ja: {
+    title: "rechrome セットアップ",
+    profile: (name: string) => `Chrome プロファイル：${name}`,
+    developerMode: "1. 拡張機能ページの右上にある「デベロッパー モード」をオンにする",
+    drag: "2. 下のフォルダーを拡張機能ページにドラッグする",
+    dragAgain: "2. 下のフォルダーをもう一度ドラッグする：Chrome はまだ古いバージョンを使っています",
+    switchOn: "2. 拡張機能はありますが、オフになっています。拡張機能ページでオンにする",
+    otherFolder: (path: string) => `2. 下のフォルダーも拡張機能ページにドラッグする。Chrome は別のフォルダーを使っています：${path}`,
+    dragHere: "ここを押したまま、拡張機能ページまでドラッグして離す",
+    openPage: "拡張機能を開く", copyPath: "パスをコピー", isOn: "オンにした",
+    opening: "拡張機能ページを開いています…",
+    waiting: "Chrome が保存すると、チェックが付きます。10 秒ほどかかることがあります。",
+    notLoaded: "まだ読み込まれていません。拡張機能ページの中央でフォルダーを離してください。",
+    notOn: "読み込まれていません：デベロッパー モードがオフです。ファイルの一覧が表示されたら、前のページに戻り、オンにしてから、もう一度ドラッグしてください。",
+    pageFailed: `ページが開きませんでした。Chrome のアドレスバーに貼り付けて Enter を押してください：${PAGE}`,
+    cannotSee: "いまは Chrome の設定を読めないため、チェックが付きません。どちらの手順もそのまま進められます。",
+    copied: "コピーしました。ドラッグできないときは、chrome://extensions/ で「パッケージ化されていない拡張機能を読み込む」を押し、パスを貼り付けてフォルダーを選んでください。",
+    optional: "このウィンドウを閉じてもかまいません。セットアップは今の拡張機能で続きます。",
+    statusPage: "読み込まれました。次に、接続に必要な拡張機能のページが Chrome で開きます。開かないときは、下のボタンを押してください。",
+    openStatusPage: "拡張機能のページを開く",
+    done: "完了しました。このウィンドウは自動で閉じます。",
+    pageTitle: "Chrome の拡張機能ページを開く",
+    pageHelp: "アドレスバーをクリックし、このアドレスを貼り付けて Enter を押してください：",
+    pageCopy: "コピー", pageCopied: "コピーしました",
+  },
+};
+
+/** From a language of the system or a browser ("zh-CN", "ja,en;q=0.8"). */
+export function langOf(tag: string | null | undefined): Lang {
+  const first = tag?.trim().slice(0, 2).toLowerCase();
+  return first === "zh" || first === "ja" ? first : "en";
+}
+
+/** The page that the window opens in the right profile, and then sends to the Extensions page. If that fails, it says what to do. */
+export function buildOpenPageHtml(id: string, lang: Lang): string {
+  const text = ONBOARD_TEXT[lang];
+  // No field to type in: the window takes the first one in Chrome's window for the address bar.
+  return `<!DOCTYPE html>
+<html lang="${lang}">
+<head>
+<meta charset="UTF-8">
+<title>${text.pageTitle} ${id}</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 80px auto; padding: 0 20px; color: #222; line-height: 1.6; }
+  code { background: #e8eaed; padding: 6px 10px; border-radius: 4px; font-size: 1.2em; user-select: all; }
+  button { background: #1a73e8; color: white; border: none; padding: 8px 16px; margin-left: 8px; border-radius: 6px; cursor: pointer; font: inherit; }
+</style>
+</head>
+<body>
+<h1>${text.pageTitle}</h1>
+<p>${text.pageHelp}</p>
+<p><code>${PAGE}</code><button type="button" id="copy">${text.pageCopy}</button></p>
+<script>
+  document.getElementById('copy').addEventListener('click', async event => {
+    await navigator.clipboard.writeText('${PAGE}');
+    event.target.textContent = '${text.pageCopied}';
+  });
+</script>
+</body>
+</html>`;
+}
+
+/**
+ * What Chrome is started with, to open `url` in a window of this profile. Throws when it has no such profile: Chrome would make
+ * a new one. No chrome:// address: Chrome drops those from its command line, and shows an empty tab.
+ */
+export function chromePageArguments(userDataDir: string, profileDir: string, url: string): string[] {
+  if (!/^[^\\/:*?"<>|]+$/.test(profileDir) || /^\.+$/.test(profileDir) || !existsSync(join(userDataDir, profileDir))) throw new Error(`Chrome has no profile folder "${profileDir}"`);
+  if (url === STATUS_PAGE) return [`--profile-directory=${profileDir}`, url];
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/[\w/-]+$/.test(url)) throw new Error("Not a page of this setup");
+  return [`--profile-directory=${profileDir}`, "--new-window", url];
+}
+
+/**
+ * Opens a page in Chrome, or says where to open it. Over SSH on Windows (session 0), Chrome would start on nobody's screen, and find
+ * the profile in use.
+ */
+export async function openAtScreen(o: { sessionId: number | undefined; profile: string; address: string; open: () => unknown; say: (text: string) => void }): Promise<void> {
+  if (o.sessionId === 0) o.say(`At the screen of this computer, open this in Chrome, in the profile ${o.profile}: ${o.address}`);
+  else await o.open();
+}
+
+// ---------- the window ----------
+
+/** What the window shows. */
+export type WindowState = {
+  /** Another one each time, so that the window knows that setup is still there. */
+  beat: number;
+  /** Null until the window has said what the system speaks. It waits for that. */
+  lang: Lang | null;
+  title: string;
+  profile: string;
+  steps: { text: string; done: boolean }[];
+  drag: { path: string; label: string; hint: string };
+  note: { text: string; kind: "info" | "good" | "bad" };
+  buttons: { id: "openPage" | "copyPath" | "isOn" | "statusPage"; text: string }[];
+  /** Opened when the window comes up, and with the button. `id` is in its title. */
+  page?: OpenPage;
+  /** STATUS_PAGE: opened once as soon as it is here, and with its button. */
+  statusPage?: Omit<OpenPage, "id">;
+  /** Set at the end: the window closes after this many seconds, and deletes its folder. */
+  close?: number;
+};
+export type OpenPage = { id: string; chrome: string; args: string[] };
+export type WindowEvent = { event: string; lang?: string; id?: string; effect?: string; why?: string; [more: string]: unknown };
+export type View = {
+  write(state: WindowState): void;
+  /** What has happened since the last call. */
+  events(): WindowEvent[];
+  /** The window is up and doesn't need what started it any more. */
+  isShown(): void;
+  /** `leave`: the window deletes the folder when it closes. */
+  end(how: "leave" | "remove"): void;
+};
+
+/** The two files. `forget` takes away what started the window. */
+export function fileView(dir: string, forget: () => void = () => {}): View {
+  let read = 0, isForgotten = false;
+  const once = () => { if (!isForgotten) { isForgotten = true; forget(); } };
+  return {
+    write(state) {
+      const next = join(dir, "state.json.new");
+      // In one step, so the window never reads half of it. Windows may refuse while it is being read: the next second is soon enough.
+      try { writeFileSync(next, JSON.stringify(state), { mode: 0o600 }); renameSync(next, join(dir, "state.json")); } catch { /* the window waits 15 s */ }
+    },
+    events() {
+      let text: Buffer;
+      try { text = readFileSync(join(dir, "events.jsonl")); } catch { return []; }
+      const end = text.lastIndexOf("\n") + 1; // the last line may be only half there
+      const lines = text.subarray(read, end).toString("utf8").split("\n");
+      read = Math.max(read, end);
+      return lines.flatMap(line => { try { const event = JSON.parse(line); return typeof event?.event === "string" ? [event] : []; } catch { return []; } });
+    },
+    isShown: once,
+    end(how) {
+      once();
+      if (how === "remove") try { rmSync(dir, { recursive: true, force: true }); } catch { /* the next setup deletes it */ }
+    },
+  };
+}
+
+/** A new folder for a window, below ~/.rechrome/onboard. Those of windows that are long gone are deleted. */
+export function newViewFolder(rechDir: string, now = Date.now()): string {
+  const all = join(rechDir, "onboard");
+  mkdirSync(all, { recursive: true, mode: 0o700 });
+  for (const name of readdirSync(all)) {
+    try { if (now - statSync(join(all, name)).mtimeMs > 24 * 3600_000) rmSync(join(all, name), { recursive: true, force: true }); } catch { /* in use */ }
+  }
+  const dir = join(all, randomBytes(8).toString("hex"));
+  mkdirSync(dir, { mode: 0o700 });
+  return dir;
+}
+
+type Run = (command: string[]) => Promise<{ code: number; stderr: string }>;
+const runHidden: Run = async command => {
+  const proc = Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true, timeout: 30_000 });
+  const stderr = await new Response(proc.stderr).text();
+  return { code: await proc.exited, stderr };
+};
+
+/** Opens the window on Windows, or says why it can't. `session`: undefined when nobody could tell. */
+export async function openWindowsView(rechDir: string, session: WindowsDesktopSession | undefined, run: Run = runHidden): Promise<View | string> {
+  if (!session) return "Setup can't tell who is signed in at this computer's screen, so it opens no window there.";
+  if (!session.desktopSessionIds.length) return "Nobody is signed in at the screen of this computer.";
+  const dir = newViewFolder(rechDir), task = `Rechrome Guide-${dir.slice(-16)}`, system = join(process.env.SystemRoot || "C:\\Windows", "System32");
+  const view = fileView(dir, () => { void run([join(system, "schtasks.exe"), "/Delete", "/TN", task, "/F"]).catch(() => {}); });
+  const script = join(import.meta.dir, "onboard", "guide.ps1");
+  const { code, stderr } = await run([join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command",
+    windowsGuideTaskCommand({ task, script, dir, userSid: session.userSid })]).catch(error => ({ code: 1, stderr: String(error) }));
+  if (code === 0) return view;
+  view.end("remove");
+  return `The guide's window could not be started: ${stderr.trim().split("\n")[0]?.trim().slice(0, 300) || `PowerShell exited with ${code}`}`;
+}
+
+// ---------- the loop ----------
+
+const SHOWN_MS = 20_000;
+/** Chrome has written everything down by then. */
+const SAVED_MS = 12_000;
+/** For how long the last look counts while Chrome is writing its files. */
+const REREAD_MS = 5_000;
+/** For how long an optional window stays when nobody does anything. */
+const PATIENCE_MS = 3 * 60_000;
+
+export type OnboardResult = { how: "done" | "closed" | "notShown" | "stopped" | "ignored"; why?: string };
+export type Onboarding = {
+  facts: () => ExtensionProgress;
+  view: View;
+  profile: string;
+  /** The extension's folder. */
+  folder: string;
+  page?: OpenPage;
+  /** Chrome has the folder, but runs the old version: only a new load counts. */
+  again?: boolean;
+  /** Setup can do without it: the window closes when nobody does anything. */
+  optional?: boolean;
+  /** Whether setup has the extension's token. Until then the window opens `statusPage` and stays. */
+  hasToken?: () => boolean;
+  statusPage?: Omit<OpenPage, "id">;
+  /** Each new step, for the terminal. */
+  say?: (text: string) => void;
+  now?: () => number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  signal?: AbortSignal;
+};
+
+/** Sleeps, but not longer than until `signal`. */
+export const sleepUntil = (ms: number, signal?: AbortSignal): Promise<void> => new Promise(resolve => {
+  if (signal?.aborted) return resolve();
+  const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal?.addEventListener("abort", done);
+});
+
+/** Leads through the steps until the extension is loaded, the person closes the window, or `signal`. */
+export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
+  const { view, now = Date.now, sleep = sleepUntil, say = () => {} } = o;
+  const start = now();
+  let beat = 0, lang: Lang | null = null, isShown = false, said = "";
+  let isPageOpen = !o.page, hasPageFailed = false, saysItIsOn = false, isClosed = false;
+  let hasCopied = false, lastStep: Step | undefined, lastMove = start;
+  let droppedAt: number | undefined, nothingCame: "notLoaded" | "notOn" | undefined;
+  let seen = o.facts(), seenAt = start;
+  // An unreadable look has no time, and must not pass for an older one.
+  let first = seen.isReadable ? seen.loadedAt : undefined;
+  let why: string | undefined;
+  for (;; await sleep(1000, o.signal)) {
+    for (const event of view.events()) {
+      lastMove = now();
+      if (typeof event.lang === "string") lang = langOf(event.lang);
+      if (event.event === "shown") { isShown = true; view.isShown(); }
+      else if (event.event === "pageOpened") { isPageOpen = true; hasPageFailed = hasCopied = false; }
+      else if (event.event === "pageFailed") {
+        if (!hasPageFailed) say(ONBOARD_TEXT.en.pageFailed);
+        isPageOpen = hasPageFailed = true;
+        hasCopied = false;
+      }
+      else if (event.event === "dragged" && event.effect !== "None") { droppedAt = now(); nothingCame = undefined; hasPageFailed = hasCopied = false; }
+      else if (event.event === "button" && event.id === "isOn") { saysItIsOn = true; nothingCame = undefined; hasCopied = false; }
+      else if (event.event === "button" && event.id === "copyPath") hasCopied = true;
+      else if (event.event === "closed") isClosed = true;
+      else if (event.event === "failed") { why = typeof event.why === "string" ? event.why.split("\n")[0]!.slice(0, 300) : undefined; isClosed = true; }
+    }
+    const looked = o.facts();
+    if (looked.isReadable) first ??= looked.loadedAt;
+    if (looked.isReadable || now() - seenAt > REREAD_MS) { seen = looked; if (looked.isReadable) seenAt = now(); }
+    if (droppedAt !== undefined && now() - droppedAt > SAVED_MS) {
+      droppedAt = undefined;
+      nothingCame = seen.devMode === false ? "notOn" : "notLoaded";
+      saysItIsOn = false;
+    }
+    if (seen.devMode) { saysItIsOn = false; if (nothingCame === "notOn") nothingCame = undefined; }
+    const step = nextStep({ ...seen, isPageOpen, saysItIsOn, hasToken: o.hasToken?.(), isOld: o.again && !(seen.loadedAt !== first && !Number.isNaN(seen.loadedAt)) });
+    if (step !== lastStep) { lastStep = step; lastMove = now(); }
+
+    const text = ONBOARD_TEXT[lang ?? "en"], isDone = step === "done", isLoaded = isDone || step === "statusPage";
+    const load = step === "otherFolder" ? text.otherFolder(seen.path!) : text[step === "switchOn" || step === "dragAgain" ? step : o.again ? "dragAgain" : "drag"];
+    const note = isDone ? { text: text.done, kind: "good" as const }
+      : step === "statusPage" ? { text: text.statusPage, kind: "info" as const }
+      : hasCopied ? { text: text.copied, kind: "info" as const }
+      : hasPageFailed ? { text: text.pageFailed, kind: "bad" as const }
+      : nothingCame ? { text: text[nothingCame], kind: "bad" as const }
+      : { text: step === "openPage" ? text.opening : step === "cannotSee" ? text.cannotSee : o.optional ? `${text.waiting}\n${text.optional}` : text.waiting, kind: "info" as const };
+    const state: WindowState = {
+      beat: ++beat, lang, title: text.title, profile: text.profile(o.profile),
+      steps: [
+        { text: text.developerMode, done: isLoaded || !!seen.devMode || saysItIsOn },
+        { text: load, done: isLoaded },
+      ],
+      drag: { path: o.folder, label: "extension", hint: text.dragHere },
+      note,
+      buttons: step === "statusPage" ? (o.statusPage ? [{ id: "statusPage", text: text.openStatusPage }] : []) : [
+        ...(o.page ? [{ id: "openPage" as const, text: text.openPage }] : []),
+        { id: "copyPath", text: text.copyPath },
+        ...(step === "developerMode" ? [{ id: "isOn" as const, text: text.isOn }] : []),
+      ],
+      ...(step === "statusPage" ? { statusPage: o.statusPage } : o.page ? { page: o.page } : {}),
+    };
+    const isOver = isDone || !!o.signal?.aborted;
+    if (isClosed || (!isShown && (isOver || now() - start > SHOWN_MS))) {
+      view.end("remove");
+      return isDone ? { how: "done" } : isOver ? { how: "stopped" } : { how: isShown ? "closed" : "notShown", ...(why ? { why } : {}) };
+    }
+    if (o.optional && isShown && !isOver && now() - lastMove > PATIENCE_MS) {
+      view.write({ ...state, close: 0 });
+      view.end("leave");
+      return { how: "ignored" };
+    }
+    view.write(isOver ? { ...state, close: isDone ? 8 : 0 } : state);
+    if (isOver) { view.end("leave"); return { how: isDone ? "done" : "stopped" }; }
+    // Over SSH, somebody may read it out to the person at the screen.
+    if (isShown && step !== "openPage" && step !== said) {
+      said = step;
+      const en = ONBOARD_TEXT.en;
+      say((step === "otherFolder" ? en.otherFolder(seen.path!) : en[step]).replace(/^\d\. /, ""));
+    }
+  }
+}
+
+/**
+ * Shows whoever sits at the computer what to do, in the window where there is one, else in the browser. Returns when nobody
+ * needs to be waited for any more: the extension is there, the window was closed, or only the browser's guide is open.
+ */
+export async function showTheWay(o: Omit<Onboarding, "view" | "say"> & {
+  /** Undefined where there is none. */
+  openWindow?: () => Promise<View | string>;
+  openWebGuide: () => Promise<void>;
+  /** Undefined when it doesn't stay open. */
+  guideUrl?: string;
+  say: (text: string) => void;
+}): Promise<OnboardResult["how"] | "webGuide"> {
+  const webGuide = async (): Promise<"webGuide"> => { await o.openWebGuide(); return "webGuide"; };
+  if (!o.openWindow) return webGuide();
+  const view = await o.openWindow();
+  if (typeof view === "string") { o.say(view); return webGuide(); }
+  if (o.optional) o.say("A window opens at the screen. Setup can do without what it asks for: it also goes on when somebody closes the window, or nobody uses it for 3 minutes.");
+  const { how, why } = await runOnboarding({ ...o, view, say: text => o.say(`On the screen: ${text}`) });
+  if (how === "notShown") {
+    o.say(`The guide's window did not open${why ? `: ${why}` : "."}`);
+    return webGuide();
+  }
+  if (how === "closed") o.say(`The guide's window was closed${why ? ` (${why})` : ""}. Setup goes on.${o.guideUrl ? ` The same guide in the browser: ${o.guideUrl}` : ""}`);
+  if (how === "ignored") o.say("Nobody used the guide's window. Setup goes on with the extension that Chrome has.");
+  return how;
+}
+
+/** What setup knows about whoever may sit at the screen. */
+export type Person = {
+  /** Can be asked for something that setup could also do without. */
+  isThere: boolean;
+  /** Has loaded the folder once more, to have Chrome run the new version. */
+  hasLoadedAgain: boolean;
+  /** Didn't want to, so isn't asked again. */
+  hasDeclined: boolean;
+};
+export function afterGuide(person: Person, how: OnboardResult["how"] | "webGuide", { again, optional }: { again: boolean; optional: boolean }): Person {
+  return {
+    isThere: how === "done" || (how !== "ignored" && person.isThere),
+    hasLoadedAgain: person.hasLoadedAgain || (how === "done" && again),
+    hasDeclined: person.hasDeclined || (how === "closed" && optional),
+  };
+}
+
+// ---------- after the setup: does Chrome run the new version? ----------
+
+/**
+ * The version that runs in a profile, from what the daemon says about its link (`extensionLinks` in /ping). Without a link
+ * it may still name the version that is to come ("0.3.0 follows: …").
+ */
+export function runningVersion(link: string | null | undefined): string | undefined {
+  return /^(\d[\w.-]*)(?:,|$)/.exec(link ?? "")?.[1];
+}
+
+/** Longer than the daemon takes from one look to the next (30 s in serve.ts), and the extension to come back with its link. */
+const ITSELF_MS = 45_000;
+/** The daemon only waits for a session to end or to rest (extension-update.ts). */
+const WAITS_FOR_SESSION = / follows: .*(is in use|would (end|lose)|It comes once)/;
+
+/** `running`: undefined when the extension has no link even while a session is open. `link`: what the daemon says about it now. */
+export function workerStep({ running, link, wanted, hasAsked, waitedMs }: {
+  running: string | undefined; link?: string | null; wanted: string; hasAsked: boolean; waitedMs: number;
+}): "current" | "wait" | "byItself" | "dragAgain" | "giveUp" {
+  if (running && (compareVersions(running, wanted) ?? -1) >= 0) return "current";
+  if (running && WAITS_FOR_SESSION.test(link ?? "")) return "byItself";
+  if (running && waitedMs < ITSELF_MS) return "wait";
+  if (running && / follows soon$/.test(link ?? "")) return "byItself";
+  return hasAsked ? "giveUp" : "dragAgain";
+}
+
+/** Chrome can go on running a worker from its cache, although it has loaded the new folder. Loading it once more helps. */
+export async function renewWorker(o: {
+  /** From /ping. Undefined when the daemon has no links at all: then nobody can tell. */
+  links: () => Promise<Record<string, string | null> | undefined>;
+  /** What the daemon said while setup tried the connection. */
+  seen?: string | null;
+  profile: string;
+  wanted: string;
+  /** The folder was dragged for this already. */
+  hasAsked: boolean;
+  /** Nobody may be there. */
+  canAsk: boolean;
+  /** Whether the folder was loaded once more. */
+  ask: () => Promise<boolean>;
+  /**
+   * Opens a session, which gives the extension its link, and returns what the daemon says about it before the session is closed:
+   * Chrome unloads a profile with its last tab, and the link is gone again. Undefined when no session opens.
+   */
+  linkInSession: () => Promise<string | null | undefined>;
+  say: (text: string) => void;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<"current" | "unknown" | "byItself" | "giveUp"> {
+  const { now = Date.now, sleep = sleepUntil } = o;
+  let { hasAsked } = o, running = runningVersion(o.seen), since = now(), hasLooked = false, hasSaid = false;
+  if (running && workerStep({ running, wanted: o.wanted, hasAsked, waitedMs: 0 }) === "current") return "current";
+  for (;; await sleep(1000)) {
+    const links = await o.links();
+    if (!links) return "unknown";
+    let link: string | null | undefined = links[o.profile];
+    // No link says nothing about the version: Chrome may just be closed. An extension from before 0.2.6 has none in a session either.
+    if (!runningVersion(link) && !hasLooked && (!running || now() - since >= ITSELF_MS)) {
+      hasLooked = true;
+      link = await o.linkInSession();
+      if (link === undefined) {
+        o.say("Setup can't tell which version of the extension Chrome runs. `rech status` says it once a session is open.");
+        return "unknown";
+      }
+    }
+    running = runningVersion(link) ?? running;
+    const step = workerStep({ running, link, wanted: o.wanted, hasAsked, waitedMs: now() - since });
+    if (step === "current") return step;
+    if (step === "wait") {
+      if (!hasSaid) o.say(`Chrome still runs version ${running} of the extension. Waiting for it to reload itself…`);
+      hasSaid = true;
+      continue;
+    }
+    if (step === "byItself") {
+      o.say(`Chrome still runs version ${running} of the extension. The new one comes by itself, once no session needs the old one. \`rech status\` says how far it is.`);
+      return step;
+    }
+    if (step === "dragAgain" && o.canAsk) {
+      hasAsked = true;
+      o.say(`Chrome ${running ? "still runs" : "may still run"} an old version of the extension.`);
+      if (await o.ask()) {
+        running = undefined;
+        hasLooked = false;
+        since = now();
+        continue;
+      }
+    }
+    o.say(`Chrome ${running ? `still runs version ${running}` : "may still run an old version"} of the extension in this profile. If commands fail there, press Reload at chrome://extensions. \`rech status\` says which version runs.`);
+    return "giveUp";
+  }
+}

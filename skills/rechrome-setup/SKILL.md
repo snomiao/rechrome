@@ -27,6 +27,10 @@ Run `rech setup --profile "<selector>"` in a retained terminal session, preferab
 - Respect tool escalation for opening Chrome, localhost networking, and writes under the user's home. A sandbox networking failure is not proof that the daemon is broken.
 - Setup manages the daemon through the configured manager, normally oxmgr. Check `rech status` and `oxmgr status` when necessary. Do not replace the user's service configuration or reinstall repeatedly just because a restricted probe failed.
 
+## On Windows
+
+`rech setup` opens a small window at the user's screen, also when you run it over SSH. The user drags the folder from it onto the Extensions page, and setup goes on by itself. The terminal repeats each step after `On the screen:`; pass that on to the user. Run setup without `--yes` and in a TTY if it may also ask for a folder that is there but old; it goes on by itself when nobody uses that window for 3 minutes. If setup prints that nobody is signed in, or that the window did not open, give the user the address that it prints, and the profile to open it in. Setup's window needs no administrator rights: don't start Chrome or setup with them.
+
 ## Install the extension with Computer Use
 
 Load the available **Computer Use** skill (`computer-use:computer-use`, or its installed equivalent) and follow its runtime instructions. Use its supported accessibility/screenshot tools for Chrome's native UI and the macOS folder picker. This workflow does not depend on rechrome already controlling the target profile.

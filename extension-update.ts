@@ -80,17 +80,27 @@ function noteIn<T>(file: string): T | undefined {
 /** What the link (extension-link.ts) or the extension (daemonLink.ts and background.ts in the fork) says when only the moment is wrong. */
 const PASSES = new Set(["A session is just starting", "it has no link", "it is reloading already", "It took too long"]);
 
-/** Without Developer mode, Chrome turns an unpacked extension off that reloads itself. Undefined when it can't be read. */
-function hasDeveloperMode(folder: string): boolean | undefined {
-  let found: boolean | undefined;
-  for (const name of ["Preferences", "Secure Preferences"]) { // it is in one or the other, depending on the platform
-    try {
-      const all = JSON.parse(readFileSync(join(folder, name), "utf8"));
-      // For who is signed in to Chrome, it is with the settings of the account, and those come first.
-      found = all.account_values?.extensions?.ui?.developer_mode ?? all.extensions?.ui?.developer_mode ?? found ?? false;
-    } catch {}
-  }
-  return found;
+/**
+ * Chrome's settings of the profile in `folder`: "Preferences" and "Secure Preferences", which has the ones that Chrome signs.
+ * What is in which depends on the platform. `isBroken`: one of them is there but can't be read, or Chrome is just writing it.
+ */
+export function chromeSettings(folder: string): { preferences?: any; secure?: any; isBroken: boolean } {
+  let isBroken = false;
+  const read = (name: string) => {
+    try { return JSON.parse(readFileSync(join(folder, name), "utf8")) ?? undefined; }
+    catch (error) { if ((error as { code?: string }).code !== "ENOENT") isBroken = true; }
+  };
+  return { preferences: read("Preferences"), secure: read("Secure Preferences"), isBroken };
+}
+
+/** Without Developer mode, Chrome turns an extension off that reloads itself. Undefined when it can't be seen. */
+export function hasDeveloperMode(folder: string, settings = chromeSettings(folder)): boolean | undefined {
+  const { preferences, secure, isBroken } = settings;
+  if (!preferences && !secure) return undefined;
+  const mode = (of: any): boolean | undefined => of?.extensions?.ui?.developer_mode;
+  // For who is signed in to Chrome, it is with the settings of the account, and those come first, whichever file has them.
+  const isOn = mode(secure?.account_values) ?? mode(preferences?.account_values) ?? mode(secure) ?? mode(preferences) ?? false;
+  return isOn || !isBroken ? isOn : undefined; // the other file may say that it is on
 }
 
 export class ExtensionUpdate {

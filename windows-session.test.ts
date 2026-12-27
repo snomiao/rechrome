@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { windowsInteractiveServeCommand, windowsSessionProbeScript, windowsSessionWarning } from "./daemon-manager.ts";
+import { windowsGuideTaskCommand, windowsInteractiveServeCommand, windowsSessionProbeScript, windowsSessionWarning } from "./daemon-manager.ts";
 
 const session = { pid: 123, sessionId: 0, userSid: "S-1-5-21-123", desktopSessionIds: [1] };
 
@@ -63,4 +63,33 @@ ${windowsInteractiveServeCommand(options)}`;
   expect(result.exitCode).toBe(0);
   const action = JSON.parse(result.stdout.toString().trim());
   expect(action).toContain("& 'C:\\Program Files\\Bun\\bun.exe' 'C:\\User''s files\\rechrome.ts' serve");
+});
+
+const guide = { task: "Rechrome Guide-0123", script: String.raw`C:\User's files\onboard\guide.ps1`, dir: String.raw`C:\User's files\.rechrome\onboard\0123`, userSid: session.userSid };
+test("the guide's window comes from a one-time task: at the user's screen, without administrator rights, and told nothing but its folder", () => {
+  const command = windowsGuideTaskCommand(guide);
+  expect(command).toContain("-UserId 'S-1-5-21-123' -LogonType Interactive -RunLevel Limited");
+  expect(command).toContain(String.raw`-STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\User''s files\onboard\guide.ps1" -Dir "C:\User''s files\.rechrome\onboard\0123"'`);
+  expect(command).toContain(String.raw`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"`);
+  expect(command).toEndWith("Start-ScheduledTask -TaskName 'Rechrome Guide-0123'");
+  // What a setup left behind that was ended before its window came up.
+  expect(command).toMatch(/Get-ScheduledTask -TaskName 'Rechrome Guide-\*'.*-ne 'Running'.*Unregister-ScheduledTask.*Register-ScheduledTask -TaskName/);
+  expect(command).not.toMatch(/-Trigger|RECHROME_URL|token|Highest/i); // it doesn't start again by itself
+});
+
+test.skipIf(process.platform !== "win32")("PowerShell parses the guide's task and preserves its quoting", () => {
+  const script = `
+function New-ScheduledTaskAction { param($Execute,$Argument) @{Execute=$Execute;Argument=$Argument} }
+function New-ScheduledTaskPrincipal { param($UserId,$LogonType,$RunLevel) }
+function New-ScheduledTaskSettingsSet { param($ExecutionTimeLimit,[switch]$AllowStartIfOnBatteries,[switch]$DontStopIfGoingOnBatteries) }
+function Register-ScheduledTask { param($TaskName,$Action,$Principal,$Settings,[switch]$Force) $Action.Argument | ConvertTo-Json -Compress | Write-Host }
+function Start-ScheduledTask { param($TaskName) }
+function Get-ScheduledTask { [CmdletBinding()] param($TaskName) [pscustomobject]@{TaskName='old';State='Ready'}; [pscustomobject]@{TaskName='open';State='Running'} }
+function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param([Parameter(ValueFromPipeline)]$Task) process { Write-Host "deleted $($Task.TaskName)" } }
+${windowsGuideTaskCommand(guide)}`;
+  const result = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 15000 });
+  expect(result.exitCode).toBe(0);
+  const [deleted, action, ...more] = result.stdout.toString().trim().split(/\r?\n/);
+  expect([deleted, more]).toEqual(["deleted old", []]);
+  expect(JSON.parse(action!)).toEndWith(`-File "${guide.script}" -Dir "${guide.dir}"`);
 });

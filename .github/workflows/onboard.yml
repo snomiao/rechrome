@@ -1,0 +1,25 @@
+# The window that `rech setup` opens on Windows: test.yml runs on Linux only, and nothing there can read a PowerShell script.
+name: Setup window
+on:
+  pull_request:
+    paths:
+      - 'onboard.ts'
+      - 'onboard.test.ts'
+      - 'onboard/**'
+      - 'daemon-manager.ts'
+      - 'windows-session.test.ts'
+      - '.github/workflows/onboard.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      # These tests import nothing from node_modules.
+      - run: bun test ./onboard.test.ts ./windows-session.test.ts

@@ -148,14 +148,22 @@ test.skipIf(process.platform !== "linux")("setup after an update says what to re
     const { code, stdout, stderr } = await setup();
     expect({ code, stderr }).toMatchObject({ code: 0 });
     expect(stdout).toContain(`Extension files updated (0.0.1 → ${shipped.version})`);
+    expect(stdout).toContain("Live setup guide: http://127.0.0.1:");
     expect(stdout.trim().split("\n").at(-1)).toContain(`Reload "${shipped.name}" at chrome://extensions in Default@example.com [Default].`);
     expect(JSON.parse(readFileSync(listeners, "utf8")).listeners[1].profiles).toEqual(shared.profiles);
 
     chromeProfiles({ Default: { worker: shipped.version, loadedAt: Date.now() + 600_000 } });
     const again = await setup("--listen", "local");
     expect(again.code).toBe(0);
-    expect(again.stdout).not.toContain("Reload");
+    expect(again.stdout).not.toMatch(/Reload|setup guide/); // all is there: nothing opens
     expect(JSON.parse(readFileSync(listeners, "utf8")).listeners[1].profiles).toEqual(["other@example.com"]); // as asked
+
+    // Chrome would make a new profile.
+    rmSync(join(home, ".config", "google-chrome", "Default"), { recursive: true });
+    const gone = await setup();
+    expect(gone.code).toBe(1);
+    expect(gone.stderr).toContain("Chrome has no folder for this profile: Default");
+    expect(gone.stdout).not.toContain("setup guide");
   } finally {
     daemon.stop(true);
   }
