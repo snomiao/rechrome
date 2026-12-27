@@ -3668,7 +3668,8 @@ async function startTray({ quiet = false }: { quiet?: boolean } = {}): Promise<v
       console.error("tray: binary not found. Build it with:  (cd tray && cargo build --release)");
     return;
   }
-  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore" });
+  const settings = findSettingsApp(); // for "Settings…" in its menu
+  const child = cpSpawn(bin, [], { detached: true, stdio: "ignore", env: { ...process.env, ...(settings ? { RECH_UI_BIN: settings } : {}) } });
   child.unref(); // outlive this CLI invocation
   if (child.pid) await Bun.write(TRAY_PID_FILE, String(child.pid));
   if (!quiet) console.log(`tray: started (pid ${child.pid}).`);
