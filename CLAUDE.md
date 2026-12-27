@@ -344,6 +344,9 @@ How a profile gets its auth token and extension, and the platform constraints be
     that comes late (`isPast`) only goes to the log: the person has gone on by hand by then.
   - Objective-C's `BOOL` is `bool` on Apple's processors and `char` on Intel's: a class of `guide.js` that names the wrong one isn't
     made, and the window doesn't open. It asks macOS (`isBool`), and the tests run on both.
+  - `scripts/guide-e2e-mac.ts` goes through a whole setup with a real mouse on GitHub's Macs, macOS's question about Automation included
+    (it uses the default profile: never here). Command has to be let go with a key event of its own there: with Command held, a drag
+    means "move", which the window refuses, and the drop has no effect.
 - **`rech provision-profile <name> --experimental`** is the only fully-automated path: it runs on
   **Chromium / Chrome for Testing** (which still honors `--load-extension`), launches headless with
   `--load-extension`, seeds the token into `localStorage` over CDP (`provisionExtensionToken`), and
