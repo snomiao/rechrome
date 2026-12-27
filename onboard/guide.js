@@ -60,16 +60,19 @@ function chromeProcesses(program) {
 }
 
 /**
- * Sends the tab with setup's page on to the Extensions page. `chromes`: the running ones, the one in front first. Each is asked by
+ * Sends the tab with setup's page on to the Extensions page. `chromes`: how to reach the running ones, the one in front first. Each is asked by
  * its process: another Chrome of the same name may run with other data. Returns what is written to setup.
  */
 function sendOn(chromes, address, wait, now = Date.now) {
   let last = "setup's page was not found in Chrome", isByHand = false;
   for (const end = now() + 20_000; now() < end; wait(0.25)) {
     isByHand = false;
-    for (const chrome of chromes()) {
+    let running = [];
+    // When a Chrome runs already, the one that was started for setup's page only hands over the address: it is gone while this asks for it.
+    try { running = chromes(); } catch (error) { last = String(error); }
+    for (const open of running) {
       try {
-        const windows = chrome.windows.id(), newest = Math.max(...windows.map(Number)); // Chrome counts them up
+        const chrome = open(), windows = chrome.windows.id(), newest = Math.max(...windows.map(Number)); // Chrome counts them up
         for (const id of windows) {
           // By its id: the tabs around it come and go.
           const tabs = chrome.windows.byId(id).tabs, urls = tabs.url(), at = urls.indexOf(address);
@@ -150,7 +153,7 @@ function pageOpener({ start, startHelper, copy, report, problem, place }) {
       helper = undefined;
       let result;
       try { result = JSON.parse(ended.output()); } catch { /* it has crashed */ }
-      const { event, ...more } = result || { why: `the program that opens the page ended with ${ended.code()}` };
+      const { event, ...more } = result || { why: `the program that opens the page ended with ${ended.code()}: ${String(ended.errors?.() ?? '').trim().slice(0, 300)}`.replace(/: $/, '') };
       place(program);
       if (event === 'pageOpened') report(event, more); else failed(more, state);
     },
@@ -218,13 +221,14 @@ function showWindow(folder, setup, mode) {
     // ---------- other programs ----------
 
     const start = (program, args, hasOutput) => {
-      const task = $.NSTask.alloc.init, nowhere = $.NSFileHandle.fileHandleWithNullDevice, pipe = hasOutput && $.NSPipe.pipe;
+      const task = $.NSTask.alloc.init, nowhere = $.NSFileHandle.fileHandleWithNullDevice, pipe = hasOutput && $.NSPipe.pipe, errors = hasOutput && $.NSPipe.pipe;
       task.setLaunchPath(program); task.setArguments($(args.map(String)));
-      task.setStandardInput(nowhere); task.setStandardOutput(pipe || nowhere); task.setStandardError(nowhere);
+      task.setStandardInput(nowhere); task.setStandardOutput(pipe || nowhere); task.setStandardError(errors || nowhere);
       task.launch;
       return {
         isRunning: () => !!task.isRunning, end: () => { task.terminate; }, code: () => task.terminationStatus,
         output: () => $.NSString.alloc.initWithDataEncoding(pipe.fileHandleForReading.readDataToEndOfFile, UTF8).js,
+        errors: () => $.NSString.alloc.initWithDataEncoding(errors.fileHandleForReading.readDataToEndOfFile, UTF8).js,
       };
     };
     const copy = text => {
@@ -399,7 +403,7 @@ function run(argv) {
     const [, address, program, parent, mode] = argv;
     ObjC.bindFunction('getppid', ['int', []]);
     const wait = seconds => { if ($.getppid() !== Number(parent)) $.exit(4); nap(seconds); }; // the window is gone
-    return JSON.stringify(sendOn(() => mode ? [] : chromeProcesses(program).map(pid => Application(pid)), address, wait));
+    return JSON.stringify(sendOn(() => mode ? [] : chromeProcesses(program).map(pid => () => Application(pid)), address, wait));
   }
   return showWindow(argv[0] || '', argv[1] || '', argv[2]);
 }

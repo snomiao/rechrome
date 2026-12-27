@@ -731,7 +731,7 @@ const macScript = join(import.meta.dir, "onboard", "guide.js"), macSource = read
 /** Its functions that need no Mac. */
 const macFunctions = (mac: object = {}, more: object = {}) => new Function("ObjC", "$", `${macSource}\nreturn { spot, sendOn, pageOpener, chromeProcesses };`)({ import: () => {}, ...more }, mac) as {
   spot: (chrome: object | undefined, area: object, wide: number, high: number) => { x: number; y: number };
-  sendOn: (chromes: () => unknown[], address: string, wait: () => void, now: () => number) => WindowEvent;
+  sendOn: (chromes: () => (() => unknown)[], address: string, wait: () => void, now: () => number) => WindowEvent;
   pageOpener: (o: object) => { open(state: object): void; follow(state: object): void; goneOn(): void; end(): void };
   chromeProcesses: (program: string) => number[];
 };
@@ -778,7 +778,7 @@ function fakeChrome(urls: string[], { goesTo = "chrome://extensions/", error, is
 test("on a Mac, only the tab with setup's page is sent on, and it counts once the page is there", () => {
   const address = "http://127.0.0.1:1/setup/x/open/0123";
   let waits = 0;
-  const run = (...chromes: ReturnType<typeof fakeChrome>[]) => { waits = 0; return sendOn(() => chromes.map(({ chrome }) => chrome), address, () => { waits++; }, () => waits * 250); };
+  const run = (...chromes: ReturnType<typeof fakeChrome>[]) => { waits = 0; return sendOn(() => chromes.map(({ chrome }) => () => chrome), address, () => { waits++; }, () => waits * 250); };
   const other = fakeChrome(["https://example.com/"]), right = fakeChrome(["https://example.com/", address], { isLoading: 3 });
   expect(run(other, right)).toEqual({ event: "pageOpened" });
   expect([other.sent, right.sent, waits]).toEqual([[], [[1, "chrome://extensions/"]], 3]);
@@ -795,6 +795,12 @@ test("on a Mac, only the tab with setup's page is sent on, and it counts once th
   const starting = fakeChrome([address], { error: { errorNumber: -600 } });
   expect(run(starting).event).toBe("pageFailed");
   expect(starting.asked()).toBe(80);
+  // Chrome ran already: the process that only hands over the address is gone when it is asked for, or while the list is made.
+  const page = fakeChrome([address]), gone = () => { throw new Error("Application can't be found."); };
+  let lists = 0;
+  waits = 0;
+  expect(sendOn(() => ++lists === 1 ? gone() : [gone, () => page.chrome], address, () => { waits++; }, () => waits * 250)).toEqual({ event: "pageOpened" });
+  expect(page.sent).toEqual([[0, "chrome://extensions/"]]);
 });
 
 test("on a Mac, whoever opens the page by hand in setup's own window, while macOS is asking, has opened it", () => {
@@ -802,7 +808,7 @@ test("on a Mac, whoever opens the page by hand in setup's own window, while macO
   const run = (...windows: string[][]) => {
     let waits = 0;
     const byId = (id: number) => ({ tabs: fakeChrome(windows[id - 1]!).chrome.windows.byId().tabs });
-    return sendOn(() => [{ windows: { id: () => windows.map((_, i) => i + 1).reverse(), byId } }], address, () => { waits++; }, () => waits * 250);
+    return sendOn(() => [() => ({ windows: { id: () => windows.map((_, i) => i + 1).reverse(), byId } })], address, () => { waits++; }, () => waits * 250);
   };
   expect(run(["https://example.com/"], ["chrome://extensions/"])).toEqual({ event: "pageOpened", byHand: true });
   // In an older window it may be the page of another profile.
