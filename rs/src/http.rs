@@ -16,7 +16,8 @@ pub enum Fetch {
     /// The connection was refused: nothing reached the daemon (bun's
     /// ECONNREFUSED).
     Refused,
-    /// The deadline passed before the answer's head was in.
+    /// The deadline passed after the connection was made, before the answer's
+    /// head was in.
     Timeout,
     /// The request was sent and fetch() rejects with this message, as bun
     /// words it.
@@ -42,8 +43,7 @@ pub struct Request<'a> {
     pub body: Option<&'a [u8]>,
     /// None: wait as long as it takes (bun's fetch without a signal).
     pub deadline: Option<Instant>,
-    /// At most this long for the TCP connection, after which the request
-    /// counts as not sent (the caller can still hand back).
+    /// At most this long for the TCP connection.
     pub connect_cap: Option<Duration>,
 }
 
@@ -83,28 +83,22 @@ pub fn fetch(req: &Request) -> Fetch {
 }
 
 /// The connection fetch() opens for `req`, or how that failed (`NotSent`,
-/// `Refused`, `Timeout`): nothing has reached the daemon either way.
+/// also when it took too long, or `Refused`): nothing has reached the daemon
+/// either way.
 pub fn connect(req: &Request) -> Result<TcpStream, Fetch> {
     let Ok(ip) = req.host.parse::<std::net::Ipv4Addr>() else { return Err(Fetch::NotSent) };
     let addr = SocketAddr::from((ip, req.port));
     let left = match remaining(req.deadline) {
-        Err(()) => return Err(Fetch::Timeout),
+        Err(()) => return Err(Fetch::NotSent),
         Ok(left) => left,
     };
-    let (limit, capped) = match (left, req.connect_cap) {
-        (Some(l), Some(c)) if c < l => (Some(c), true),
-        (None, Some(c)) => (Some(c), true),
-        (l, _) => (l, false),
-    };
-    let stream = match limit {
+    let stream = match left.into_iter().chain(req.connect_cap).min() {
         None => TcpStream::connect(addr),
         Some(limit) => TcpStream::connect_timeout(&addr, limit),
     };
     match stream {
         Ok(stream) => Ok(stream),
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => Err(Fetch::Refused),
-        // The fetch's own signal fired while it was still connecting.
-        Err(e) if e.kind() == ErrorKind::TimedOut && !capped && req.deadline.is_some() => Err(Fetch::Timeout),
         Err(_) => Err(Fetch::NotSent),
     }
 }

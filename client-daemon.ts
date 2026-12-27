@@ -34,6 +34,21 @@ export type ClientDaemonRunRequest = {
 /** A name whose addresses all refused (`localhost`) gives an error without a message: its code says it. */
 const messageOf = (err: unknown): string => err instanceof Error ? err.message || (err as NodeJS.ErrnoException).code || err.name : String(err);
 
+/** Longer than a lost packet or two takes. After that, nothing answers at that address. */
+const DIAL_TIMEOUT_MS = 10_000;
+
+type Answer = { status: number; body: string; headers?: Record<string, string> };
+
+/** `sent`: the other side may have the command. Only when no connection stood is it certain that it has not. */
+class NoAnswer extends Error {
+  constructor(cause: unknown, readonly sent: boolean) { super(messageOf(cause)); }
+}
+
+/** What the caller gets for a command that may have run. Nobody sends it again by themselves. */
+export const mayHaveRun = (args: string[] | undefined, why: string) => ({
+  status: 1, stdout: "", stderr: `[rech] "${commandNameForError(args)}" was sent, but no answer came (${why}). It may have run, so it was not sent again\n`, files: [], notReplayed: true,
+});
+
 const IDEMPOTENT_COMMANDS = new Set([
   "ping",
   "status",
@@ -83,7 +98,7 @@ export class PersistentTransportPool {
   private rtcClients = new Map<string, RtcPoolEntry>();
 
   /** `me`: this rech's version and protocol, for the WebRTC hellos it makes. */
-  constructor(private log: (m: string) => void = () => {}, private me: PeerVersion = {}) {}
+  constructor(private log: (m: string) => void = () => {}, private me: PeerVersion = {}, private dialMs = DIAL_TIMEOUT_MS) {}
 
   private getAgents(origin: string): HttpPoolEntry {
     let entry = this.httpAgents.get(origin);
@@ -121,127 +136,96 @@ export class PersistentTransportPool {
     return entry;
   }
 
-  async forward(req: ClientDaemonRunRequest): Promise<{ status: number; body: string; headers?: Record<string, string> }> {
-    const idempotent = isIdempotentCommand(req.args);
-    const cmdName = commandNameForError(req.args);
-    const timeoutMs = req.timeoutMs ?? 70_000;
-
-    if (req.webrtc) {
-      const { token, signal, path } = req.webrtc;
-      let dispatched = false;
-      try {
-        const entry = await this.getRtcClient(token, signal);
-        dispatched = true;
-        const ct = req.headers?.["Content-Type"] || req.headers?.["content-type"];
-        const res = await entry.client.request(req.method || "POST", path, req.body, ct, AbortSignal.timeout(timeoutMs));
-        return {
-          status: res.status,
-          body: await res.text(),
-          headers: { "content-type": res.headers.get("content-type") || "application/json" },
-        };
-      } catch (err) {
-        const msg = messageOf(err);
-        if (dispatched && !idempotent) {
-          return {
-            status: 502,
-            body: JSON.stringify({
-              status: 1,
-              stdout: "",
-              stderr: `[rech] WebRTC connection dropped after dispatching non-idempotent command "${cmdName}"; not replayed (${msg})\n`,
-              notReplayed: true,
-            }),
-          };
-        }
-        if (idempotent) {
-          // Idempotent command: drop stale client and retry once on a fresh persistent connection.
-          const key = `${roomOf(token)}\0${signal}`;
-          this.rtcClients.get(key)?.client.close();
-          this.rtcClients.delete(key);
-          const entry = await this.getRtcClient(token, signal);
-          const ct = req.headers?.["Content-Type"] || req.headers?.["content-type"];
-          const res = await entry.client.request(req.method || "POST", path, req.body, ct, AbortSignal.timeout(timeoutMs));
-          return {
-            status: res.status,
-            body: await res.text(),
-            headers: { "content-type": res.headers.get("content-type") || "application/json" },
-          };
-        }
-        throw err;
+  /** Sends a command and gives the answer, or a 502 that says whether it can have run (`notSent`, `notReplayed`). */
+  async forward(req: ClientDaemonRunRequest): Promise<Answer> {
+    const until = Date.now() + (req.timeoutMs ?? 70_000);
+    const sendOnce = () => req.webrtc ? this.sendOverRtc(req, req.webrtc, until) : this.sendOverHttp(req, until);
+    let failed: NoAnswer;
+    try { return await sendOnce(); }
+    catch (err) { failed = err as NoAnswer; }
+    if (isIdempotentCommand(req.args) && Date.now() < until) {
+      // It only reads: once more, on a fresh connection.
+      if (req.webrtc) {
+        const key = `${roomOf(req.webrtc.token)}\0${req.webrtc.signal}`;
+        this.rtcClients.get(key)?.client.close();
+        this.rtcClients.delete(key);
       }
+      try { return await sendOnce(); }
+      catch (err) { failed = new NoAnswer(err, failed.sent || (err as NoAnswer).sent); }
     }
+    if (failed.sent) return { status: 502, body: JSON.stringify(mayHaveRun(req.args, failed.message)) };
+    // The cause stays in the text: an older client looks for ECONNREFUSED in it (wasRefused).
+    const where = req.webrtc ? "WebRTC" : `cannot connect to ${new URL(req.url).host}`;
+    return { status: 502, body: JSON.stringify({ status: 1, stdout: "", stderr: `[rech] ${where}: ${failed.message}. Nothing was sent\n`, files: [], notSent: true }) };
+  }
 
-    const parsed = new URL(req.url);
-    const agents = this.getAgents(parsed.origin);
-    const isHttps = parsed.protocol === "https:";
-    const mod = isHttps ? https : http;
-    const agent = isHttps ? agents.httpsAgent : agents.httpAgent;
-
-    const sendOnce = (): Promise<{ status: number; body: string; headers: Record<string, string>; dispatched: boolean }> =>
-      new Promise((resolve, reject) => {
-        let dispatched = false;
-        const clientReq = mod.request(
-          parsed,
-          {
-            method: req.method || "POST",
-            agent,
-            headers: {
-              ...(req.headers || {}),
-              ...(req.body !== undefined ? { "Content-Length": String(Buffer.byteLength(req.body)) } : {}),
-            },
-            timeout: timeoutMs,
-          },
-          (res: http.IncomingMessage) => {
-            const chunks: Buffer[] = [];
-            res.on("data", (c: Buffer) => chunks.push(c));
-            res.on("end", () => {
-              const hdrs: Record<string, string> = {};
-              for (const [k, v] of Object.entries(res.headers)) {
-                if (typeof v === "string") hdrs[k] = v;
-              }
-              resolve({
-                status: res.statusCode || 502,
-                body: Buffer.concat(chunks).toString("utf8"),
-                headers: hdrs,
-                dispatched,
-              });
-            });
-            res.on("error", (e: Error) => reject(Object.assign(e, { dispatched })));
-          },
-        );
-        clientReq.on("timeout", () => {
-          clientReq.destroy(Object.assign(new Error("request timeout"), { dispatched }));
-        });
-        clientReq.on("error", (e: Error) => {
-          reject(Object.assign(e, { dispatched }));
-        });
-        if (req.body !== undefined) clientReq.write(req.body);
-        dispatched = true;
-        clientReq.end();
-      });
-
+  private async sendOverRtc(req: ClientDaemonRunRequest, { token, signal, path }: { token: string; signal: string; path: string }, until: number): Promise<Answer> {
+    let sent = false;
     try {
-      const r = await sendOnce();
-      return { status: r.status, body: r.body, headers: r.headers };
-    } catch (err: any) {
-      const dispatched = Boolean(err?.dispatched);
-      const msg = messageOf(err);
-      if (dispatched && !idempotent) {
-        return {
-          status: 502,
-          body: JSON.stringify({
-            status: 1,
-            stdout: "",
-            stderr: `[rech] connection lost after dispatching non-idempotent command "${cmdName}"; not replayed (${msg})\n`,
-            notReplayed: true,
-          }),
-        };
-      }
-      if (idempotent) {
-        const r = await sendOnce();
-        return { status: r.status, body: r.body, headers: r.headers };
-      }
-      throw err;
+      const { client } = await this.getRtcClient(token, signal);
+      if (!client.connected) throw new Error("the connection closed at once");
+      const left = until - Date.now();
+      if (left <= 0) throw new Error("connecting took too long");
+      sent = true;
+      const ct = req.headers?.["Content-Type"] || req.headers?.["content-type"];
+      const res = await client.request(req.method || "POST", path, req.body, ct, AbortSignal.timeout(left));
+      return {
+        status: res.status,
+        body: await res.text(),
+        headers: { "content-type": res.headers.get("content-type") || "application/json" },
+      };
+    } catch (err) {
+      throw new NoAnswer(err, sent);
     }
+  }
+
+  private sendOverHttp(req: ClientDaemonRunRequest, until: number): Promise<Answer> {
+    const url = new URL(req.url);
+    const agents = this.getAgents(url.origin);
+    const isHttps = url.protocol === "https:";
+    return new Promise((resolve, reject) => {
+      let isConnected = false;
+      let dialTimer: ReturnType<typeof setTimeout> | undefined;
+      const stopTimers = () => { clearTimeout(dialTimer); clearTimeout(answerTimer); };
+      const fail = (err: unknown) => { stopTimers(); reject(new NoAnswer(err, isConnected)); };
+      const giveUp = (why: string) => { fail(new Error(why)); clientReq.destroy(); };
+      const clientReq = (isHttps ? https : http).request(
+        url,
+        {
+          method: req.method || "POST",
+          agent: isHttps ? agents.httpsAgent : agents.httpAgent,
+          headers: {
+            ...(req.headers || {}),
+            ...(req.body !== undefined ? { "Content-Length": String(Buffer.byteLength(req.body)) } : {}),
+          },
+        },
+        (res: http.IncomingMessage) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => {
+            stopTimers();
+            const headers: Record<string, string> = {};
+            for (const [k, v] of Object.entries(res.headers)) {
+              if (typeof v === "string") headers[k] = v;
+            }
+            resolve({ status: res.statusCode || 502, body: Buffer.concat(chunks).toString("utf8"), headers });
+          });
+          res.on("error", fail);
+        },
+      );
+      const answerTimer = setTimeout(() => giveUp("it took too long"), Math.max(0, until - Date.now()));
+      // The request's own `timeout` can't be relied on while it connects. A request that waits for a free connection has
+      // no socket yet, and no connection to wait for.
+      clientReq.on("socket", socket => {
+        // One that was open already. Or it has failed at once, for example without a route: then it is destroyed.
+        if (!socket.connecting) { isConnected = !socket.destroyed; return; }
+        dialTimer = setTimeout(() => giveUp(`no connection within ${this.dialMs / 1000} s`), this.dialMs);
+        // Over TLS, the command goes out only once the certificate was accepted.
+        socket.once(isHttps ? "secureConnect" : "connect", () => { isConnected = true; clearTimeout(dialTimer); });
+      });
+      clientReq.on("error", fail);
+      clientReq.end(req.body);
+    });
   }
 
   closeAll(): void {
@@ -279,6 +263,7 @@ export async function liveClientDaemon(infoPath = CLIENT_DAEMON_INFO): Promise<(
     const target = daemonFetchUrl(info, "/__client_daemon");
     const res = await fetch(target.url, {
       ...(target.unix ? { unix: target.unix } : {}),
+      keepalive: false, // the command needs a connection of its own, which shows whether the helper is still there
       signal: AbortSignal.timeout(800),
     } as any);
     if (!res.ok) return null;
@@ -300,6 +285,8 @@ export async function runClientDaemon(opts: {
   infoPath?: string;
   port?: number;
   idleMs?: number;
+  /** How often it looks whether it is idle; for tests. */
+  idleCheckMs?: number;
   log?: (m: string) => void;
   onStop?: () => void;
   /** This rech's version and protocol, which its health answer and WebRTC hellos carry. */
@@ -320,7 +307,7 @@ export async function runClientDaemon(opts: {
   const key = randomBytes(24).toString("base64url");
   const me = opts.me ?? {};
   const pool = new PersistentTransportPool(log, me);
-  let lastUsed = Date.now();
+  let lastUsed = Date.now(), answering = 0;
 
   const handler = async (req: Request): Promise<Response> => {
     const u = new URL(req.url);
@@ -332,6 +319,7 @@ export async function runClientDaemon(opts: {
     }
     lastUsed = Date.now();
     if (u.pathname === "/forward" && req.method === "POST") {
+      answering++;
       try {
         const payload = (await req.json()) as ClientDaemonRunRequest;
         const r = await pool.forward(payload);
@@ -340,14 +328,10 @@ export async function runClientDaemon(opts: {
           headers: { "content-type": r.headers?.["content-type"] || "application/json" },
         });
       } catch (err) {
-        return Response.json(
-          {
-            status: 1,
-            stdout: "",
-            stderr: `[rech] client-daemon: ${messageOf(err)}\n`,
-          },
-          { status: 502 },
-        );
+        return Response.json({ status: 1, stdout: "", stderr: `[rech] client-daemon: ${messageOf(err)}\n`, notReplayed: true }, { status: 502 });
+      } finally {
+        answering--;
+        lastUsed = Date.now();
       }
     }
     return new Response("Not found", { status: 404 });
@@ -370,8 +354,9 @@ export async function runClientDaemon(opts: {
   writeFileSync(infoPath, JSON.stringify(info), { mode: 0o600 });
 
   const idleTimer = setInterval(() => {
-    if (Date.now() - lastUsed > idleMs) stop();
-  }, 30_000);
+    // A `record` can take longer than that.
+    if (!answering && Date.now() - lastUsed > idleMs) stop();
+  }, opts.idleCheckMs ?? 30_000);
   (idleTimer as unknown as { unref?: () => void }).unref?.();
 
   const stop = () => {
@@ -428,8 +413,38 @@ export async function forwardViaClientDaemon(
       "Content-Type": "application/json",
     },
     body: JSON.stringify(payload),
+    keepalive: false,
     signal: AbortSignal.timeout((payload.timeoutMs ?? 70_000) + 5_000),
   } as any);
+}
+
+// ENOENT: no socket file. Not EPROTO: bun says "The TLS handshake failed" also when TLS breaks after the request.
+const NEVER_SENT = new Set(["ECONNREFUSED", "ConnectionRefused", "FailedToOpenSocket", "ENOTFOUND", "EAI_AGAIN", "ENOENT",
+  "EHOSTUNREACH", "ENETUNREACH", "EADDRNOTAVAIL", "EAFNOSUPPORT"]);
+
+/** After a failed fetch(): nobody can have got the request. Whatever isn't known to be such a failure counts as sent. */
+export function neverSent(err: unknown): boolean {
+  const code = String((err as { code?: string | number } | undefined)?.code ?? "");
+  return NEVER_SENT.has(code) || /CERT|LEAF_SIGNATURE/.test(code); // over TLS, the request waits for the certificate
+}
+
+/**
+ * Sends a command through the client daemon, which is started when there is none. Undefined: it never got the command
+ * (it doesn't start, is gone, or speaks another protocol), and the caller may send it. Once it has the command, it may
+ * have sent it on: then there is always an answer, if only that nobody knows.
+ */
+export async function sendViaClientDaemon(entry: string[], payload: ClientDaemonRunRequest, infoPath = CLIENT_DAEMON_INFO): Promise<Response | undefined> {
+  let info: ClientDaemonInfo;
+  try { info = await spawnClientDaemon(entry, infoPath); } catch { return undefined; }
+  try {
+    const res = await forwardViaClientDaemon(info, payload);
+    // To its end: it can still break off.
+    const text = await res.text();
+    return new Response(text || null, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
+  } catch (err) {
+    if (neverSent(err)) return undefined;
+    return Response.json(mayHaveRun(payload.args, `rech's own helper: ${messageOf(err)}`), { status: 502 });
+  }
 }
 
 /** Stable identity cache entry hash helper. */

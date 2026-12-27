@@ -383,7 +383,7 @@ export async function runBridge(token: string, signal: string, opts: { dir?: str
     await connecting;
   };
   const key = randomBytes(24).toString("base64url");
-  let lastUsed = Date.now();
+  let lastUsed = Date.now(), answering = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: opts.port ?? 0,
@@ -393,18 +393,28 @@ export async function runBridge(token: string, signal: string, opts: { dir?: str
       if (url.pathname === "/__bridge") return Response.json({ ok: true, connected: client.connected, pid: process.pid, room: roomOf(token), ...me });
       if (req.headers.get("authorization") !== `Bearer ${key}`) return new Response("Unauthorized", { status: 401 });
       lastUsed = Date.now();
-      try { await ensure(); }
-      catch (error) { return Response.json({ status: 1, stdout: "", stderr: `[rech] WebRTC: ${error instanceof Error ? error.message : error}\n` }, { status: 502 }); }
-      const body = ["GET", "HEAD"].includes(req.method) ? undefined : await req.text();
-      try { return await client.request(req.method, url.pathname + url.search, body, req.headers.get("content-type") ?? undefined, req.signal); }
-      catch (error) { return Response.json({ status: 1, stdout: "", stderr: `[rech] WebRTC: ${error instanceof Error ? error.message : error}\n` }, { status: 502 }); }
+      answering++;
+      // Whether the host can have the request: the caller sends a command again only if it can't.
+      let sent = false;
+      try {
+        const body = ["GET", "HEAD"].includes(req.method) ? undefined : await req.text();
+        await ensure();
+        if (!client.connected) throw new Error("the connection closed at once");
+        sent = true;
+        return await client.request(req.method, url.pathname + url.search, body, req.headers.get("content-type") ?? undefined, req.signal);
+      } catch (error) {
+        const why = `[rech] WebRTC: ${error instanceof Error ? error.message : error}`;
+        return Response.json(sent
+          ? { status: 1, stdout: "", stderr: `${why}. It was sent, but no answer came: it may have run\n`, notReplayed: true }
+          : { status: 1, stdout: "", stderr: `${why}. Nothing was sent\n`, notSent: true }, { status: 502 });
+      } finally { answering--; lastUsed = Date.now(); }
     },
   });
   const info: BridgeInfo = { pid: process.pid, port: server.port!, key, signal, room: roomOf(token) };
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = bridgeFile(token, dir);
   writeFileSync(path, JSON.stringify(info), { mode: 0o600 });
-  const idle = setInterval(() => { if (Date.now() - lastUsed > BRIDGE_IDLE_MS) stop(); }, 30_000);
+  const idle = setInterval(() => { if (!answering && Date.now() - lastUsed > BRIDGE_IDLE_MS) stop(); }, 30_000);
   const stop = () => {
     clearInterval(idle);
     client.close();

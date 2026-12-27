@@ -652,6 +652,9 @@ back("r5: -s=x network dump", "rechrome.ts rewrites the network arguments for th
 // could not finish) is not retried, even where it shows the extension timeout.
 native("r5: notReplayed with an extension timeout: no retry", ["open", "x.com"], withStub({ open: [ok("", "Error: Extension connection timeout after 5000ms\n", 1, { notReplayed: true }), ok("opened\n")] }));
 native("r5: notReplayed false: the retry as before", ["open", "x.com"], withStub({ open: [ok("", "Error: Extension connection timeout after 5000ms\n", 1, { notReplayed: false }), ok("opened\n")] }));
+// Nor one that says whether anything was sent (the WebRTC bridge's): shown as it is.
+for (const said of ["notSent", "notReplayed"])
+  native(`answer: 502 with ${said}`, ["open", "x.com"], withStub({ open: [{ status: 502, json: { status: 1, stdout: "", stderr: "[rech] WebRTC: no answer\n", [said]: true } }, ok("opened\n")] }));
 // 6. git slower than the daemon's idle limit (Bun.serve's 10 s, here 1 s against git's
 // 1.5 s): no connection waits on the daemon while git runs.
 native("r5: git slower than the daemon's idle limit", ["snapshot"], { skip: POSIX, env: { PARITY_IDLE_MS: "1000", PARITY_SLOW_GIT: "1500" } });

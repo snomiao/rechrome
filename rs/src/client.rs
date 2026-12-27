@@ -52,7 +52,10 @@ use crate::peer;
 use crate::redact;
 use crate::url::RechUrl;
 
-pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot show natively (see stderr above for what it showed). Run the command again with RECHROME_NO_NATIVE=1 and report it at https://github.com/snomiao/rechrome/issues.";
+pub const NO_NATIVE: &str = "rech: the daemon's answer is one this rech cannot show natively (see stderr above for what it showed). The command was sent and may have run: look before you run it again. RECHROME_NO_NATIVE=1 can show such answers. Please report it at https://github.com/snomiao/rechrome/issues.";
+
+/// rechrome.ts's line after a request that got no answer.
+const MAY_HAVE_RUN: &str = "[rech] No answer came. The command may have run, so it was not sent again.";
 
 /// Arguments that send rech down a path of its own (stdin, a pipe-only
 /// stdout, secrets, recordings, audio, a tab in front): handed back wherever
@@ -237,7 +240,8 @@ impl Client {
         // Checked in browser_command before anything ran.
         let Some((service, target)) = self.url.service_url("run") else { return Err(self.decline()) };
         let host_port = self.url.host_port();
-        let request = self.request("POST", &service, &target, &host_port, Some(body.as_bytes()), Some(Instant::now() + Duration::from_millis(70_000)));
+        let mut request = self.request("POST", &service, &target, &host_port, Some(body.as_bytes()), Some(Instant::now() + Duration::from_millis(70_000)));
+        request.connect_cap.get_or_insert(Duration::from_millis(DIAL_MS));
         Ok(http::fetch(&request))
     }
 
@@ -266,21 +270,23 @@ impl Client {
             // between, which the binary does not word as bun's fetch does.
             Fetch::NotSent => {
                 self.commit();
-                return Err(self.decline());
+                let line = format!("[rech] cannot connect to {}:{}. Nothing was sent.", self.url.host, self.url.port_number());
+                self.error_line(&line);
+                return Err(Stop::Exit(1));
             }
             Fetch::Refused => {
                 self.commit();
-                return Err(self.fetch_failed(http::ECONNREFUSED));
+                return Err(self.fetch_failed(http::ECONNREFUSED, false));
             }
             // From here on the request may have reached the daemon: the
             // binary answers, whatever comes back.
             Fetch::Timeout => {
                 self.commit();
-                return Err(self.fetch_failed("The operation timed out."));
+                return Err(self.fetch_failed("The operation timed out.", true));
             }
             Fetch::Rejected(message) => {
                 self.commit();
-                return Err(self.fetch_failed(&message));
+                return Err(self.fetch_failed(&message, true));
             }
             Fetch::Unreadable => {
                 self.commit();
@@ -358,9 +364,12 @@ impl Client {
     /// fetch() rejected (its 70 s signal fired, the connection was refused
     /// or closed, bun refused the answer): bun's message, the sandbox
     /// warning, the DNS step (an IPv4 address always resolves to itself)
-    /// and the TCP probe.
-    fn fetch_failed(&mut self, message: &str) -> Stop {
+    /// and the TCP probe. `sent`: the daemon may have the command.
+    fn fetch_failed(&mut self, message: &str, sent: bool) -> Stop {
         self.error_line(&format!("[rech] {message}"));
+        if sent {
+            self.error_line(MAY_HAVE_RUN);
+        }
         if self.env.get("CODEX_SANDBOX_NETWORK_DISABLED") == Some("1") || self.env.truthy("CODEX_SANDBOX").is_some() {
             self.error_line("[rech] warning: running inside a sandbox; network restrictions may block access to the rechrome daemon, even on localhost. Retry this command outside the sandbox (with approval in your coding agent). If it still fails, check that the daemon is running and the host/port are correct.");
         }
@@ -716,6 +725,10 @@ const MAX_REDIRECTS: usize = 20;
 /// How long the binary waits for a connection before the answer, before it
 /// hands back.
 const CONNECT_CAP_MS: u64 = 5_000;
+
+/// How long a command waits for its connection after that (client-daemon.ts
+/// waits as long).
+const DIAL_MS: u64 = 10_000;
 
 /// The first value of a header.
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -1205,6 +1218,23 @@ mod tests {
         assert_eq!(basename_js("a/"), "a");
         assert_eq!(basename_js("/"), "");
         assert_eq!(decode_text(b"\xEF\xBB\xBF{}"), "{}");
+    }
+
+    /// A command whose connection takes too long was not sent, also once it
+    /// can't be handed back. Nobody answers at this address; without a
+    /// network, connecting fails at once.
+    #[test]
+    fn a_connection_that_takes_too_long_has_sent_nothing() {
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let env = crate::env::load("/", &dir).ok().unwrap();
+        let url = crate::url::parse("http://240.0.0.1:81/#key=k").ok().unwrap();
+        let mut client = Client { env, url, root: PathBuf::new(), bun: PathBuf::new(), cwd: "/".into(), override_profile: None, warned: false, committed: true, held: Vec::new(), ours: units("1.0.0"), home: dir, noticed: Vec::new() };
+        let identity = Identity { key: "k".into(), label: "l".into(), data_dir: String::new() };
+        let start = Instant::now();
+        let fetched = client.post_run(&["click".into(), "e1".into()], &identity, None).unwrap();
+        assert!(matches!(fetched, Fetch::NotSent), "after {:?}", start.elapsed());
+        // As long as client-daemon.ts waits, not the 70 s that an answer may take.
+        assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
     }
 
     /// A download replaces a file that was there, and a directory there is
