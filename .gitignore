@@ -42,4 +42,5 @@ audio-stream-server.js
 network.js
 client-daemon.js
 onboard.js
+token-handover.js
 /ui/dist

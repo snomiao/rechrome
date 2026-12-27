@@ -29,6 +29,14 @@ export const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm";
 
 // ---------- what Chrome has written down ----------
 
+/**
+ * What is at a path. "blocked": the system doesn't let us look, as macOS without Full Disk Access. existsSync says false for that too.
+ */
+export function pathState(path: string): "there" | "missing" | "blocked" {
+  try { statSync(path); return "there"; } catch (error) { return isRefused(error) ? "blocked" : "missing"; }
+}
+export const isRefused = (error: unknown): boolean => ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException | null)?.code ?? "");
+
 /** What Chrome recorded about an extension in a profile. */
 export type ExtensionRecord = {
   path?: string;
@@ -108,7 +116,7 @@ export function guideNeed({ progress, isOld, wanted, hasSomebody, platform = pro
 
 // ---------- the next step ----------
 
-export type Step = "openPage" | "developerMode" | "drag" | "otherFolder" | "switchOn" | "dragAgain" | "token" | "statusPage" | "done" | "cannotSee";
+export type Step = "openPage" | "developerMode" | "drag" | "otherFolder" | "switchOn" | "dragAgain" | "token" | "statusPage" | "allow" | "done" | "cannotSee";
 export type Facts = ExtensionProgress & {
   /** The Extensions page was opened, or the person was told how. */
   isPageOpen: boolean;
@@ -120,10 +128,13 @@ export type Facts = ExtensionProgress & {
   hasToken?: boolean;
   /** It should be there by now (TOKEN_MS). */
   isTokenLate?: boolean;
+  /** Setup may not read Chrome's folder, or a part of it. So only the token tells for sure that the extension is there, and the person has to allow it. */
+  isBlocked?: boolean;
 };
 
 export function nextStep(facts: Facts): Step {
-  if (facts.isReadable && facts.isOurs && facts.enabled && !facts.isOld) return facts.hasToken !== false ? "done" : facts.isTokenLate ? "statusPage" : "token";
+  if (facts.isReadable && facts.isOurs && facts.enabled && !facts.isOld) return facts.hasToken !== false ? "done" : facts.isBlocked ? "allow" : facts.isTokenLate ? "statusPage" : "token";
+  if (facts.isBlocked && facts.hasToken) return "done";
   if (!facts.isPageOpen) return "openPage";
   if (!facts.isReadable) return "cannotSee";
   if (facts.devMode === false && !facts.saysItIsOn) return "developerMode";
@@ -173,11 +184,14 @@ export const ONBOARD_TEXT = {
     notOn: "Nothing was loaded: Developer mode is off. If Chrome shows a list of files, go back, turn it on, and drag the folder again.",
     pageFailed: `The page didn't open. Paste this into Chrome's address bar and press Enter: ${PAGE}`,
     cannotSee: "Chrome's settings can't be read right now, so nothing is ticked here. You can do both steps anyway.",
+    allow: "Setup may not read Chrome's folder, so nothing is ticked here. Do both steps. Then press the button for the extension's page, and Allow there if it shows the same code as the terminal. If Chrome says that the page is blocked, the folder isn't loaded yet: load it, and press the button again.",
+    thenAllow: "Once the folder is loaded, press the button for the extension's page, and Allow there.",
+    allowOpens: "Loaded. Now a page of the extension opens in Chrome. Press Allow there if it shows the same code as the terminal. If none opens, press the button.",
     copied: "Copied. If you can't drag: at chrome://extensions/, press Load unpacked, paste the path, and choose the folder.",
     optional: "You can also close this window: setup goes on with what is there.",
     token: "Loaded. Setup now connects by itself, which takes a few seconds. You don't have to copy anything.",
     statusPage: "Loaded. Now a page of the extension opens in Chrome, which setup needs to connect. You don't have to copy anything from it. If none opens, press the button.",
-    openStatusPage: "Open the extension's page",
+    openStatusPage: "Open the extension's page", allowPage: "Extension's page",
     done: "Done. You don't have to copy anything. This window closes by itself.",
     pageTitle: "Open Chrome's Extensions page",
     pageHelp: "Click the address bar, paste this address, and press Enter:",
@@ -200,11 +214,14 @@ export const ONBOARD_TEXT = {
     notOn: "没有加载：开发者模式还没打开。如果 Chrome 显示的是文件列表，请返回，打开开发者模式，再拖一次。",
     pageFailed: `扩展页没有打开。请把这个地址粘贴到 Chrome 的地址栏并回车：${PAGE}`,
     cannotSee: "现在读不到 Chrome 的设置，所以这里不会打勾。两个步骤照样可以做。",
+    allow: "安装程序无权读取 Chrome 的文件夹，所以这里不会打勾。请做完两个步骤，再按「扩展的页面」按钮。如果那里显示的代码和终端里的一样，请点 Allow。如果 Chrome 说页面被屏蔽，说明文件夹还没有加载：请先加载，再按一次按钮。",
+    thenAllow: "加载文件夹后，请按「扩展的页面」按钮，并在那里点 Allow。",
+    allowOpens: "已加载。接下来 Chrome 会打开扩展自己的页面。如果那里显示的代码和终端里的一样，请点 Allow。如果没有打开，请按下面的按钮。",
     copied: "已复制。如果不能拖：在 chrome://extensions/ 点左上角的「加载未打包的扩展程序」，粘贴路径，选择这个文件夹。",
     optional: "也可以直接关掉这个窗口，安装会用现有的扩展继续。",
     token: "已加载。接下来会自动连接，需要几秒钟。不用复制任何内容。",
     statusPage: "已加载。接下来 Chrome 会打开扩展自己的页面，安装需要它才能连接。不用从里面复制任何内容。如果没有打开，请按下面的按钮。",
-    openStatusPage: "打开扩展自己的页面",
+    openStatusPage: "打开扩展自己的页面", allowPage: "扩展的页面",
     done: "完成。不用复制任何内容，这个窗口会自动关闭。",
     pageTitle: "打开 Chrome 的扩展页",
     pageHelp: "点击地址栏，粘贴这个地址，然后回车：",
@@ -227,11 +244,14 @@ export const ONBOARD_TEXT = {
     notOn: "読み込まれていません：デベロッパー モードがオフです。ファイルの一覧が表示されたら、前のページに戻り、オンにしてから、もう一度ドラッグしてください。",
     pageFailed: `ページが開きませんでした。Chrome のアドレスバーに貼り付けて Enter を押してください：${PAGE}`,
     cannotSee: "いまは Chrome の設定を読めないため、チェックが付きません。どちらの手順もそのまま進められます。",
+    allow: "Chrome のフォルダーを読む権限がないため、チェックが付きません。両方の手順のあと、「拡張機能のページ」ボタンを押してください。ターミナルと同じコードが表示されたら、そこで Allow を押してください。ページがブロックされたら、フォルダーがまだ読み込まれていません。読み込んでから、もう一度ボタンを押してください。",
+    thenAllow: "フォルダーを読み込んだら、「拡張機能のページ」ボタンを押し、そこで Allow を押してください。",
+    allowOpens: "読み込まれました。次に、拡張機能のページが Chrome で開きます。ターミナルと同じコードが表示されたら、Allow を押してください。開かないときは、下のボタンを押してください。",
     copied: "コピーしました。ドラッグできないときは、chrome://extensions/ で「パッケージ化されていない拡張機能を読み込む」を押し、パスを貼り付けてフォルダーを選んでください。",
     optional: "このウィンドウを閉じてもかまいません。セットアップは今の拡張機能で続きます。",
     token: "読み込まれました。このあと自動で接続します。数秒かかります。何もコピーする必要はありません。",
     statusPage: "読み込まれました。次に、接続に必要な拡張機能のページが Chrome で開きます。そこから何もコピーする必要はありません。開かないときは、下のボタンを押してください。",
-    openStatusPage: "拡張機能のページを開く",
+    openStatusPage: "拡張機能のページを開く", allowPage: "拡張機能のページ",
     done: "完了しました。何もコピーする必要はありません。このウィンドウは自動で閉じます。",
     pageTitle: "Chrome の拡張機能ページを開く",
     pageHelp: "アドレスバーをクリックし、このアドレスを貼り付けて Enter を押してください：",
@@ -317,23 +337,28 @@ export function buildOpenPageHtml(id: string, lang: Lang): string {
 </html>`;
 }
 
+/** The status page, also with a request for its token (token-handover.ts). */
+const EXTENSION_PAGE = new RegExp(`^${STATUS_PAGE.replaceAll(".", "\\.")}(\\?setup=\\d{1,5}\\.[\\w-]{43})?$`);
+
 /**
  * What Chrome is started with, to open `url` in a window of this profile. Throws when it has no such profile: Chrome would make
- * a new one. No chrome:// address: Chrome drops those from its command line, and shows an empty tab on Windows.
+ * a new one. `isKnown`: it has it, although setup may not look. No chrome:// address: Chrome drops those from its command line,
+ * and shows an empty tab on Windows.
  */
-export function chromePageArguments(userDataDir: string, profileDir: string, url: string): string[] {
-  if (!/^[^\\/:*?"<>|]+$/.test(profileDir) || /^\.+$/.test(profileDir) || !existsSync(join(userDataDir, profileDir))) throw new Error(`Chrome has no profile folder "${profileDir}"`);
-  if (url === STATUS_PAGE) return [`--profile-directory=${profileDir}`, url];
+export function chromePageArguments(userDataDir: string, profileDir: string, url: string, isKnown = false): string[] {
+  const isName = /^[^\\/:*?"<>|]+$/.test(profileDir) && !/^\.+$/.test(profileDir), folder = isName ? pathState(join(userDataDir, profileDir)) : "missing";
+  if (folder === "missing" || (folder === "blocked" && !isKnown)) throw new Error(`Chrome has no profile folder "${profileDir}"${folder === "blocked" ? " that setup knows of" : ""}`);
+  if (EXTENSION_PAGE.test(url)) return [`--profile-directory=${profileDir}`, url];
   if (!/^http:\/\/127\.0\.0\.1:\d+\/[\w/-]+$/.test(url)) throw new Error("Not a page of this setup");
   return [`--profile-directory=${profileDir}`, "--new-window", url];
 }
 
 /**
  * Opens a page in Chrome, or says where to open it. Over SSH on Windows (session 0), Chrome would start on nobody's screen, and find
- * the profile in use.
+ * the profile in use. `remote`: this computer's name, when setup must not start Chrome for another reason.
  */
-export async function openAtScreen(o: { sessionId: number | undefined; profile: string; address: string; open: () => unknown; say: (text: string) => void }): Promise<void> {
-  if (o.sessionId === 0) o.say(`At the screen of this computer, open this in Chrome, in the profile ${o.profile}: ${o.address}`);
+export async function openAtScreen(o: { sessionId: number | undefined; remote?: string; profile: string; address: string; open: () => unknown; say: (text: string) => void }): Promise<void> {
+  if (o.sessionId === 0 || o.remote) o.say(`At the screen of ${o.remote ?? "this computer"}, open this in Chrome, in the profile ${o.profile}: ${o.address}`);
   else await o.open();
 }
 
@@ -378,7 +403,7 @@ export type WindowState = {
   buttons: { id: "openPage" | "copyPath" | "isOn" | "statusPage"; text: string }[];
   /** Opened when the window comes up, and with the button. `id` is in its title. */
   page?: OpenPage;
-  /** STATUS_PAGE, when the token is late: opened once as soon as it is here, and with its button. */
+  /** STATUS_PAGE, when the token is late: opened once as soon as it is here, and with its button. Beside `page`, only with the button. */
   statusPage?: Omit<OpenPage, "id">;
   /** Set at the end: the window closes after this many seconds, and deletes its folder. */
   close?: number;
@@ -506,6 +531,8 @@ const SLOW_MS = 60_000;
 const SAVED_MS = 12_000;
 /** For how long the last look counts while Chrome is writing its files. */
 const REREAD_MS = 5_000;
+/** For how long the window says what to do with the copied path when nothing can be ticked. */
+const COPIED_MS = 60_000;
 /** For how long an optional window stays when nobody does anything. */
 const PATIENCE_MS = 3 * 60_000;
 
@@ -524,6 +551,11 @@ export type Onboarding = {
   /** Whether setup has the extension's token. Until then the window stays, and opens `statusPage` when it is late. */
   hasToken?: () => boolean;
   statusPage?: Omit<OpenPage, "id">;
+  /**
+   * Setup may not read Chrome's folder: the window gets a button for the page on which the person allows setup to have the token.
+   * `page`: the one to open now, or none when setup takes no more of them. `onOpen`: the window opens it.
+   */
+  allow?: { page: () => Omit<OpenPage, "id"> | undefined; onOpen: () => void };
   /** Each new step, for the terminal. */
   say?: (text: string) => void;
   log?: SetupLog;
@@ -547,7 +579,7 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
   const start = now();
   let beat = 0, lang: Lang | null = null, isShown = false, said = "";
   let isPageOpen = !o.page, pageProblem: "pageFailed" | "notAllowed" | undefined, saysItIsOn = false, isClosed = false;
-  let hasCopied = false, lastStep: Step | undefined, lastMove = start;
+  let hasCopied = false, copiedAt = 0, lastStep: Step | undefined, lastMove = start;
   const isTokenLate = tokenWait(now);
   let droppedAt: number | undefined, nothingCame: "notLoaded" | "notOn" | "reload" | undefined;
   let seen = o.facts(), seenAt = start;
@@ -576,18 +608,25 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       }
       else if (event.event === "dragged" && event.effect !== "None") { droppedAt = now(); nothingCame = pageProblem = undefined; hasCopied = false; }
       else if (event.event === "button" && event.id === "isOn") { saysItIsOn = true; nothingCame = undefined; hasCopied = false; }
-      else if (event.event === "button" && event.id === "copyPath") hasCopied = true;
+      else if (event.event === "button" && event.id === "copyPath") {
+        hasCopied = true;
+        copiedAt = now();
+        if (o.allow && !seen.isReadable) pageProblem = undefined; // it is for that page, so the person is there
+      }
       else if (event.event === "button" && event.id === "openPage") hasCopied = false;
+      else if (event.event === "button" && event.id === "statusPage") o.allow?.onOpen();
       else if (event.event === "closed") isClosed = true;
       else if (event.event === "failed") { why = typeof event.why === "string" ? event.why.split("\n")[0]!.slice(0, 300) : undefined; isClosed = hasFailed = true; }
     }
+    // No tick tells that it worked, so what comes next has to be said again.
+    if (o.allow && now() - copiedAt > COPIED_MS) hasCopied = false;
     if (isGone && !isClosed) o.log?.write(`window: process ${pid} ended without a word`);
     const looked = o.facts();
     if (looked.isReadable) first ??= looked.loadedAt;
     if (looked.isReadable || now() - seenAt > REREAD_MS) { seen = looked; if (looked.isReadable) seenAt = now(); }
     if (droppedAt !== undefined && now() - droppedAt > SAVED_MS) {
       droppedAt = undefined;
-      nothingCame = seen.devMode === false ? "notOn" : "notLoaded";
+      if (!o.allow || seen.isReadable) nothingCame = seen.devMode === false ? "notOn" : "notLoaded";
       saysItIsOn = false;
     }
     if (seen.devMode) {
@@ -595,19 +634,24 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       // A drop that the page doesn't take leaves it counting: until it is loaded again, it takes no other one (DragWrapper in Chrome).
       if (nothingCame === "notOn") nothingCame = "reload";
     }
-    const facts: Facts = { ...seen, isPageOpen, saysItIsOn, hasToken: o.hasToken?.(), isOld: o.again && !(seen.loadedAt !== first && !Number.isNaN(seen.loadedAt)) };
+    const facts: Facts = { ...seen, isPageOpen, saysItIsOn, hasToken: o.hasToken?.(), isBlocked: !!o.allow, isOld: o.again && !(seen.loadedAt !== first && !Number.isNaN(seen.loadedAt)) };
     let step = nextStep(facts);
     if (isTokenLate(step === "token" ? EXTENSION_ID : undefined)) step = nextStep({ ...facts, isTokenLate: true });
+    if (step === "allow" && step !== lastStep) o.allow?.onOpen();
     if (step !== lastStep) { lastStep = step; lastMove = now(); o.log?.write(`step: ${step}`); }
 
-    const text = textFor(lang ?? "en", o.platform), isDone = step === "done", isWaiting = step === "token" || step === "statusPage", isLoaded = isDone || isWaiting;
+    const text = textFor(lang ?? "en", o.platform), isDone = step === "done", isWaiting = step === "token" || step === "statusPage" || step === "allow", isLoaded = isDone || isWaiting;
+    const isUnseen = !!o.allow && step === "cannotSee", allowPage = isUnseen || step === "allow" ? o.allow?.page() : undefined;
+    const ownPage = step === "statusPage" ? o.statusPage : allowPage;
+    // Nothing else tells what comes after this: no step gets ticked.
+    const withAllow = (what: string) => isUnseen ? `${what}\n${text.thenAllow}` : what;
     const load = step === "otherFolder" ? text.otherFolder(shortPath(seen.path!)) : text[step === "switchOn" || step === "dragAgain" ? step : o.again ? "dragAgain" : "drag"];
     const note = isDone ? { text: text.done, kind: "good" as const }
-      : isWaiting ? { text: text[step as "token" | "statusPage"], kind: "info" as const }
-      : hasCopied ? { text: text.copied, kind: "info" as const }
-      : pageProblem ? { text: text[pageProblem], kind: "bad" as const }
+      : isWaiting ? { text: text[step === "allow" ? "allowOpens" : step as "token" | "statusPage"], kind: "info" as const }
+      : hasCopied ? { text: withAllow(text.copied), kind: "info" as const }
+      : pageProblem ? { text: withAllow(text[pageProblem]), kind: "bad" as const }
       : nothingCame ? { text: text[nothingCame], kind: "bad" as const }
-      : { text: step === "openPage" ? text.opening : step === "cannotSee" ? text.cannotSee : o.optional ? `${text.waiting}\n${text.optional}` : text.waiting, kind: "info" as const };
+      : { text: step === "openPage" ? text.opening : step === "cannotSee" ? text[isUnseen ? "allow" : "cannotSee"] : o.optional ? `${text.waiting}\n${text.optional}` : text.waiting, kind: "info" as const };
     const state: WindowState = {
       beat: ++beat, lang, title: text.title, profile: text.profile(o.profile),
       steps: [
@@ -616,12 +660,13 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       ],
       drag: { path: o.folder, label: "extension", hint: text.dragHere },
       note,
-      buttons: isWaiting ? (step === "statusPage" && o.statusPage ? [{ id: "statusPage", text: text.openStatusPage }] : []) : [
+      buttons: isWaiting ? (ownPage ? [{ id: "statusPage", text: step === "allow" ? text.allowPage : text.openStatusPage }] : []) : [
         ...(o.page ? [{ id: "openPage" as const, text: text.openPage }] : []),
         { id: "copyPath", text: text.copyPath },
         ...(step === "developerMode" ? [{ id: "isOn" as const, text: text.isOn }] : []),
+        ...(allowPage ? [{ id: "statusPage" as const, text: text.allowPage }] : []),
       ],
-      ...(isWaiting ? (step === "statusPage" ? { statusPage: o.statusPage } : {}) : o.page ? { page: o.page } : {}),
+      ...(isWaiting ? (ownPage ? { statusPage: ownPage } : {}) : { ...(o.page ? { page: o.page } : {}), ...(allowPage ? { statusPage: allowPage } : {}) }),
     };
     const isOver = isDone || !!o.signal?.aborted;
     if (isClosed || isGone || (!isShown && (isOver || now() - start > (pid === undefined ? SHOWN_MS : SLOW_MS)))) {
@@ -638,7 +683,7 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
     // Over SSH, somebody may read it out to the person at the screen.
     if (isShown && step !== "openPage" && step !== said) {
       said = step;
-      say((step === "otherFolder" ? en.otherFolder(seen.path!) : en[step]).replace(/^\d\. /, ""));
+      say((step === "otherFolder" ? en.otherFolder(seen.path!) : en[isUnseen ? "allow" : step === "allow" ? "allowOpens" : step]).replace(/^\d\. /, ""));
     }
   }
 }

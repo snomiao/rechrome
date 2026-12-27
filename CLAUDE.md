@@ -354,6 +354,26 @@ How a profile gets its auth token and extension, and the platform constraints be
   - `scripts/guide-e2e-mac.ts` goes through a whole setup with a real mouse on GitHub's Macs, macOS's question about Automation included
     (it uses the default profile: never here). Command has to be let go with a key event of its own there: with Command held, a drag
     means "move", which the window refuses, and the drop has no effect.
+- **Setup without access to Chrome's folder** (`chromeAccess`, `getTokenFromPage`, `token-handover.ts`): a page of the extension sends the
+  token after a click on Allow (`setupRequest.ts`, `setupCard.tsx` in the fork). Where setup can read the folder, nothing of this runs. Easy to break:
+  - "Refused" is not "missing": go by the error's code (`pathState`), never by `existsSync`, which says false for both. Chrome makes a new profile
+    for a folder that it doesn't have, so a folder that can't be seen has to be registered, or come with its whole path from `chrome://version`.
+  - The address is in `ps` and the history: only a port and a hash go in there. The hash covers setup's key and both names, or a program could vary
+    them until its page shows the terminal's code. The page refuses names that aren't clean, and never cuts them.
+  - One key pair for one page. Whoever knows setup's key finds a second page key with a wanted code in seconds. So another page, also a
+    reload, ends the pair, and setup goes on at a new address, at most 5 times.
+  - The page can't tell which profile it is in, so say what it was asked for, not what it is. A token of another profile only shows as
+    "Extension connection timeout" (`mayBeWrongToken`): then a new hand-over. Save nothing before the connection check.
+  - Nothing can be ticked, so `runOnboarding` with `allow` tells nobody that a drop did nothing, and is done with the token alone. The page
+    comes only with the button: the folder may not be loaded yet. `guide.ps1` has no such button, so on Windows the browser's guide does it.
+    The browser's guide has the button too (`asks` in `buildSetupHtml`), and without a terminal nothing else opens the page.
+    Where only `Local State` can't be read, the load can be seen, and the window then opens the page by itself (step "allow").
+  - The person may open the address in a session's tab. So the extension's worker refuses every client on its status page: input, pictures,
+    reading and scripts (`isForPersons` in the fork's `protocolHandlers.ts`), and for an older worker the daemon does it for scoped listeners
+    and shares (`usesPersonsPage`). The worker must not let an answer wait for that check, or events overtake it. It refuses a script with an
+    error of the script: after any other error, Playwright tries again until its time is up.
+  - `token-handover.ts` here and the page in the fork have to change together: the test "Allow in the extension's page" in
+    `session-tabs.browser.test.ts` has both. The rest is in `setup-access.test.ts`: a whole setup, in which no program is started.
 - **`rech provision-profile <name> --experimental`** is the only fully-automated path: it runs on
   **Chromium / Chrome for Testing** (which still honors `--load-extension`), launches headless with
   `--load-extension`, seeds the token into `localStorage` over CDP (`provisionExtensionToken`), and

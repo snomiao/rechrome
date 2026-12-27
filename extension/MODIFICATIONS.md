@@ -26,9 +26,12 @@ Modified by rechrome contributors:
 - `src/background.ts`, `src/connectedTabGroup.ts`, `src/pendingConnection.ts`,
   `src/relayConnection.ts`: concurrent clients, client tab groups, shorter titles,
   recovery from stalled relay connections, whose tab is whose, and why a connection ends.
-- `src/protocolHandlers.ts`: says when the client opens or closes a tab.
+- `src/protocolHandlers.ts`: says when the client opens or closes a tab, and keeps clients out of the
+  status page, which has the token.
 - `src/ui/authToken.tsx`: tells the worker about a new token. What makes tokens moved to
   `src/ui/token.ts`.
+- `src/ui/setupRequest.ts`, `src/ui/setupCard.tsx` (added), `src/ui/status.tsx`,
+  `src/ui/connect.css`: `rech setup` asks for the token, and gets it after a click on Allow.
 - `src/ui/connect.tsx`: client name forwarding on token-bypass connections and
   recovery from a stalled extension service worker.
 - `vite.config.mts`, `vite.sw.config.mts`: ship licensing documents and retain
