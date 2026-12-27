@@ -1,5 +1,54 @@
 {
-  "tag": "",
-  "source": "",
-  "files": {}
+  "tag": "desktop-2.1-9cefbc2",
+  "source": "be04d46441f8d6a94075db005f83464f255b69b567896475c13a9dcf7cabf949",
+  "files": {
+    "darwin-arm64": {
+      "rechrome-tray": {
+        "asset": "rechrome-tray-darwin-arm64.gz",
+        "sha256": "a9f39b8b88c253e35a6ed50dda63081ce8252cba62129be37b95c774aa4f736a",
+        "size": 461714
+      },
+      "rechrome-settings": {
+        "asset": "rechrome-settings-darwin-arm64.gz",
+        "sha256": "0119a3dfe2a5a2a990288fa36e224af76ae88884390ebb1de6c90bec6cffaa3c",
+        "size": 1941357
+      }
+    },
+    "darwin-x64": {
+      "rechrome-tray": {
+        "asset": "rechrome-tray-darwin-x64.gz",
+        "sha256": "785eb657330e8919350576ee9e833914d78e246a4361f218fc6059c06f380450",
+        "size": 510128
+      },
+      "rechrome-settings": {
+        "asset": "rechrome-settings-darwin-x64.gz",
+        "sha256": "5f2fa2dc01c6ee4f8528e85bffd19a1f43bdad94b727fe24a4e124ecfe6950d2",
+        "size": 2082689
+      }
+    },
+    "win32-x64": {
+      "rechrome-tray": {
+        "asset": "rechrome-tray-win32-x64.exe.gz",
+        "sha256": "14690dd302c7cd31d91abaa970f637616e579218837ef3f714538c111fb533be",
+        "size": 304429
+      },
+      "rechrome-settings": {
+        "asset": "rechrome-settings-win32-x64.exe.gz",
+        "sha256": "ec7b6e9a8f18d4e5d476f58abade9a5ff7a7ae011b200b91e88e1c5e5c8ebb28",
+        "size": 2215900
+      }
+    },
+    "win32-arm64": {
+      "rechrome-tray": {
+        "asset": "rechrome-tray-win32-arm64.exe.gz",
+        "sha256": "c3d689e219b5e4dd1a00161cdd7e60880ed90b703111a3b9aeb557263951c658",
+        "size": 289696
+      },
+      "rechrome-settings": {
+        "asset": "rechrome-settings-win32-arm64.exe.gz",
+        "sha256": "cec14ca190064460c685f4722efb7af5ba16c16782a22230d5a60cdc6be94516",
+        "size": 2112247
+      }
+    }
+  }
 }
