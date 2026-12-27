@@ -1,0 +1,42 @@
+# The window of `rech setup` on Windows, used by nobody but a script with a real mouse: see ci/guide-e2e.ps1.
+# Runs only on a temporary branch, on a disposable computer: it uses Chrome's default profile there.
+name: guide-e2e
+on:
+  push:
+    branches: ['ci/guide-e2e*']
+permissions:
+  contents: read
+concurrency:
+  group: guide-e2e-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    # Bash is Git's here. Without this, vendor-cli.sh could get the one of WSL, which has no system installed.
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bun install --frozen-lockfile
+      - name: Prepare the pinned Playwright client
+        run: bash scripts/vendor-cli.sh
+      # As in the README. By npm, because Bun doesn't run the script that fetches its program. If it doesn't run, setup asks, and the test says yes.
+      - name: Install the process manager
+        run: npm i -g oxmgr && oxmgr --version || echo "oxmgr doesn't run here"
+      - name: Go through the setup as a person would
+        timeout-minutes: 16
+        shell: cmd
+        run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File ci\guide-e2e.ps1 -Out "%GITHUB_WORKSPACE%\guide-e2e-out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guide-e2e
+          path: guide-e2e-out
+          retention-days: 3
+          if-no-files-found: warn
