@@ -10,10 +10,13 @@ import type { AdminConnection } from "../../admin-client";
 
 export type Exposure = { level: number; label: string; detail: string };
 export type Profile = { key: string; dir: string; name: string; email: string; managed: boolean; registered: boolean };
-export type Flags = { uploads: boolean; eval: boolean; readSecrets: boolean; readCookies: boolean; readHeaders: boolean };
+export type Flags = { uploads: boolean; eval: boolean; readSecrets: boolean; readCookies: boolean; readHeaders: boolean; keepDownloads?: boolean };
+export type UploadLimits = { contentTypes: string[] | null; maxBytes: number | null; hostDirs: string[] };
 export type HttpListener = {
   name: string; host: string; port: number; prefix: string; publicUrl: string | null; address: string; management: boolean;
   profiles: string[]; flags: Flags; exposure: Exposure;
+  /** Older daemons don't send it. */
+  uploadLimits?: UploadLimits;
 };
 export type RtcListener = { name: string; signal: string; builtin: boolean; ice: string[] };
 export type Device = { id: string; name: string; approved: boolean; addedAt: number; lastSeen: number | null; version?: string | null };
@@ -39,6 +42,8 @@ export type State = {
   host?: string; machine?: string | null; caller?: "local" | "admin";
   /** The protocol the daemon speaks (peer-version.ts); daemons before it don't send it. */
   protocol?: number;
+  /** What the daemon takes from this page (manage-api.ts); older daemons don't send it, and take none of it. */
+  can?: { newNetworks: boolean; hostFolders: boolean; listenerLinks: boolean; connect: boolean; adminSocket: boolean; localDownloads: boolean };
   admin?: { page: string; transports: AdminTransport[]; grants: AdminGrant[] };
 };
 export type Link = { via: string; link: string };

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { commandFirst, commandWordFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs, takeForeground, wantsFile } from "./editor-input.ts";
 import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
-import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
+import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, setUploads, uploadPolicy, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
 import { runAudioStreamCommand } from "./audio-stream-client.ts";
@@ -3934,11 +3934,17 @@ function printTable(rows: string[][]): void {
   for (const r of rows) console.log(r.map((c, i) => (c ?? "").padEnd(widths[i])).join("  ").trimEnd());
 }
 
+/** What differs from the default: uploads off, or host folders open to them. Folders that wait for `--uploads` count too. */
+function uploadGrant(l: Listener): string | false {
+  const dirs = uploadPolicy(l).hostDirs?.join(", ");
+  return l.uploads === false ? `no-uploads${dirs ? ` (--uploads opens ${dirs})` : ""}` : !!dirs && `host-uploads (${dirs})`;
+}
+
 async function listListeners(): Promise<void> {
   const config = await requireListeners();
   const rows = [["NAME", "ADDRESS", "PROFILES", "GRANTS", "PUBLIC URL"]];
   for (const l of config.listeners) {
-    const grants = l.profiles === "*" ? "full (local)" : [l.eval && "page-eval", l.readSecrets && "read-secrets", l.readCookies && "read-cookies", l.readHeaders && "read-headers", l.uploads === false && "no-uploads", l.keepDownloads && "keep-downloads"].filter(Boolean).join(", ") || "-";
+    const grants = l.profiles === "*" ? "full (local)" : [l.eval && "page-eval", l.readSecrets && "read-secrets", l.readCookies && "read-cookies", l.readHeaders && "read-headers", uploadGrant(l), l.keepDownloads && "keep-downloads"].filter(Boolean).join(", ") || "-";
     rows.push([l.name, `${listenerAddress(l)}${normalizePrefix(l.prefix)}`, l.profiles === "*" ? "(all — local management)" : l.profiles.join(", "), grants, l.publicUrl ?? "-"]);
   }
   printTable(rows);
@@ -4104,25 +4110,21 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
   if (opts.publicUrl !== undefined || opts.clearPublicUrl) listener = setPublicUrl(config, name, opts.clearPublicUrl ? null : opts.publicUrl ?? null);
   if (opts.uploads !== undefined) {
     if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: uploads are always on there.`);
-    // {} = the defaults (any file type the link holder sends, no size cap); hand-tuned limits stay.
-    if (opts.uploads) listener.uploads = listener.uploads || {}; else listener.uploads = false;
+    // {} = the defaults (any file type the link holder sends, no size cap); limits that were set stay.
+    setUploads(listener, opts.uploads);
   }
-  if (opts.hostUploadDirs?.length || opts.noHostUploads) {
-    if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener; host-path uploads are set on shared listeners.`);
-    if (listener.uploads === false) throw new Error(`Uploads are off on "${name}"; turn them on first: rech listener set ${name} --uploads`);
-    const policy = listener.uploads ?? {};
+  const hostUploads = !!opts.hostUploadDirs?.length || !!opts.noHostUploads, uploadLimits = opts.uploadTypes !== undefined || opts.uploadMaxBytes !== undefined;
+  if (hostUploads && listener.profiles === "*") throw new Error(`"${name}" is the local management listener; host-path uploads are set on shared listeners.`);
+  if (uploadLimits && listener.profiles === "*") throw new Error(`"${name}" is the local management listener: its uploads take any file type at any size.`);
+  if (hostUploads || uploadLimits) {
+    // Also while uploads are off: the limits then wait until they are on.
+    const policy = { ...uploadPolicy(listener) };
     if (opts.noHostUploads) delete policy.hostDirs;
-    else policy.hostDirs = [...new Set([...(policy.hostDirs ?? []), ...opts.hostUploadDirs!.map(d => realpathSync(resolve(d)))])];
-    listener.uploads = policy;
-  }
-  if (opts.uploadTypes !== undefined || opts.uploadMaxBytes !== undefined) {
-    if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: its uploads take any file type at any size.`);
-    if (listener.uploads === false) throw new Error(`Uploads are off on "${name}"; turn them on first: rech listener set ${name} --uploads`);
-    const policy = listener.uploads ?? {};
+    else if (hostUploads) policy.hostDirs = [...new Set([...(policy.hostDirs ?? []), ...opts.hostUploadDirs!.map(d => realpathSync(resolve(d)))])];
     if (opts.uploadTypes === null) delete policy.contentTypes; else if (opts.uploadTypes) policy.contentTypes = opts.uploadTypes;
     if (opts.uploadMaxBytes === null) delete policy.maxBytes; else if (opts.uploadMaxBytes !== undefined) policy.maxBytes = opts.uploadMaxBytes;
     validateUploadPolicy(policy);
-    listener.uploads = policy;
+    setUploads(listener, listener.uploads !== false, policy);
   }
   if (opts.readSecrets !== undefined) {
     if (listener.profiles === "*") throw new Error(`"${name}" is the local management listener: read-secret is always available there.`);
@@ -4148,12 +4150,15 @@ async function setListener(name: string, opts: { publicUrl?: string; clearPublic
   if (opts.readSecrets !== undefined) console.log(opts.readSecrets ? `${name}: read-secret on. Anyone with this link can copy the value of any field (saved passwords included) on any site its profiles have open; --allow-domain only checks the site the caller names. Each read is logged without the value` : `${name}: read-secret off`);
   if (opts.readHeaders !== undefined) console.log(opts.readHeaders ? `${name}: read-headers on. Anyone with this link can capture response status + headers for any site its profiles reach; credential header values (cookie, authorization, tokens) and URL query values are redacted. Each capture is logged without those values` : `${name}: read-headers off`);
   if (opts.publicUrl !== undefined || opts.clearPublicUrl) console.log(listener.publicUrl ? `${name} is reachable at ${listener.publicUrl}` : `${name}: public URL cleared`);
-  if (opts.hostUploadDirs?.length || opts.noHostUploads) {
-    const dirs = (listener.uploads || {}).hostDirs;
-    console.log(dirs?.length ? `${name}: host-path uploads allowed from ${dirs.join(", ")} (rech upload --host <path>; each is logged)` : `${name}: host-path uploads off`);
+  const uploadsOff = listener.uploads === false, policy = uploadPolicy(listener), dirs = policy.hostDirs;
+  // Switching uploads on brings the folders back that were allowed before: say so, also when they are switched off.
+  if (hostUploads || (opts.uploads !== undefined && dirs)) {
+    if (!dirs) console.log(`${name}: host-path uploads off`);
+    else if (uploadsOff) console.log(`${name}: uploads are off; --uploads allows host-path uploads from ${dirs.join(", ")}${opts.uploads === false ? " again" : ""} (--no-host-uploads takes them away)`);
+    else console.log(`${name}: host-path uploads allowed from ${dirs.join(", ")} (rech upload --host <path>; each is logged)`);
   }
-  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; ${describeUploadPolicy(listener.uploads)})` : `${name}: uploads off`);
-  else if (opts.uploadTypes !== undefined || opts.uploadMaxBytes !== undefined) console.log(`${name}: uploads take ${describeUploadPolicy(listener.uploads)}`);
+  if (opts.uploads !== undefined) console.log(opts.uploads ? `${name}: uploads on (rech upload <file>; ${describeUploadPolicy(policy)})` : `${name}: uploads off`);
+  else if (uploadLimits) console.log(uploadsOff ? `${name}: uploads are off; when they are on, they take ${describeUploadPolicy(policy)}` : `${name}: uploads take ${describeUploadPolicy(policy)}`);
 }
 
 const hideKey = (url: string) => url.replace(/([#&?]key=)[^&]*/, "$1…");

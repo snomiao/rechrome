@@ -9,7 +9,8 @@ import { DEFAULT_RTC, DEFAULT_SIGNAL, normalizeSignal } from "./shares.ts";
 
 // eval grants page-context JavaScript only; never host-process run-code or raw CDP.
 // publicUrl: where a reverse proxy (Tailscale Serve, Caddy, nginx, ...) exposes this listener.
-export type Listener = { name: string; host: string; port: number; key: string; profiles: string[] | "*"; prefix?: string; publicUrl?: string; uploads?: UploadPolicy | false; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; eval?: boolean };
+// uploadsWhenOn: the limits of uploads that are switched off (setUploads); it allows nothing by itself.
+export type Listener = { name: string; host: string; port: number; key: string; profiles: string[] | "*"; prefix?: string; publicUrl?: string; uploads?: UploadPolicy | false; uploadsWhenOn?: UploadPolicy; readSecrets?: boolean; readCookies?: boolean; readHeaders?: boolean; keepDownloads?: boolean; eval?: boolean };
 // retiredPorts: ports of removed listeners, newest last. New listeners skip them so a link
 // saved for a removed listener gets "connection refused", not some other listener's answer.
 // rtcListeners: WebRTC transports (a signal server, plus optional STUN/TURN). They live under
@@ -146,6 +147,7 @@ export function validateListeners(value: unknown): ListenerConfig {
     // Uploads are on unless set to false: the client sends file bytes it already has, and the
     // host never reads a path for them.
     if (l.uploads !== undefined && l.uploads !== false) validateUploadPolicy(l.uploads);
+    if (l.uploadsWhenOn !== undefined) validateUploadPolicy(l.uploadsWhenOn);
     if (l.readSecrets !== undefined && typeof l.readSecrets !== "boolean") throw new Error("readSecrets must be true or false");
     if (l.readCookies !== undefined && typeof l.readCookies !== "boolean") throw new Error("readCookies must be true or false");
     if (l.readHeaders !== undefined && typeof l.readHeaders !== "boolean") throw new Error("readHeaders must be true or false");
@@ -269,6 +271,18 @@ export function setPublicUrl(config: ListenerConfig, name: string, publicUrl: st
   if (publicUrl === null) delete listener.publicUrl;
   else listener.publicUrl = normalizePublicUrl(publicUrl);
   return listener;
+}
+
+/** A listener's upload limits, also while its uploads are off. */
+export function uploadPolicy(listener: Pick<Listener, "uploads" | "uploadsWhenOn">): UploadPolicy {
+  return (listener.uploads === false ? listener.uploadsWhenOn : listener.uploads) ?? {};
+}
+
+/** Switch a listener's uploads on or off. The limits stay: switched off, they wait in `uploadsWhenOn`. */
+export function setUploads(listener: Listener, on: boolean, policy: UploadPolicy = uploadPolicy(listener)): void {
+  delete listener.uploadsWhenOn;
+  listener.uploads = on ? policy : false;
+  if (!on && Object.keys(policy).length) listener.uploadsWhenOn = policy;
 }
 
 /** What the resolver needs from a registry entry: which Chrome profile it points at. */

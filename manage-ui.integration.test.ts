@@ -93,6 +93,34 @@ test("the settings API: management listener only, CRUD on shares and transports,
     const sessions = (await (await call("GET", "state")).json()).sessions;
     expect(sessions.some((s: any) => s.name === "ui" && s.profile === "b@example.com")).toBe(true);
 
+    // The command line and the settings switch the same uploads, with the limits either of them set.
+    const cli = async (...args: string[]) => {
+      const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), "listener", "set", "lan", ...args], { cwd: root, env: { ...process.env, HOME: root, USERPROFILE: root }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      return `${await new Response(proc.stdout).text()}${await new Response(proc.stderr).text()}`;
+    };
+    expect((await call("PATCH", "listeners/lan", { uploadLimits: { maxBytes: "2m" } })).status).toBe(200);
+    expect(await cli("--no-uploads")).toContain("uploads off");
+    expect((await (await call("PATCH", "listeners/lan", { uploads: true })).json()).listener.uploadLimits.maxBytes).toBe(2097152);
+    expect((await call("PATCH", "listeners/lan", { uploads: false })).status).toBe(200);
+    expect(await cli("--uploads")).toContain("up to 2097152 bytes each");
+
+    // Another machine's link, saved by a real `rech connect`: a listener's for one project, an invite for all of them.
+    const project = join(root, "project");
+    await mkdir(project);
+    const { links } = await (await call("GET", "listeners/lan/links")).json();
+    const one = await (await call("POST", "connect", { link: links[0].link, folder: project })).json();
+    expect(one.text).toContain("Connected to");
+    expect(one.text).not.toContain(lan.key);
+    expect(await readFile(join(project, ".rechrome", ".env.local"), "utf8")).toContain(lan.key);
+    const invite = await (await call("POST", "shares", { profiles: ["a@example.com"], via: ["lan"], label: "carol" })).json();
+    const all = await (await call("POST", "connect", { link: invite.links[0].link })).json();
+    expect(all.text).toContain('Connected to share "carol"');
+    expect(all.text).not.toContain("shell"); // the daemon's own address isn't taken for one exported there
+    expect(await readFile(join(root, ".rechrome", ".env.local"), "utf8")).toContain("rech1_device_");
+    const used = await call("POST", "connect", { link: invite.links[0].link });
+    expect(used.status).toBe(400);
+    expect((await used.json()).error).toContain("already used");
+
     // No page for browsers: the settings window (ui/src-tauri) holds the key, never a browser tab.
     for (const path of ["/ui/", "/ui", "/ui/index.html"]) expect((await fetch(`${base}${path}`)).status).toBe(404);
   } finally {

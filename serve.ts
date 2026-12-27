@@ -37,6 +37,7 @@ import {
   chooseListenAddress,
   freeListenerPort,
   addRtcListenerTo,
+  listenerLink,
   rechromeVersion,
   openExtensionPage,
   findChromeUserDataDir,
@@ -60,6 +61,17 @@ import { onlyBlankTabs, closeSessionTabs, describeCloseTabs, envDurationMs, exte
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
+
+/** `rech connect` as a command of its own: it ends its process when it is done. The link goes over stdin, never argv. */
+async function connectByCommand(link: string, folder?: string): Promise<{ ok: boolean; text: string }> {
+  // The daemon's own address would count as one exported in a shell, which wins over what is saved.
+  const { RECHROME_URL: _own, RECH_CONNECT_URL: _link, ...env } = process.env;
+  const proc = Bun.spawn([process.execPath, Bun.main, "connect", folder ? "--project" : "--global", "-"], {
+    cwd: folder ?? HOME, env, stdin: new Blob([link]), stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 90_000,
+  });
+  const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  return { ok: code === 0, text: `${out}${err}`.trim() || (code === 0 ? "Connected." : "rech connect didn't finish.") };
+}
 
 // The name of a session's tab group in Chrome while no other session of its project is open. That is the name somebody gave the
 // session (`--isolate=login`, `-s=login`), else the project it works for:
@@ -1286,6 +1298,8 @@ export async function serve() {
     outputDir: workDir,
     chromeAccessProblem: () => chromeAccessProblem,
     reloadShares: () => reloadShares(),
+    listenerLink,
+    connect: (link, folder) => connectByCommand(link, folder),
   });
 
   // Who is using this daemon now, for a restart at a moment when nobody is.

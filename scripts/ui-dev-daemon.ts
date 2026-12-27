@@ -17,6 +17,7 @@ const repo = join(import.meta.dir, "..");
 const home = mkdtempSync(join(tmpdir(), "rech-ui-dev-"));
 const rech = join(home, ".rechrome");
 mkdirSync(rech, { recursive: true });
+mkdirSync(join(home, "Shared"));
 
 const freePort = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") }); const p = s.port!; s.stop(true); return p; };
 const key = () => crypto.getRandomValues(new Uint8Array(18)).reduce((s, b) => s + b.toString(16).padStart(2, "0"), "");
@@ -31,7 +32,7 @@ writeFileSync(join(rech, "listeners.json"), JSON.stringify({
   version: 1,
   listeners: [
     management,
-    { name: "office-lan", host: "127.0.0.1", port: lanPort, key: key(), profiles: ["work@example.com"], prefix: "/" },
+    { name: "office-lan", host: "127.0.0.1", port: lanPort, key: key(), profiles: ["work@example.com"], prefix: "/", uploads: { contentTypes: ["image/*", "application/pdf"], maxBytes: 25 * 1024 ** 2, hostDirs: [join(home, "Shared")] } },
     { name: "proxied", host: "127.0.0.1", port: proxyPort, key: key(), profiles: ["home@example.com"], prefix: "/rechrome/", publicUrl: "https://host.example.ts.net/rechrome/", eval: true },
   ],
 }, null, 2), { mode: 0o600 });

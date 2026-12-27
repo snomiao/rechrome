@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Exposure } from "./api";
+import { typedTime } from "./forms";
 import { isOlder } from "../../peer-version";
 
 export function Button(props: { onClick?: () => unknown; children: ReactNode; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; title?: string }) {
@@ -16,7 +17,7 @@ export function Button(props: { onClick?: () => unknown; children: ReactNode; ki
 }
 
 /** A destructive action: the first click arms it, the second (within 4 s) does it. */
-export function ConfirmButton(props: { onConfirm: () => Promise<void> | void; children: ReactNode; confirm?: string; title?: string }) {
+export function ConfirmButton(props: { onConfirm: () => unknown; children: ReactNode; confirm?: string; title?: string }) {
   const [armed, setArmed] = useState(false);
   return armed
     ? <Button kind="danger" title={props.title} onClick={async () => { setArmed(false); await props.onConfirm(); }}>{props.confirm ?? "Confirm"}</Button>
@@ -104,5 +105,55 @@ export function Picker({ options, value, onChange, render }: { options: string[]
         </label>
       ))}
     </div>
+  );
+}
+
+/** A field with several controls: a group, since a <label> belongs to one. */
+export function Group({ label, children, hint }: { label: string; children: ReactNode; hint?: ReactNode }) {
+  return <div className="field" role="group" aria-label={label}><span className="label">{label}</span>{children}{hint && <span className="hint">{hint}</span>}</div>;
+}
+
+/** Options that few need. */
+export function More({ children, label = "More" }: { children: ReactNode; label?: string }) {
+  return <details className="more"><summary>{label}</summary><div className="more-body">{children}</div></details>;
+}
+
+/** A length of time: one of the usual ones, or any other as the command line takes it. null: Other… is chosen and nothing typed. */
+export function Duration({ label, value, onChange, options }: { label: string; value: string | null; onChange: (v: string | null) => void; options: readonly (readonly [string, string])[] }) {
+  const [own, setOwn] = useState(false);
+  return (
+    <Group label={label}>
+      <div className="duration">
+        <select aria-label={label} value={own ? "own" : value ?? ""} onChange={e => { const other = e.target.value === "own"; setOwn(other); onChange(other ? null : e.target.value); }}>
+          {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+          <option value="own">Other…</option>
+        </select>
+        {own && <input autoFocus required aria-label={`${label}: other`} value={value ?? ""} onChange={e => onChange(typedTime(e.target.value))} placeholder="36h, 10d or 2w" />}
+      </div>
+    </Group>
+  );
+}
+
+/** Said wherever the built-in signal server is used, as the command line does (DEFAULT_RTC_NOTE in listeners.ts). */
+export const PUBLIC_SIGNAL_NOTE = "Free public server for trying it out, may be slow or down. You can run your own.";
+
+/** Files of the machine that devices can take, on everything that gives access to them. */
+export function FolderNote({ folders }: { folders: string[] }) {
+  return folders.length ? <p className="folders">Devices can also take files out of these folders of this computer: <span className="mono">{folders.join(", ")}</span></p> : null;
+}
+
+/** Several values of one kind, a line each. `locked`: they can only be removed. */
+export function Lines({ label, value, onChange, add, placeholder, hint, secret, locked }: { label: string; value: string[]; onChange: (v: string[]) => void; add: string; placeholder?: string; hint?: ReactNode; secret?: boolean; locked?: boolean }) {
+  return (
+    <Group label={label} hint={hint}>
+      {value.map((line, i) => (
+        <div key={i} className="line">
+          <input aria-label={`${label} ${i + 1}`} type={secret ? "password" : "text"} autoComplete="off" spellCheck={false} readOnly={locked} value={line} placeholder={placeholder}
+            onChange={e => onChange(value.map((x, j) => j === i ? e.target.value : x))} />
+          <Button kind="ghost" onClick={() => onChange(value.filter((_, j) => j !== i))}>Remove</Button>
+        </div>
+      ))}
+      {!locked && <div><Button kind="ghost" onClick={() => onChange([...value, ""])}>{add}</Button></div>}
+    </Group>
   );
 }

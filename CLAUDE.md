@@ -254,7 +254,9 @@ invite + devices. Sessions stay playwright-cli `-s=` sessions, namespaced per sh
   are loopback or Tailscale only (`adminHttpProblem`; the bearer is replayable in cleartext). CORS
   allows `https://rechrome.pages.dev`, loopback pages and `admin.json` `origins`. The page redeems
   a link only after a click, and replaces a stored key only for the same `admin.json` `machine`
-  id. Never route an admin token through a listener or a share room. Build the page with
+  id. Never route an admin token through a listener or a share room. What opens this
+  computer's files or hands out a key stays local (`localOnly` in `manage-api.ts`; a share made with an admin key still reaches folders that are open already), and `can` in the state tells the page. The page is
+  often newer than the daemon: hide what `can` doesn't name. A new sharing option of the CLI needs a field: `manage-options.test.ts`. Build the page with
   `NODE_ENV=production` (bun test sets `test`, which changes the bundle).
 - **WebRTC = the same HTTP API over an e2e-sealed DataChannel** (`webrtc.ts`, `e2e.ts`, ported
   from agent-yes). serve's `handle()` serves both sockets and WebRTC; never add a route that
