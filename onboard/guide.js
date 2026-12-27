@@ -262,8 +262,11 @@ function showWindow(folder, setup, mode) {
       if (id === 'openPage') opener.open(current); else if (id === 'statusPage') openStatusPage();
     };
     // Its methods are called by macOS. NSDraggingSource can't be named among the protocols, and it works without.
+    // Objective-C's BOOL is a bool on Apple's processors and a char on Intel's. With the wrong one macOS refuses the class, so ask it.
+    const isBool = ObjC.unwrap($.NSString.stringWithUTF8String($.NSView.instanceMethodSignatureForSelector('acceptsFirstMouse:').methodReturnType)) === 'B';
+    const acceptsFirstMouse = { types: [isBool ? 'bool' : 'char', ['id']], implementation: () => isBool ? true : 1 };
     ObjC.registerSubclass({ name: 'RechromeGuideFolder', superclass: 'NSView', methods: {
-      'acceptsFirstMouse:': { types: ['bool', ['id']], implementation: () => true },
+      'acceptsFirstMouse:': acceptsFirstMouse,
       'mouseDown:': { types: ['void', ['id']], implementation: function (event) {
         try {
           if (clean(current.drag.path) !== extension) return;
@@ -292,7 +295,7 @@ function showWindow(folder, setup, mode) {
       } },
     } });
     // The first click counts, although this program is never the active one.
-    ObjC.registerSubclass({ name: 'RechromeGuideButton', superclass: 'NSButton', methods: { 'acceptsFirstMouse:': { types: ['bool', ['id']], implementation: () => true } } });
+    ObjC.registerSubclass({ name: 'RechromeGuideButton', superclass: 'NSButton', methods: { 'acceptsFirstMouse:': acceptsFirstMouse } });
 
     // ---------- drawing: all places are from the top left ----------
 

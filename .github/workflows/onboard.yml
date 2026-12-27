@@ -25,9 +25,14 @@ jobs:
       # These tests import nothing from node_modules.
       - run: bun test ./onboard.test.ts ./windows-session.test.ts
   # Builds and runs the window without showing it.
+  # Both processors: Objective-C's types differ, and a window that only fits Apple's didn't open on Intel's.
   macos:
-    runs-on: macos-latest
-    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
