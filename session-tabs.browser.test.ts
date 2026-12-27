@@ -8,7 +8,7 @@
 //          RECH_TEST_CHROME=<path>: with another Chrome for Testing, such as the newest, which most people have.
 // Needs:   vendor/ (bun install) and Playwright's Chromium (bunx playwright install chromium).
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync } from "fs";
+import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "fs/promises";
 import { spawn } from "child_process";
 import { randomBytes } from "crypto";
@@ -16,12 +16,13 @@ import { basename, join } from "path";
 import { ExtensionLinks } from "./extension-link.ts";
 import { provisionExtensionToken } from "./rechrome.ts";
 import { extensionSessionId } from "./session-tabs.ts";
+import { createHandover, type Handover } from "./token-handover.ts";
 
 const REPO = import.meta.dir;
 const CLI = join(REPO, "vendor/playwright-cli/playwright-cli.js");
 const PW = join(REPO, "vendor/playwright-cli/node_modules/playwright-core");
 const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"; // fixed by extension/manifest.json "key"
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "token-handover.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const enabled = process.env.RECH_TEST_TAB_LEAK === "1" && existsSync(CLI) && existsSync(PW);
 const cleanups: Array<() => unknown> = [];
 afterAll(async () => { for (const c of cleanups.reverse()) { try { await c(); } catch {} } });
@@ -51,13 +52,13 @@ function willForget(profile: string): boolean {
 
 /**
  * `before`: the same browser, started again: with the tabs that it had, or with another `profile`, which has none.
- * `headed`: with windows. Only then a second start of Chrome reaches the browser that is running.
+ * `change`: what is different about its extension. `headed`: with windows. Only then a second start of Chrome reaches the browser that is running.
  */
-async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false, dist = join(root, "extension") } = {}) {
+async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false, dist = join(root, "extension"), change = () => {} }: { profile?: string; headed?: boolean; dist?: string; change?: (dist: string) => void } = {}) {
   const { chromium } = await import(PW);
   const bin: string = process.env.RECH_TEST_CHROME || chromium.executablePath();
   if (!existsSync(bin)) throw new Error(`no Chromium at ${bin}: bunx playwright install chromium`);
-  if (!before) cpSync(join(REPO, "extension"), dist, { recursive: true }); // a disposable copy
+  if (!before) { cpSync(join(REPO, "extension"), dist, { recursive: true }); change(dist); } // a disposable copy
   const userDataDir = join(root, "ud");
   const token = before?.token ?? randomBytes(32).toString("base64url");
   if (!before) {
@@ -917,6 +918,90 @@ test.skipIf(!enabled || process.env.RECH_TEST_HEADED !== "1")("a session that ha
   await until("the tab is gone", async () => !(await browser.pages()).includes(h.url("/second")));
   // Otherwise the daemon would count on the session to come back.
   expect(h.daemonLog()).toMatch(/session \S+-second ended: command: /);
+}, 240_000);
+
+// Both sides as they are shipped: setup's is here, and the page's is built from the fork.
+test.skipIf(!enabled)("Allow in the extension's page gives setup the token of the profile, and both show the same code", async () => {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const browser = await startBrowser(root), codes: string[] = [], addresses: (string | undefined)[] = [];
+  let handover: Handover;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => handover.handle(request) });
+  cleanups.push(() => server.stop(true));
+  // Names that setup has to clean before the page takes them.
+  handover = createHandover({ port: server.port!, computer: "computer\u200b-a ", profile: "Profil\u0000e  2 ✓ 職", onCode: code => codes.push(code), onNewAddress: address => addresses.push(address) });
+  const ask = async (page: Target, expression: string) => (await cdp(page, "Runtime.evaluate", { expression, returnByValue: true })).result?.value;
+  const text = (page: Target) => ask(page, "document.querySelector('.setup-card')?.innerText ?? ''") as Promise<string>;
+  const shows = (page: Target, what: string) => until(`"${what}" in the page`, async () => (await text(page)).includes(what));
+
+  const first = await browser.open(handover.address!);
+  await until("the code", () => codes.length === 1);
+  await shows(first, codes[0]!);
+  // Another page ends it, and goes on at the new address.
+  const other = await browser.open(await ask(first, "location.href"));
+  await shows(other, "isn't waiting any more");
+  expect(addresses).toEqual([handover.address]);
+
+  const page = await browser.open(handover.address!);
+  await browser.show(page);
+  await until("the new code", () => codes.length === 2);
+  await shows(page, codes[1]!);
+  expect(await text(page)).toContain("computer-a");
+  expect(await text(page)).toContain("Profile 2 ✓ 職");
+  await until("Allow", () => ask(page, "!document.querySelector('.setup-allow').disabled"));
+  await ask(page, "document.querySelector('.setup-allow').click()"); // not a person
+  expect(handover.take()).toBeUndefined();
+  const { x, y } = await ask(page, "(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(document.querySelector('.setup-allow').getBoundingClientRect())");
+  for (const type of ["mousePressed", "mouseReleased"]) await cdp(page, "Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  await shows(page, "Setup has it");
+  expect(handover.take()).toBe(browser.token);
+}, 120_000);
+
+// Setup asks people to open this address, and the tab in front may be a session's.
+test.skipIf(!enabled).each(["the extension", "the daemon, in front of an older extension"])("a session can't press Allow or read the token when its tab is on setup's page: %s refuses it", async who => {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const isOld = who !== "the extension", url = site();
+  const browser = await startBrowser(root, undefined, { change: dist => {
+    if (!isOld) return;
+    const file = join(dist, "lib/background.mjs"), worker = readFileSync(file, "utf8"), old = worker.replace("!CLIENT_PAGES.includes(", "false && !CLIENT_PAGES.includes(");
+    if (old === worker) throw new Error("the worker's check has another form now");
+    writeFileSync(file, old);
+  } });
+  // The management key isn't stopped by the daemon, so there only the extension is left.
+  const h = await startHost(root, browser, {}, isOld ? ["qa"] : "*"), codes: string[] = [];
+  explain = async () => h.daemonLog().slice(-3000);
+  let handover: Handover;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => handover.handle(request) });
+  cleanups.push(() => server.stop(true));
+  handover = createHandover({ port: server.port!, computer: "computer-a", profile: "qa", onCode: code => codes.push(code), onNewAddress: () => {} });
+  await browser.open(url("/users-own-tab"));
+  await h.rech("-s=other", "open", url("/web"));
+
+  const mine = (await browser.page(url("/web")))!, ask = async (expression: string) => (await cdp(mine, "Runtime.evaluate", { expression, returnByValue: true })).result?.value;
+  await cdp(mine, "Page.navigate", { url: handover.address! });
+  await until("Allow", () => ask("document.querySelector('.setup-allow')?.disabled === false"));
+  expect(codes).toHaveLength(1);
+  const before = (await browser.pages()).length;
+  for (const command of [["snapshot"], ["screenshot"], ["click", "text=Allow"], ["press", "Tab"], ["press", "Enter"], ["type", "x"], ["reload"], ["record", "--seconds", "1"]]) {
+        const { code, stdout, stderr } = await h.run("-s=other", ...command), said = stdout + stderr;
+    expect({ command, code }).toEqual({ command, code: 1 });
+    if (isOld || command[0] !== "record") expect(said).toContain("Only a person can use it"); // else "nothing was captured"
+    expect(said).not.toContain(codes[0]!);
+    expect(said).not.toContain(browser.token);
+  }
+  expect(handover.take()).toBeUndefined();
+  expect(codes).toHaveLength(1); // not even loaded again
+  expect(await ask("document.querySelector('.setup-card').innerText")).toContain(codes[0]!);
+  // The session isn't stuck there.
+  expect(await h.rech("-s=other", "tab-list")).toContain("status.html");
+  await h.rech("-s=other", "goto", url("/web"));
+  expect(await h.rech("-s=other", "snapshot")).toContain("/web");
+  expect((await browser.pages()).length).toBe(before);
+  await cdp(mine, "Page.navigate", { url: handover.address! });
+  await until("the page again", async () => String(await ask("location.href")).includes("status.html"));
+  await h.rech("-s=other", "close");
+  await until("the tab to close", async () => (await browser.pages()).length === before - 1);
 }, 240_000);
 
 test.skipIf(!enabled)("a tab group has the name of its only session or of the project, and a failed open leaves no blank tab", async () => {

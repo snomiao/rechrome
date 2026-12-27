@@ -107,6 +107,29 @@ while true; do rech serve; sleep 3; done
 The loop stops when that terminal session ends, for example at logout or when
 the tmux server is killed.
 
+## `rech setup` without the grant
+
+Setup reads the same folder: the list of profiles, whether the extension is
+there, and its token. Your terminal needs Full Disk Access for that, or an answer
+to macOS's question about data of other apps. Over SSH it usually has neither.
+
+Without access, setup says `Setup may not read Chrome's folder` and goes on:
+
+- You name the profile. If setup can't even see which folders there are, it takes
+  only a registered profile, or the whole **Profile Path** from `chrome://version`:
+  for a folder that doesn't exist, Chrome would make a new profile.
+- Nothing can tell whether the extension is loaded. So the window ticks no step, and
+  has a button for the extension's page. The guide in the browser has one too, and in
+  a terminal you can press Enter.
+- That page shows a code. When it is the one in the terminal, press **Allow**, and
+  setup gets the token. If the page was opened in the wrong profile, the connection
+  check fails, nothing is saved, and setup asks again at a new address.
+- Over SSH, setup doesn't start Chrome. It prints the address, to open in Chrome at
+  the screen of that Mac.
+
+It has been tested with a folder whose mode forbids reading it, not yet on a Mac
+that refuses it by its privacy settings.
+
 ## Idle self-exit
 
 A serve started directly by an agent shuts itself down after 5 idle minutes once
