@@ -4,6 +4,39 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 /*! Rechrome fork: modified by rechrome contributors (2026).
  * Playwright: Copyright (c) Microsoft Corporation; Apache-2.0.
  * See LICENSE, NOTICE, MODIFICATIONS.md and THIRD_PARTY_NOTICES.txt. */
+const CLIENT_PAGES = ["/connect.html", "/session.html"];
+const PASSES = new RegExp(`^(${[
+  "Page\\.(enable|getFrameTree|setLifecycleEventsEnabled|createIsolatedWorld|addScriptToEvaluateOnNewDocument|setInterceptFileChooserDialog|setBypassCSP|setFontFamilies)",
+  "Page\\.(navigate|getNavigationHistory|navigateToHistoryEntry|stopLoading|handleJavaScriptDialog|close)",
+  "Runtime\\.(enable|addBinding|runIfWaitingForDebugger|releaseObject)",
+  "Target\\.(setAutoAttach|detachFromTarget|getTargetInfo)",
+  "(Log|Network)\\.enable",
+  "Network\\.(set|emulate)\\w+",
+  "Fetch\\.(enable|disable|continueRequest|continueWithAuth|failRequest)",
+  "Emulation\\.\\w+",
+  "Security\\.setIgnoreCertificateErrors",
+  "Browser\\.getWindowForTarget"
+].join("|")})$`);
+async function isForPersons(tabId) {
+  var _a;
+  const tab = tabId === void 0 ? void 0 : await chrome.tabs.get(tabId).catch(() => void 0);
+  if (!((_a = tab == null ? void 0 : tab.url) == null ? void 0 : _a.startsWith(chrome.runtime.getURL(""))))
+    return false;
+  return !CLIENT_PAGES.includes(new URL(tab.url).pathname);
+}
+async function sendCommand(target, method, ...params) {
+  if (await isForPersons(target == null ? void 0 : target.tabId) && !PASSES.test(method))
+    return refuse(method);
+  const result = await chrome.debugger.sendCommand(target, method, ...params);
+  return method === "Page.captureScreenshot" && await isForPersons(target.tabId) ? refuse(method) : result;
+}
+function refuse(method) {
+  const message = `This is the extension's own page. Only a person can use it.`;
+  if (!/^Runtime\.(evaluate|callFunctionOn)$/.test(method))
+    throw new Error(message);
+  const exception = { type: "object", subtype: "error", className: "Error", description: `Error: ${message}` };
+  return { result: exception, exceptionDetails: { exceptionId: 0, text: "Uncaught", lineNumber: 0, columnNumber: 0, exception } };
+}
 class ProtocolV1Handler {
   constructor(context) {
     __publicField(this, "_context");
@@ -29,7 +62,7 @@ class ProtocolV1Handler {
       if (tabId === void 0)
         throw new Error("No tab is connected");
       const debuggerSession = { tabId, sessionId };
-      return await chrome.debugger.sendCommand(debuggerSession, method, params);
+      return await sendCommand(debuggerSession, method, params);
     }
     throw new Error(`Unknown method: ${message.method}`);
   }
@@ -71,7 +104,7 @@ class ProtocolV2Handler {
         args[2] = { ...args[2], filter: NO_SERVICE_WORKERS };
       if (message.method === "chrome.tabs.remove")
         this._context.notifyTabsRemoving(args[0]);
-      const result = await invokeChromeMethod(message.method, args);
+      const result = message.method === "chrome.debugger.sendCommand" ? await sendCommand(args[0], args[1], ...args.slice(2)) : await invokeChromeMethod(message.method, args);
       if (message.method === "chrome.tabs.create" && (result == null ? void 0 : result.id) !== void 0)
         this._context.notifyTabCreated(result.id);
       if (message.method === "chrome.debugger.attach") {
@@ -1671,7 +1704,7 @@ function connectTime(value) {
     return void 0;
   }
 }
-const workerVersion = () => "0.3.1";
+const workerVersion = () => "0.3.2";
 const PLAYWRIGHT_GROUP_TITLE = "pw";
 const NON_DEBUGGABLE_SCHEMES = ["chrome:", "edge:", "devtools:"];
 const CONNECTED_BADGE = { text: "✓", color: "#4CAF50", title: "Connected to Playwright client" };

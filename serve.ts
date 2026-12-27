@@ -57,7 +57,7 @@ import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as w
 import { PROTOCOL, compareVersions, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
 import { ExtensionLinks, linkPort } from "./extension-link.ts";
 import { ExtensionUpdate, type ExtensionProfile, type OpenSession } from "./extension-update.ts";
-import { onlyBlankTabs, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, holdSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, releaseSession, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
+import { onlyBlankTabs, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, holdSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, releaseSession, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, usesPersonsPage, watchSession, EXTENSION_PAGE_REFUSED, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -1757,6 +1757,12 @@ export async function serve() {
         return Response.json(reply);
       }
       log(`run: rech ${[rec.cmd, ...rec.args ?? []].join(" ")} (session=${namespacedSession})`);
+      const onPersonsPage = async (args: string[]) => scoped && await usesPersonsPage({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, args);
+      if (await onPersonsPage(filteredArgs)) {
+        log(`refused: the tab is on the extension's own page (session=${namespacedSession})`);
+        rec.result = "refused";
+        return Response.json({ status: 1, stdout: "", stderr: `[rech] ${EXTENSION_PAGE_REFUSED}\n`, files: [] });
+      }
 
       // fill-secret: the value arrives in body.secret, never in args; it is handed to the live
       // session over its socket (no child argv) and never logged. See fill-secret.ts.
@@ -1915,6 +1921,7 @@ export async function serve() {
           const capture = async (final?: boolean): Promise<CaptureChunk> => {
             const { isError, text } = await runCodeOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, code: final ? finalCode : code, json: true, timeoutMs: RECORD_CHUNK_MS + 30_000 });
             if (isError) throw new Error(text.trim().split("\n")[0] || "record: could not screenshot the tab");
+            if (await onPersonsPage(["screenshot"])) throw new Error(EXTENSION_PAGE_REFUSED); // opened meanwhile, so it may be in these pictures
             // The run-code return (a JSON string) comes back JSON-wrapped by the daemon; unwrap up to twice.
             let parsed: unknown; try { parsed = JSON.parse(text).result; } catch { parsed = text.match(/### Result\n([^\n]*)/)?.[1]; }
             for (let i = 0; i < 2 && typeof parsed === "string"; i++) { try { parsed = JSON.parse(parsed); } catch { parsed = undefined; } }

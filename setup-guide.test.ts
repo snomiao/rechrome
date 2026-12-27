@@ -103,6 +103,28 @@ test("on Windows, the guide doesn't speak of a tab that Chrome doesn't open ther
   expect(buildSetupHtml("/ext", "Test", undefined, "linux")).toContain("Ctrl+Shift+Tab");
 });
 
+test("where nothing can be detected, the guide has a button for the page with Allow, and promises nothing by itself", async () => {
+  for (const asks of ["button", "address"] as const) {
+    const html = buildSetupHtml("/ext", "Test", "/setup/example/status", "linux", asks);
+    expect(html).not.toMatch(/detected automatically|by itself|have to copy anything|After installation is detected|doesn't find the token/);
+    expect(html.includes('id="openAsking"')).toBe(asks === "button");
+    expect(html).toContain('id="askUrl"');
+    expect(html).toContain("if it shows the same code as the terminal");
+    expect(html).toContain("then reload that tab");
+  }
+  const guide = createSetupGuide("/tmp/ext", "Test", "button");
+  try {
+    const endpoint = `${guide.url}/status`, post = (Origin: string) => fetch(endpoint, { method: "POST", headers: { Origin }, body: JSON.stringify({ openPage: true }) });
+    expect(await (await fetch(guide.url)).text()).toContain('id="openAsking"');
+    const { address } = guide.startHandover({ computer: "computer-a", profile: "Test", onCode: () => {}, onNewAddress: () => {} });
+    expect((await (await fetch(endpoint)).json()).askUrl).toBe(address!);
+    expect((await post("https://example.com")).status).toBe(403);
+    expect(guide.takePageRequest()).toBe(false);
+    await post(new URL(endpoint).origin);
+    expect([guide.takePageRequest(), guide.takePageRequest(), guide.takeRetry()]).toEqual([true, false, false]);
+  } finally { guide.close(); }
+});
+
 test("guide renders the three-stage flow and safely escapes profile and path", () => {
   const html = buildSetupHtml('/tmp/<extension>', '<script>profile</script>', '/setup/example/status');
   expect(html).toContain('Step 1 — Install the extension');

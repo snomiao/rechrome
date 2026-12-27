@@ -32,7 +32,8 @@ import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, langOf, openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, tokenWait, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
+import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, isRefused, isSameFolder, langOf, openAtScreen, openMacView, openWindowsView, pathState, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, tokenWait, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
+import { createHandover, type Handover, type HandoverOptions } from "./token-handover.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
@@ -974,6 +975,55 @@ export function chromeDataAccessHint(error: unknown, execPath = process.execPath
     `Grant it Full Disk Access: System Settings → Privacy & Security → Full Disk Access → +, press ⌘⇧G, paste ${execPath}, ` +
     `then restart only the rechrome daemon (oxmgr restart rechrome). ` +
     `Alternatively run rech serve from Terminal after stopping the managed daemon; do not restart Chrome (see docs/macos-daemon.md).`;
+}
+
+/**
+ * Whether setup can read Chrome's folder. "blocked": it is there, and the system doesn't let us read it, as macOS without Full Disk
+ * Access. By the error's code and never by exists(), which says false when the system refuses to look.
+ */
+export function chromeAccess(statePaths = CHROME_LOCAL_STATE_PATHS()): { state: "readable" | "missing" } | { state: "blocked"; userDataDir: string } {
+  let blocked: string | undefined;
+  for (const path of statePaths) {
+    try { readFileSync(path); return { state: "readable" }; } catch (error) { if (isRefused(error)) blocked ??= dirname(path); }
+  }
+  return blocked ? { state: "blocked", userDataDir: blocked } : { state: "missing" };
+}
+
+/** A profile that setup knows without Chrome's list. `key`: its name in the registry, the one to show and to save. `others`: more names that it has there. */
+export type KnownProfile = { dir: string; key?: string; others?: string[] };
+/** The names that Chrome gives its folders. With any other, it would make a new profile. */
+const CHROME_FOLDER = /^(Default|Profile \d+)$/;
+const FIND_PATH = "Open chrome://version in that profile, and give setup the whole Profile Path that it shows";
+
+/** The registered profiles of this Chrome first, then the folders that can be seen. That may be none. */
+export function knownProfiles(userDataDir: string, registry: Record<string, TokenEntry>): KnownProfile[] {
+  const profiles: KnownProfile[] = [], add = (profile: KnownProfile) => { if (!profiles.some(({ dir }) => dir === profile.dir)) profiles.push(profile); };
+  const its = Object.fromEntries(Object.entries(registry).filter(([, { userDataDir: of, loadExtension }]) => !loadExtension && (!of || isSameFolder(of, userDataDir))));
+  for (const key of canonicalProfileKeys(its)) {
+    const dir = its[key]!.profileDir, others = Object.keys(its).filter(other => other !== key && other !== dir && its[other]!.profileDir === dir);
+    if (pathState(join(userDataDir, dir)) !== "missing") add({ dir, key, ...(others.length ? { others } : {}) });
+  }
+  for (const dir of ["Default", ...Array.from({ length: 50 }, (_, i) => `Profile ${i + 1}`)]) if (pathState(join(userDataDir, dir)) === "there") add({ dir });
+  return profiles;
+}
+
+/**
+ * The profile that somebody names: a registered one, a folder, or the Profile Path from chrome://version. Where setup can't even see
+ * whether a folder is there, only the whole path will do: nobody has that for a profile that doesn't exist.
+ */
+export function chooseKnownProfile(selector: string, userDataDir: string, profiles: KnownProfile[]): KnownProfile {
+  const value = selector.trim().replace(/^(["'])(.*)\1$/, "$2").replace(/[\\/]+$/, ""), same = (name?: string) => name?.toLowerCase() === value.toLowerCase();
+  const registered = profiles.find(({ key, others = [] }) => [key, ...others].some(same)) ?? profiles.find(({ dir }) => same(dir));
+  if (registered) return registered;
+  const at = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\")), isPath = at > 0, dir = value.slice(at + 1);
+  if (isPath && !isSameFolder(value.slice(0, at), userDataDir)) throw new Error(`That profile isn't in ${userDataDir}, the folder of the Chrome that setup uses.`);
+  const known = isPath && profiles.find(profile => profile.dir === dir);
+  if (known) return known;
+  if (!CHROME_FOLDER.test(dir)) throw new Error(`"${value}" isn't registered here, and setup may not read Chrome's list of profiles. ${FIND_PATH}.`);
+  const folder = pathState(join(userDataDir, dir));
+  if (folder === "missing") throw new Error(`Chrome has no folder for this profile: ${dir}`);
+  if (folder === "blocked" && !isPath) throw new Error(`Setup may not look whether Chrome has the folder "${dir}". ${FIND_PATH}.`);
+  return { dir };
 }
 
 /** Why the last readChromeProfileCache() returned null (undefined when it succeeded). */
@@ -2297,6 +2347,9 @@ export function setupBridgeCanRetry(interactive: boolean, hasGuide: boolean, yes
   return interactive && hasGuide && !yes;
 }
 
+/** Whether the extension may have refused the token. Its page says "Invalid token", but the daemon only hears no answer. */
+export const mayBeWrongToken = (bridgeError: string): boolean => /Extension connection timeout|Invalid token/i.test(bridgeError);
+
 /** Probe only the temporary setup session; always release it, including on transport errors. */
 export async function probeSetupBridge(
   url: string,
@@ -2803,13 +2856,16 @@ export async function probeBridgeOpen<T extends { status: number; stdout: string
 
 export type SetupPhase = "extension" | "token" | "bridge" | "error" | "save" | "ready";
 
-export function createSetupGuide(extDistDir: string, profileDisplay: string) {
+/** `asks`: setup may not read Chrome's folder, so the guide says when the extension is loaded, and how to allow the token. See buildSetupHtml. */
+export function createSetupGuide(extDistDir: string, profileDisplay: string, asks?: "button" | "address") {
   const route = `/setup/${randomBytes(24).toString("hex")}`;
   let state: { phase: SetupPhase; message: string; statusUrl?: string } = { phase: "extension", message: "Waiting for the extension in this profile…" };
   let manualToken: string | undefined;
   let retry = false;
+  let wantsPage = false;
   let readyDelivered = false;
   let isUsed = false;
+  let handover: Handover | undefined;
   const openId = randomBytes(8).toString("hex");
   let checks = { extension: false, token: false, bridge: false, registration: false };
   const server = Bun.serve({
@@ -2818,28 +2874,31 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
       const url = new URL(request.url);
       const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
       if (url.host !== `127.0.0.1:${server.port}`) return new Response("Invalid host", { status: 403 });
+      // The extension's page, which checks setup and is checked by the hand-over itself.
+      if (url.pathname.startsWith("/handover/") && handover) return handover.handle(request);
       // For the window (onboard.ts), which finds Chrome's by the number in this page's title.
       if (url.pathname === `${route}/open/${openId}` && request.method === "GET")
         return new Response(buildOpenPageHtml(openId, langOf(request.headers.get("Accept-Language"))), { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
       if (url.pathname.startsWith(route)) isUsed = true;
       if (url.pathname === route && request.method === "GET")
-        return new Response(buildSetupHtml(extDistDir, profileDisplay, `${route}/status`), { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
+        return new Response(buildSetupHtml(extDistDir, profileDisplay, `${route}/status`, process.platform, asks), { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
       if (url.pathname !== `${route}/status`) return new Response("Not found", { status: 404 });
       if (request.method === "POST") {
         if (request.headers.get("Origin") !== url.origin) return new Response("Invalid origin", { status: 403 });
         if (Number(request.headers.get("Content-Length")) > 4096) return new Response("Too large", { status: 413 });
         try {
-          const body = await request.json() as { token?: string; retry?: boolean };
+          const body = await request.json() as { token?: string; retry?: boolean; openPage?: boolean };
           if (body.token !== undefined) {
             const value = body.token.replace(/^PLAYWRIGHT_MCP_EXTENSION_TOKEN=/, "").trim();
             if (!/^[A-Za-z0-9_-]{20,256}$/.test(value)) return new Response("Invalid token", { status: 400 });
             manualToken = value;
           }
+          if (body.openPage) wantsPage = true;
           if (body.retry || body.token) retry = true;
         } catch { return new Response("Invalid request", { status: 400 }); }
       } else if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
       if (state.phase === "ready") readyDelivered = true;
-      return Response.json({ ...state, checks }, { headers });
+      return Response.json({ ...state, checks, askUrl: handover?.address }, { headers });
     },
   });
   return {
@@ -2857,10 +2916,17 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
       if (!/^[a-p]{32}$/.test(id)) throw new Error("Invalid extension ID");
       state.statusUrl = `chrome-extension://${id}/status.html`;
     },
+    /** Waits for a page of the extension that sends the token. The one before is over. */
+    startHandover(o: Omit<HandoverOptions, "port">): Handover {
+      handover?.close();
+      return handover = createHandover({ ...o, port: server.port! });
+    },
     takeToken() { const value = manualToken; manualToken = undefined; return value; },
     markRegistered() { checks.registration = true; },
     /** Somebody has opened it. */
     get isUsed() { return isUsed; },
+    /** Somebody has loaded the extension, and pressed the button for its page. */
+    takePageRequest() { const value = wantsPage; wantsPage = false; return value; },
     takeRetry() { const value = retry; retry = false; return value; },
     async deliverSuccess() {
       if (!isUsed) return; // nobody has it open
@@ -2868,7 +2934,7 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string) {
       while (!readyDelivered && Date.now() < deadline) await Bun.sleep(100);
       await Bun.sleep(250);
     },
-    close() { manualToken = undefined; server.stop(); },
+    close() { manualToken = undefined; handover?.close(); server.stop(); },
   };
 }
 
@@ -2881,7 +2947,14 @@ const TOKEN_HELP = "Token not detected or refused?";
 export const connectionFailed = (error: string) =>
   `Connection failed: ${error}. Check the daemon and reload the extension if needed, then click Retry connection. A replacement token can also be pasted under "${TOKEN_HELP}".`;
 
-export function buildSetupHtml(extDistDir: string, profileDisplay: string, checkUrl?: string, platform: NodeJS.Platform = process.platform): string {
+/** The button in the guide for the page with Allow. */
+const OPEN_ASKING_PAGE = "The extension is loaded: open its page";
+
+/**
+ * `asks`: setup may not read Chrome's folder, so nothing is detected: the person says when the extension is loaded, and allows setup to
+ * have the token. With "address", setup can't open that page itself.
+ */
+export function buildSetupHtml(extDistDir: string, profileDisplay: string, checkUrl?: string, platform: NodeJS.Platform = process.platform, asks?: "button" | "address"): string {
   const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[char]!);
@@ -2926,23 +2999,29 @@ ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" rol
         : "<li>Switch to the <strong>Extensions</strong> tab immediately to the left, or press <strong>Ctrl+Shift+Tab</strong>.</li>"}
       <li>Enable <strong>Developer mode</strong>, then click <strong>Load unpacked</strong>.</li>
       <li>Paste the path into the folder picker and select the folder. On macOS, press <strong>⌘⇧G</strong>, paste, press <strong>Enter</strong>, then click <strong>Select</strong>. On Windows or Linux, use the location field.</li>
-      <li>Return to this guide. Installation is detected automatically.</li>
+      <li>Return to this guide${asks ? ", and go on with step 2" : ". Installation is detected automatically"}.</li>
     </ol>
     ${platform === "win32" ? "" : '<p class="note">If the Extensions tab did not open, type <code>chrome://extensions/</code> into a new tab’s address bar and press Enter.</p>'}
   </details>
 
   <details class="step" data-check="bridge" open>
-    <summary>Step 2 — Verify the connection</summary>
-    <p>Switch back here. Setup finds the extension and its token by itself, then tests the connection. You don’t have to copy anything.</p>
+    <summary>Step 2 — ${asks ? "Allow setup to use the profile" : "Verify the connection"}</summary>
+    ${asks ? `<p>Setup may not read Chrome's folder, so it can't see that the extension is loaded. Once it is, ${asks === "button" ? "open the extension's page:" : "paste this address into a new tab of this profile:"}</p>
+    ${asks === "button" ? `<p><button type="button" id="openAsking">${OPEN_ASKING_PAGE}</button></p>
+    <p class="note">If none comes, paste this address into a new tab of this profile:</p>` : ""}
+    <div class="path"><code id="askUrl"></code><button type="button" id="copyAskUrl">Copy address</button></div>
+    <p>Press <strong>Allow</strong> there if it shows the same code as the terminal where setup runs. Setup then tests the connection.</p>
+    <p class="note">If Chrome says that the page is blocked, the extension isn't loaded in this profile yet: do step 1, then reload that tab.</p>`
+      : "<p>Switch back here. Setup finds the extension and its token by itself, then tests the connection. You don’t have to copy anything.</p>"}
     ${checkUrl ? `<button type="button" id="revalidate" data-url="${escapeHtml(checkUrl)}">Revalidate installation</button>` : '<p>Run your setup command again in the terminal to revalidate the installation.</p>'}
     <p id="validationStatus" role="status" aria-live="polite"></p>
-    <p class="note">After installation is detected, setup continues in the terminal to read the token and verify the browser connection.</p>
+    ${asks ? "" : '<p class="note">After installation is detected, setup continues in the terminal to read the token and verify the browser connection.</p>'}
     <details><summary>${TOKEN_HELP}</summary>
-      <p>An older extension only makes it when a page of its own opens. Open that page, then come back here:</p>
+      <p>${asks ? "An older extension has no Allow. Open this page, and copy the token from it:" : "An older extension only makes it when a page of its own opens. Open that page, then come back here:"}</p>
       <p><a id="extensionStatusLink" href="chrome-extension://${EXTENSION_ID}/status.html" target="_blank" rel="noopener">Open extension status ↗</a></p>
       <p class="note">If Chrome blocks the link, copy this URL into the address bar of a new tab:</p>
       <div class="path"><code id="extensionStatusUrl">chrome-extension://${EXTENSION_ID}/status.html</code><button type="button" id="copyStatusUrl">Copy status URL</button></div>
-      ${checkUrl ? `<p>If setup still doesn't find the token, it can't read Chrome's files. Only then, or when the connection was refused, copy the token from that page, and paste it here:</p><input id="manualToken" type="password" autocomplete="off" aria-label="Extension auth token"><button type="button" id="submitToken">Use token</button>` : ''}
+      ${checkUrl ? `<p>${asks ? "Paste it here:" : "If setup still doesn't find the token, it can't read Chrome's files. Only then, or when the connection was refused, copy the token from that page, and paste it here:"}</p><input id="manualToken" type="password" autocomplete="off" aria-label="Extension auth token"><button type="button" id="submitToken">Use token</button>` : ''}
     </details>
   </details>
 
@@ -2983,6 +3062,8 @@ ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" rol
         document.getElementById('extensionStatusLink').href = result.statusUrl;
         document.getElementById('extensionStatusUrl').textContent = result.statusUrl;
       }
+      const askUrl = document.getElementById('askUrl');
+      if (askUrl && askUrl.textContent !== (result.askUrl ?? '')) askUrl.textContent = result.askUrl ?? '';
       checkButton.textContent = result.phase === 'error' ? 'Retry connection' : 'Revalidate installation';
       finished = result.phase === 'ready';
       checkButton.disabled = finished;
@@ -2992,6 +3073,7 @@ ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" rol
     }
   }
   checkButton?.addEventListener('click', () => checkSetup({ retry: true }));
+  document.getElementById('openAsking')?.addEventListener('click', () => checkSetup({ openPage: true }));
   document.getElementById('submitToken')?.addEventListener('click', async () => {
     const input = document.getElementById('manualToken');
     const token = input.value;
@@ -3002,8 +3084,8 @@ ${checkUrl ? '<div class="step"><h2>Connection status</h2><p id="liveStatus" rol
     const poll = async () => { await checkSetup(); if (!finished) setTimeout(poll, 1000); };
     poll();
   }
-  document.getElementById('copyStatusUrl').addEventListener('click', async function () {
-    const url = document.getElementById('extensionStatusUrl');
+  for (const [button, address] of [['copyStatusUrl', 'extensionStatusUrl'], ['copyAskUrl', 'askUrl']]) document.getElementById(button)?.addEventListener('click', async function () {
+    const url = document.getElementById(address);
     try {
       await navigator.clipboard.writeText(url.textContent);
       this.textContent = 'Copied!';
@@ -4646,15 +4728,45 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   const { port, protocol, key: serveKey } = parseUrl(url);
   console.log(`✓ [1/5] Local management daemon verified; requested profile access: ${desiredBind}`);
 
-  const cache = await readChromeProfileCache();
-  if (!cache) {
+  const cache = await readChromeProfileCache(), access = cache ? undefined : chromeAccess();
+  // Without access, the person names the profile, and a page of the extension sends the token once they allow it.
+  const isBlocked = access?.state === "blocked";
+  if (!cache && !isBlocked) {
     console.error(`      Chrome profiles not found: ${profileCacheProblem ?? "Local State not read"}`);
     if (process.platform === "darwin" && (process.env.SSH_CONNECTION || process.env.SSH_TTY)) console.error("      Over SSH, macOS usually doesn't let setup read Chrome's folder. Run `rech setup` in Terminal at the screen of this Mac.");
     rl?.close(); process.exit(1);
   }
-  const userDataDir = await findChromeUserDataDir();
+  const userDataDir = access?.state === "blocked" ? access.userDataDir : await findChromeUserDataDir();
+  const computer = hostname().replace(/\.local$/, "");
+  // Started from SSH, Chrome has the rights of SSH, and may not find the one that is open.
+  const remote = isBlocked && process.platform === "darwin" && (process.env.SSH_CONNECTION || process.env.SSH_TTY) ? computer : undefined;
+  if (isBlocked) {
+    console.log(`      Setup may not read Chrome's folder (${userDataDir}), so you choose the profile, and allow setup to use it in Chrome.`);
+    if (process.platform === "darwin") console.log("      With Full Disk Access for your terminal, setup finds both by itself: docs/macos-daemon.md.");
+  }
+
+  async function pickKnownProfile(): Promise<[string, ChromeProfileInfo] | null> {
+    const profiles = knownProfiles(userDataDir!, await readTokenRegistry());
+    const picked = ({ dir, key }: KnownProfile): [string, ChromeProfileInfo] => [dir, key ? { user_name: key } : {}];
+    const choose = (selector: string) => {
+      try { return picked(chooseKnownProfile(selector, userDataDir!, profiles)); }
+      catch (error) { console.error(`      ${error instanceof Error ? error.message : String(error)}`); return null; }
+    };
+    if (opts.profile !== undefined) return choose(opts.profile);
+    profiles.forEach(({ dir, key }, i) => console.log(`        ${String(i + 1).padStart(2)}.  ${(key ?? "").padEnd(32)}  [${dir}]`));
+    // Where no folder can be seen, there may be more than the registered ones.
+    if (profiles.length === 1 && pathState(join(userDataDir!, "Default")) !== "blocked") return picked(profiles[0]!);
+    for (;;) {
+      const answer = (await ask(profiles.length ? "\n      Profile number, or the Profile Path that chrome://version shows in that profile: "
+        : "\n      Open chrome://version in the profile that you want, and paste its Profile Path here: ")).trim();
+      if (!answer) return null;
+      const choice = /^\d+$/.test(answer) ? profiles[Number(answer) - 1] : undefined, profile = choice ? picked(choice) : choose(answer);
+      if (profile || !isTTY) return profile;
+    }
+  }
 
   async function pickProfile(exclude: Set<string>): Promise<[string, ChromeProfileInfo] | null> {
+    if (isBlocked) return pickKnownProfile();
     const available = Object.entries(cache!).filter(([dir]) => !exclude.has(dir));
     if (!available.length) return null;
     available.forEach(([dir, info], i) =>
@@ -4691,14 +4803,17 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
    * Has somebody load the extension's folder in this profile, or load it `again`. `optional`: setup can go on without.
    * `hasToken` is left out when setup is over: then the guide in the browser says that all is done, and closes.
    */
-  async function showSetupWay(profileDir: string, profileDisplay: string, o: { again: boolean; optional: boolean; hasToken?: () => boolean; signal: AbortSignal }) {
-    const { url, openPage } = guide!, chrome = hasWindow() ? findChromeBinary() : null, { hasToken, again, optional, signal } = o;
-    const start = (address: string) => chrome ? { chrome, args: chromePageArguments(userDataDir!, profileDir, address) } : undefined;
+  async function showSetupWay(profileDir: string, profileDisplay: string, o: { again: boolean; optional: boolean; hasToken?: () => boolean; allow?: { address: () => string | undefined; onOpen: () => void }; signal: AbortSignal }) {
+    // The window on Windows has no button for the page on which the person allows setup to have the token.
+    const hasOwn = hasWindow() && !(isBlocked && IS_WINDOWS);
+    const { url, openPage } = guide!, chrome = hasOwn ? findChromeBinary() : null, { hasToken, again, optional, allow, signal } = o;
+    const start = (address: string) => chrome ? { chrome, args: chromePageArguments(userDataDir!, profileDir, address, isBlocked) } : undefined;
     const page: OpenPage | undefined = chrome ? { id: openPage.id, ...start(openPage.url)! } : undefined, statusPage = start(STATUS_PAGE), log = setupLog(LOG_DIR);
     const how = await showTheWay({
       facts: () => extensionProgress(userDataDir!, profileDir, EXTENSION_DIST_DIR),
       profile: profileDisplay, folder: EXTENSION_DIST_DIR, again, optional, signal, page, statusPage, hasToken: statusPage && hasToken, guideUrl: hasToken && url,
-      openWindow: IS_WINDOWS ? async () => openWindowsView(RECH_DIR, await desktopSession()) : hasWindow() ? () => openMacView(RECH_DIR, log) : undefined,
+      allow: allow && { page: () => { const address = allow.address(); return address ? start(address) : undefined; }, onOpen: allow.onOpen },
+      openWindow: !hasOwn ? undefined : IS_WINDOWS ? async () => openWindowsView(RECH_DIR, await desktopSession()) : hasWindow() ? () => openMacView(RECH_DIR, log) : undefined,
       openWebGuide: async () => { if (hasToken) await openWebGuide(profileDir, profileDisplay); },
       say: text => console.log(`      ${text}`), log,
     });
@@ -4706,14 +4821,102 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     return how;
   }
   const atScreen = async (profile: string, address: string, open: () => unknown) =>
-    openAtScreen({ sessionId: (await desktopSession())?.sessionId, profile, address, open, say: text => console.log(`      ${text}`) });
+    openAtScreen({ sessionId: (await desktopSession())?.sessionId, remote, profile, address, open, say: text => console.log(`      ${text}`) });
   const openWebGuide = (profileDir: string, profileDisplay: string) => atScreen(profileDisplay, guide!.url, async () => {
     console.log(`      Live setup guide: ${guide!.url}`);
     if (!await openSetupGuide(profileDir, guide!.url))
       console.log(`      ${IS_WINDOWS ? "Open chrome://extensions/ in the selected profile, as the guide says." : "Open chrome://extensions/ in the selected profile if the tab did not open."}`);
   });
+  const tokenIn = (text: string | undefined) => /^(?:PLAYWRIGHT_MCP_EXTENSION_TOKEN=)?([\w-]{20,256})$/.exec(text?.trim() ?? "")?.[1];
+  /**
+   * Where setup may not read Chrome's folder: waits until the person allows it in a page of the extension, or pastes the token.
+   * `showsWay`: the extension may not be loaded yet. `current`: what "Retry connection" in the guide tries again.
+   */
+  async function getTokenFromPage(profileDir: string, profileDisplay: string, { showsWay, current }: { showsWay: boolean; current?: string }): Promise<string | undefined> {
+    const say = (text: string) => console.log(`      ${text}`), stop = new AbortController(), deadline = Date.now() + 15 * 60_000;
+    let token: string | undefined, typed: string | undefined, code: string | undefined, openedAt: number | undefined, isAsking = false, hasHelped = false, hasExplained = false, hasOpenedHere = false;
+    const explainBlocked = () => {
+      if (!hasExplained) say(`If Chrome says that the page is blocked, the extension isn't loaded in this profile yet. Load ${EXTENSION_DIST_DIR} at chrome://extensions, then reload that tab.`);
+      hasExplained = true;
+    };
+    const open = async (address: string) => {
+      hasOpenedHere = true;
+      openedAt ??= Date.now();
+      try {
+        await atScreen(profileDisplay, address, () => {
+          const chrome = findChromeBinary();
+          say(`${chrome ? "Opening a page of the extension. If none comes, open" : "Open"} this in Chrome, in the profile ${profileDisplay}: ${address}`);
+          if (chrome) Bun.spawn([chrome, ...chromePageArguments(userDataDir!, profileDir, address, isBlocked)], { stdout: "ignore", stderr: "ignore", detached: true, windowsHide: true });
+        });
+      } catch (error) { say(`The page could not be opened: ${error instanceof Error ? error.message : String(error)}`); }
+      explainBlocked();
+    };
+    const opensInWindow = () => {
+      openedAt ??= Date.now();
+      if (!hasExplained && handover.address) say(`The window opens this in Chrome, in the profile ${profileDisplay}: ${handover.address}`);
+      explainBlocked();
+    };
+    /** Every question takes the token too. Enter alone opens the page, unless one has asked already: another one would end that. */
+    const askHere = (question: string) => {
+      if (!rl || isAsking) return;
+      isAsking = true;
+      rl.question(`      ${question}`, { signal: stop.signal }, answer => {
+        isAsking = false;
+        typed = tokenIn(answer);
+        if (typed) return;
+        if (answer.trim()) say("That is no token of the extension.");
+        else if (!code && handover.address) void open(handover.address);
+      });
+    };
+    const handover = guide!.startHandover({
+      computer, profile: profileDisplay,
+      onCode: shown => { code = shown; say(`A page in Chrome asks to hand over the token. Press Allow there if it shows ${shown}.`); },
+      onNewAddress: address => {
+        say(`Another page has asked, so ${code} is no longer valid.${address ? " This is the new one:" : " There were too many, so setup takes no more pages."}`);
+        code = undefined;
+        if (address) void open(address);
+      },
+    });
+    let showing: Promise<unknown> | undefined;
+    if (showsWay)
+      showing = showSetupWay(profileDir, profileDisplay, { again: false, optional: false, hasToken: () => !!token, allow: { address: () => handover.address, onOpen: opensInWindow }, signal: stop.signal })
+        // Without a terminal, only the guide in the browser can say when the folder is loaded.
+        .then(how => how === "closed" && !rl && !code && !stop.signal.aborted ? openWebGuide(profileDir, profileDisplay) : undefined)
+        .catch(error => console.error(`      The guide could not be shown: ${error instanceof Error ? error.message : String(error)}`))
+        .finally(() => { showing = undefined; });
+    guide!.update("extension", `Setup may not read Chrome's folder, so it can't see whether the extension is there. ${showsWay ? "Load it, then open its page, as described below" : "Open its page, as described below in step 2"}, and press Allow there.`);
+    try {
+      for (; Date.now() < deadline; await Bun.sleep(250)) {
+        token = handover.take() ?? tokenIn(guide!.takeToken()) ?? typed;
+        if (token) return token;
+        if (guide!.takeRetry() && current) return current;
+        const { address } = handover, isWanted = guide!.takePageRequest();
+        if (address && isWanted) await open(address);
+        // Nobody but the person can tell when the folder is loaded. Before that, Chrome shows the page as blocked.
+        else if (address && !code && !hasOpenedHere && !showing) {
+          if (!showsWay || remote) await open(address);
+          else if (rl) askHere("Once the extension is loaded, press Enter here. A page of it opens then: ");
+          else if (!hasExplained) {
+            say(`Once the extension is loaded, press "${OPEN_ASKING_PAGE}" in the guide, or open this in Chrome, in the profile ${profileDisplay}: ${address}`);
+            explainBlocked();
+          }
+        }
+        if (address && (code || openedAt === undefined || Date.now() - openedAt < 20_000)) continue;
+        if (!hasHelped) say(`${address ? "No Allow in that page? " : ""}Copy the token from ${STATUS_PAGE}, and paste it ${rl ? "here or " : ""}in the guide, under "${TOKEN_HELP}": ${guide!.url}`);
+        hasHelped = true;
+        askHere(address && !code ? "Token, or Enter to open the page again: " : "Token: ");
+      }
+      return undefined;
+    } finally {
+      handover.close();
+      stop.abort();
+      await showing;
+    }
+  }
   async function getExtAndToken(profileDir: string, profileDisplay: string, _profileKey: string, providedToken?: string): Promise<{ extId: string; token: string } | null> {
-    if (!userDataDir || !existsSync(join(userDataDir, profileDir))) { // Chrome would make a new profile
+    // Chrome would make a new profile. Where setup may not look, pickKnownProfile has made sure.
+    const folder = userDataDir ? pathState(join(userDataDir, profileDir)) : "missing";
+    if (!userDataDir || folder === "missing" || (folder === "blocked" && !isBlocked)) {
       console.error(`      Chrome has no folder for this profile: ${profileDir}`);
       return null;
     }
@@ -4721,7 +4924,16 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     const reloadNote = await extensionReloadNote();
     if (reloadNote) console.log(`      ${reloadNote}`);
     guide?.close();
-    guide = createSetupGuide(EXTENSION_DIST_DIR, profileDisplay);
+    guide = createSetupGuide(EXTENSION_DIST_DIR, profileDisplay, isBlocked ? remote ? "address" : "button" : undefined);
+    if (isBlocked) {
+      // It had the extension when it was registered.
+      const isRegistered = knownProfiles(userDataDir, await readTokenRegistry()).some(({ dir, key }) => dir === profileDir && !!key);
+      const token = tokenIn(providedToken) ?? await getTokenFromPage(profileDir, profileDisplay, { showsWay: !isRegistered });
+      if (token) return { extId: EXTENSION_ID, token };
+      guide.update("error", "Setup timed out after 15 minutes. Run setup again to resume.");
+      console.error("      No token came in 15 minutes; run setup again to resume.");
+      return null;
+    }
     const before = extensionProgress(userDataDir, profileDir, EXTENSION_DIST_DIR), wanted = extensionManifest(EXTENSION_DIST_DIR)?.version;
     const isOld = before.isOurs && before.enabled && isBehind(before, wanted, extensionChangedAt(EXTENSION_DIST_DIR));
     // Setup went on with whatever extension it found, and still does when nobody loads another one.
@@ -4849,7 +5061,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   };
   let bridgeVerified = false;
   let bridgeError = "";
-  const bridgeDeadline = Date.now() + 15 * 60_000;
+  let bridgeDeadline = Date.now() + 15 * 60_000;
   do {
     guide?.takeRetry();
     guide?.update("bridge", "Extension and token detected. Testing the browser connection…");
@@ -4869,6 +5081,20 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     }
 
     if (bridgeVerified) break;
+    // It may be the token of another profile, allowed in the wrong window. Nothing is saved yet.
+    if (isBlocked && mayBeWrongToken(bridgeError) && (!opts.token || setupBridgeCanRetry(isTTY, !!guide, !!opts.yes))) {
+      console.log(`      The extension in this profile didn't take the token. It may be the one of another profile: allow it again, in the window of ${profileDisplay}.`);
+      const next = await getTokenFromPage(profileDir, profileDisplay, { showsWay: false, current: token });
+      if (!next) {
+        console.error("      No token came in 15 minutes, and nothing was saved; run setup again.");
+        break;
+      }
+      token = next;
+      bridgeDeadline = Date.now() + 15 * 60_000; // it has to be tried, however late it came
+      rechUrl.searchParams.set("token", token);
+      probeEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN = token;
+      continue;
+    }
     // Unattended setup cannot click the guide's Retry button. Previously it waited
     // silently for fifteen minutes after a failed handshake (or even with no guide).
     if (!setupBridgeCanRetry(isTTY, !!guide, !!opts.yes)) break;
@@ -4969,7 +5195,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   if (hasWindow() && wanted) {
     await renewWorker({
       links: extensionLinks, seen: seenLink,
-      profile: profileEmail, wanted, hasAsked: person.hasLoadedAgain, canAsk: person.isThere && !person.hasDeclined,
+      profile: profileEmail, wanted, hasAsked: person.hasLoadedAgain, canAsk: person.isThere && !person.hasDeclined && !isBlocked, // nothing would tell that it was loaded again
       ask: async () => await showSetupWay(profileDir, profileDisplay, { again: true, optional: true, signal: AbortSignal.timeout(10 * 60_000) }) === "done",
       linkInSession: async () => {
         seenLink = undefined;
@@ -4983,7 +5209,9 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
 
   // Additional profiles
   const configured = new Set([profileDir]);
-  while (true) {
+  // Those are saved without a check, and a token could be the one of another profile.
+  if (isBlocked) console.log("\nFor another profile, run `rech setup` again.");
+  while (!isBlocked) {
     const more = (await ask("\nAdd another profile? [y/N]: ")).trim().toLowerCase();
     if (more !== "y" && more !== "yes") break;
     const remaining = Object.entries(cache!).filter(([dir]) => !configured.has(dir));

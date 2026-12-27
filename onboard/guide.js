@@ -245,15 +245,17 @@ function showWindow(folder, setup, mode) {
       place: program => guarded('place', () => place(chromeWindows(program)[0])),
     });
 
-    // The extension's own page, in the profile that has it.
+    // The extension's own page, in the profile that has it. By itself only when it comes without the other page: then the folder is loaded.
     const openStatusPage = () => {
       const wanted = current.statusPage;
       if (!wanted) return;
       hasStatusPage = true;
       const args = [...wanted.args];
       programOf(wanted);
-      if (args.pop() !== STATUS_PAGE || !args.length || !args.every(arg => /^--(profile-directory|user-data-dir)=/.test(arg))) return;
-      start(wanted.chrome, [...args, STATUS_PAGE]);
+      const address = args.pop();
+      // With "?setup=", it asks the person whether setup may use the profile.
+      if (!address.startsWith(STATUS_PAGE) || !/^(\?setup=\d{1,5}\.[\w-]{43})?$/.test(address.slice(STATUS_PAGE.length)) || !args.length || !args.every(arg => /^--(profile-directory|user-data-dir)=/.test(arg))) return;
+      start(wanted.chrome, [...args, address]);
     };
 
     // ---------- what the person does ----------
@@ -339,11 +341,14 @@ function showWindow(folder, setup, mode) {
       });
       note.setStringValue(String(state.note.text));
       note.setTextColor(state.note.kind === 'good' ? $.NSColor.systemGreenColor : state.note.kind === 'bad' ? $.NSColor.systemRedColor : $.NSColor.secondaryLabelColor);
-      const count = state.buttons.length, wide = (404 - 10 * (count - 1)) / Math.max(1, count);
-      buttons.forEach((button, i) => {
-        button.setHidden(i >= count);
-        if (i < count) { button.setTitle(String(state.buttons[i].text)); button.setFrame($.NSMakeRect(18 + i * (wide + 10), HIGH - 272 - 32, wide, 32)); }
-      });
+      // Each as wide as its text needs, and an equal part of what is left: macOS versions differ in how much that is.
+      const count = state.buttons.length, used = buttons.slice(0, count);
+      buttons.forEach((button, i) => { button.setHidden(i >= count); });
+      used.forEach((button, i) => { button.setTitle(String(state.buttons[i].text)); });
+      const needs = used.map(button => button.fittingSize.width), space = 404 - 10 * (count - 1);
+      const more = (space - needs.reduce((sum, need) => sum + need, 0)) / Math.max(1, count);
+      let left = 18;
+      used.forEach((button, i) => { button.setFrame($.NSMakeRect(left, HIGH - 272 - 32, needs[i] + more, 32)); left += needs[i] + more + 10; });
     };
     // Beside Chrome's window. Not again once the person has moved it.
     const place = chrome => {
@@ -370,7 +375,7 @@ function showWindow(folder, setup, mode) {
       // Setup is gone: after Ctrl+C at once, because it has started this program. Else counted here and not by the clock, which
       // also goes on while the computer sleeps.
       else if (silent >= 15 || !isThere(run) || isAlone()) { isOver = true; end = 'closed: setup is gone'; panel.close; }
-      else if (current.statusPage && !hasStatusPage) openStatusPage();
+      else if (current.statusPage && !current.page && !hasStatusPage) openStatusPage();
     };
 
     draw(current); place();
@@ -380,7 +385,8 @@ function showWindow(folder, setup, mode) {
       const path = $.NSURL.URLWithString(board.stringForType('public.file-url')).path.js;
       board.releaseGlobally;
       const cut = labels.filter(field => field.cell.cellSizeForBounds($.NSMakeRect(0, 0, field.frame.size.width, 1e4)).height > field.frame.size.height).map(field => field.stringValue.js);
-      report('shown', { path, step: steps[0].stringValue.js, buttons: buttons.filter(button => !button.isHidden).map(button => button.title.js), cut, isVisible: !!panel.isVisible, windows: Array.isArray(chromeWindows('Google Chrome')), finders: chromeProcesses('Finder').length });
+      const shown = buttons.filter(button => !button.isHidden), tight = shown.filter(button => button.fittingSize.width > button.frame.size.width).map(button => button.title.js);
+      report('shown', { path, step: steps[0].stringValue.js, buttons: shown.map(button => button.title.js), cut, tight, isVisible: !!panel.isVisible, windows: Array.isArray(chromeWindows('Google Chrome')), finders: chromeProcesses('Finder').length });
       return $.exit(0);
     }
     // It took so long that setup went on without it: then it must not open anything any more.

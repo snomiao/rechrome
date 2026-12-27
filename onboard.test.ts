@@ -108,6 +108,10 @@ test.each<[string, Partial<Facts>, string]>([
   ["nothing yet", { ...empty, isPageOpen: false }, "openPage"],
   ["nothing can be seen yet", { ...unseen, isPageOpen: false }, "openPage"],
   ["nothing can be seen", unseen, "cannotSee"],
+  ["nothing may be seen, and setup has the token", { ...unseen, isBlocked: true, hasToken: true, isPageOpen: false }, "done"],
+  ["nothing may be seen, and there is no token yet", { ...unseen, isBlocked: true, hasToken: false }, "cannotSee"],
+  ["it is loaded, but setup may not read where the token is", { ...empty, devMode: true, path: "/x", isOurs: true, enabled: true, isBlocked: true, hasToken: false, isTokenLate: true }, "allow"],
+  ["nothing can be seen for a moment, and setup has the old token", { ...unseen, hasToken: true, isOld: true }, "cannotSee"],
   ["Developer mode is off", empty, "developerMode"],
   ["the person says that it is on", { ...empty, saysItIsOn: true }, "drag"],
   ["Developer mode is on", { ...empty, devMode: true }, "drag"],
@@ -196,19 +200,23 @@ test("Chrome is started with the profile and our page only, and never for a prof
   expect(chromePageArguments(chrome, PROFILE, url)).toEqual(["--profile-directory=Profile 1", "--new-window", url]);
   for (const profile of ["Profile 9", "", ".", "..", "../Chrome/Profile 1", 'Profile 1" --x="']) expect(() => chromePageArguments(chrome, profile, url)).toThrow("no profile folder");
   expect(chromePageArguments(chrome, PROFILE, STATUS_PAGE)).toEqual(["--profile-directory=Profile 1", STATUS_PAGE]);
-  for (const other of ["chrome://extensions/", STATUS_PAGE.replace("status", "connect"), STATUS_PAGE.replace("mmlm", "aaaa"), "https://example.com/", "http://127.0.0.1:1/x y", 'http://127.0.0.1:1/"']) expect(() => chromePageArguments(chrome, PROFILE, other)).toThrow();
+  const asking = `${STATUS_PAGE}?setup=65535.${"a-_0".repeat(10)}abc`;
+  expect(chromePageArguments(chrome, PROFILE, asking)).toEqual(["--profile-directory=Profile 1", asking]);
+  for (const other of [`${asking}x`, `${asking}&x=1`, asking.slice(0, -1), asking.replace("setup", "token"), asking.replace("65535", "655350"), asking.replace(".html", "-html"), `${asking}\n`,
+    "chrome://extensions/", STATUS_PAGE.replace("status", "connect"), STATUS_PAGE.replace("mmlm", "aaaa"), "https://example.com/", "http://127.0.0.1:1/x y", 'http://127.0.0.1:1/"']) expect(() => chromePageArguments(chrome, PROFILE, other)).toThrow();
 });
 
 test("over SSH on Windows no Chrome is started: whoever is at the screen is told what to open, and where", async () => {
-  const run = async (sessionId: number | undefined) => {
+  const run = async (sessionId: number | undefined, remote?: string) => {
     const said: string[] = [];
     let opened = 0;
-    await openAtScreen({ sessionId, profile: "me@example.com", address: STATUS_PAGE, open: () => { opened++; }, say: text => said.push(text) });
+    await openAtScreen({ sessionId, remote, profile: "me@example.com", address: STATUS_PAGE, open: () => { opened++; }, say: text => said.push(text) });
     return { opened, said };
   };
   expect(await run(0)).toEqual({ opened: 0, said: [`At the screen of this computer, open this in Chrome, in the profile me@example.com: ${STATUS_PAGE}`] });
   expect(await run(2)).toEqual({ opened: 1, said: [] });
   expect(await run(undefined)).toEqual({ opened: 1, said: [] });
+  expect(await run(undefined, "computer-a")).toEqual({ opened: 0, said: [`At the screen of computer-a, open this in Chrome, in the profile me@example.com: ${STATUS_PAGE}`] });
 });
 
 // ---------- the loop ----------
@@ -285,6 +293,54 @@ test("an extension that was away gets the whole time again for its token", () =>
   expect(at(32, EXTENSION_ID)).toBe(true);
   expect(at(33, other)).toBe(false);
   expect(at(48, other)).toBe(true);
+});
+
+test("where setup may not read Chrome's folder, the window has a button for the page with Allow, and is done with the token", async () => {
+  const pageOf = (n: number) => ({ chrome: "/x/Google Chrome", args: ["--profile-directory=Profile 1", `${STATUS_PAGE}?setup=1.${String(n).repeat(43)}`] });
+  let pressed = 0;
+  const p = play({
+    0: { events: [{ event: "started", lang: "zh-CN" }, SHOWN[1]!] }, 2: { events: [{ event: "pageOpened" }] }, 4: { events: [{ event: "dragged", effect: "Copy" }] },
+    30: { events: [{ event: "button", id: "copyPath" }] }, 95: { events: [{ event: "button", id: "statusPage" }] },
+  }, { facts: () => unseen, platform: "darwin", hasToken: () => p.second() >= 120, allow: { page: () => p.second() < 100 ? pageOf(1) : p.second() < 110 ? pageOf(2) : undefined, onOpen: () => { pressed = p.second(); } } });
+  expect(await runOnboarding(p.options)).toEqual({ how: "done" });
+  expect(p.second()).toBe(120);
+  expect(pressed).toBe(95);
+  expect(p.states[1]!.statusPage).toBeUndefined(); // first the way to load the folder
+  // Nothing can be seen after the drop, so nobody is told that it didn't work.
+  for (const at of [3, 20, 91]) expect(p.states[at]).toMatchObject({ page: PAGE, statusPage: pageOf(1), note: { text: ONBOARD_TEXT.zh.allow, kind: "info" }, steps: [{ done: false }, { done: false }], buttons: [{ id: "openPage" }, { id: "copyPath" }, { id: "statusPage", text: ONBOARD_TEXT.zh.allowPage }] });
+  expect(p.states[31]!.note.text).toBe(`${MAC_TEXT.zh.copied}\n${ONBOARD_TEXT.zh.thenAllow}`);
+  expect(p.states[105]!.statusPage).toEqual(pageOf(2));
+  expect(p.states[115]!.statusPage).toBeUndefined();
+  expect(p.states[115]!.buttons.map(({ id }) => id)).toEqual(["openPage", "copyPath"]);
+  expect(p.states.at(-1)).toMatchObject({ close: 8, note: { text: ONBOARD_TEXT.zh.done }, steps: [{ done: true }, { done: true }] });
+  expect(p.said).toEqual([ONBOARD_TEXT.en.allow]);
+});
+
+test("there, the window goes on to the page with Allow after macOS refused to open the Extensions page", async () => {
+  const p = play({
+    0: { events: SHOWN }, 2: { events: [{ event: "pageFailed", reason: "notAllowed" }] }, 10: { events: [{ event: "button", id: "copyPath" }] },
+  }, { facts: () => unseen, platform: "darwin", hasToken: () => p.second() >= 200, allow: { page: () => undefined, onOpen: () => {} } });
+  expect(await runOnboarding(p.options)).toEqual({ how: "done" });
+  // Whoever doesn't need the path reads there what comes next.
+  expect(p.states[5]!.note).toEqual({ text: `${MAC_TEXT.en.notAllowed}\n${ONBOARD_TEXT.en.thenAllow}`, kind: "bad" });
+  expect(p.states[20]!.note).toEqual({ text: `${MAC_TEXT.en.copied}\n${ONBOARD_TEXT.en.thenAllow}`, kind: "info" });
+  for (const at of [80, 199]) expect(p.states[at]!.note).toEqual({ text: ONBOARD_TEXT.en.allow, kind: "info" });
+});
+
+test("when setup sees the folder loaded but may not read the rest, the page with Allow opens, and nobody is told that all goes by itself", async () => {
+  const asking = { chrome: "/x/Google Chrome", args: ["--profile-directory=Profile 1", `${STATUS_PAGE}?setup=1.${"h".repeat(43)}`] };
+  let opened = 0;
+  const p = play({ 0: { events: SHOWN }, 2: { events: [{ event: "pageOpened" }] }, 6: { chrome: loaded } },
+    { platform: "darwin", hasToken: () => p.second() >= 60, statusPage: { ...asking, args: [asking.args[0]!, STATUS_PAGE] }, allow: { page: () => asking, onOpen: () => { opened++; } } });
+  expect(await runOnboarding(p.options)).toEqual({ how: "done" });
+  expect(p.states[4]!.statusPage).toBeUndefined();
+  // Without `page` beside it, the window opens it by itself.
+  for (const at of [7, 30, 59]) {
+    expect(p.states[at]).toMatchObject({ statusPage: asking, note: { text: ONBOARD_TEXT.en.allowOpens, kind: "info" }, steps: [{ done: true }, { done: true }], buttons: [{ id: "statusPage", text: ONBOARD_TEXT.en.allowPage }] });
+    expect(p.states[at]!.page).toBeUndefined();
+  }
+  expect(opened).toBe(1);
+  expect(p.said.at(-1)).toBe(ONBOARD_TEXT.en.allowOpens);
 });
 
 // Both guide-e2e scripts read there whether the extension made its token by itself.
@@ -995,12 +1051,13 @@ onMac("macOS runs the script, builds the window and the folder to drag, and no t
     // The longest note that each step can have.
     const steps = [await secondStep(lang, LONG_PATH), await secondStep(lang, `/Users/someone/${"書類".repeat(30)}/packages/extension/dist`)];
     expect(steps[0]).toEndWith("/extension/dist");
-    for (const [i, note] of [text.copied, text.notAllowed, `${text.waiting}\n${text.optional}`, text.statusPage, text.notOn, text.token].entries()) {
-      view.write({ ...p.states[0]!, lang, drag: { path: ours, label: "extension", hint: text.dragHere }, steps: [{ text: text.developerMode, done: true }, { text: steps[i] ?? text.dragAgain, done: false }], note: { text: note, kind: "info" }, buttons: [{ id: "openPage", text: text.openPage }, { id: "copyPath", text: text.copyPath }] });
+    for (const [i, note] of [text.copied, text.notAllowed, `${text.waiting}\n${text.optional}`, text.statusPage, text.notOn, text.token, text.allow, `${text.notAllowed}\n${text.thenAllow}`, `${text.copied}\n${text.thenAllow}`, text.allowOpens].entries()) {
+      const third = i > 5 ? [text.allowPage] : [];
+      view.write({ ...p.states[0]!, lang, drag: { path: ours, label: "extension", hint: text.dragHere }, steps: [{ text: text.developerMode, done: true }, { text: steps[i] ?? text.dragAgain, done: false }], note: { text: note, kind: "info" }, buttons: [{ id: "openPage", text: text.openPage }, { id: "copyPath", text: text.copyPath }, ...third.map(text => ({ id: "statusPage" as const, text }))] });
       const result = Bun.spawnSync(macGuide([dir, ME, "--self-test"]), { env: macEnv(), timeout: 60_000 }), events = view.events();
       expect({ code: result.exitCode, events: events.map(event => event.event) }).toEqual({ code: 0, events: ["started", "shown"] });
       expect(events[0]).toMatchObject({ lang: expect.any(String), pid: expect.any(Number) });
-      expect(events[1]).toMatchObject({ step: `✓ ${text.developerMode}`, buttons: [text.openPage, text.copyPath], cut: [], isVisible: false, finders: expect.any(Number) });
+      expect(events[1]).toMatchObject({ step: `✓ ${text.developerMode}`, buttons: [text.openPage, text.copyPath, ...third], cut: [], tight: [], isVisible: false, finders: expect.any(Number) });
       expect(isSameFolder(String(events[1]!.path), ours)).toBe(true);
     }
   }
@@ -1035,7 +1092,7 @@ onMac("the Mac's window opens the Extensions page, says when that fails, and doe
     const until = async (seconds: number, isThere: () => boolean, more?: Partial<WindowState>) => { for (let i = 0; i < seconds * 5 && !isThere(); i++) { write(more); events.push(...view.events()); await Bun.sleep(200); } return isThere(); };
     return { ...written, proc, events, until };
   };
-  const fails = open("fails"), loads = open("loads"), statusPage = { chrome: loads.chrome, args: ["--profile-directory=Profile 1", STATUS_PAGE] };
+  const fails = open("fails"), loads = open("loads"), asking = `${STATUS_PAGE}?setup=1.${"h".repeat(43)}`, statusPage = { chrome: loads.chrome, args: ["--profile-directory=Profile 1", asking] };
   await Promise.all([
     (async () => {
       expect(await fails.until(40, () => fails.events.some(({ event }) => event === "pageFailed"))).toBe(true); // it looks for 20 s
@@ -1045,8 +1102,11 @@ onMac("the Mac's window opens the Extensions page, says when that fails, and doe
     })(),
     (async () => {
       expect(await loads.until(15, () => loads.opened().length > 0)).toBe(true);
+      // Beside the other page it only comes with the button: the folder may not be loaded yet.
+      await loads.until(3, () => false, { statusPage });
+      expect(loads.opened()).toEqual(PAGE.args);
       expect(await loads.until(8, () => loads.opened().length > PAGE.args.length, { page: undefined, statusPage })).toBe(true); // its helper still looks
-      expect(loads.opened()).toEqual([...PAGE.args, "--profile-directory=Profile 1", STATUS_PAGE]);
+      expect(loads.opened()).toEqual([...PAGE.args, "--profile-directory=Profile 1", asking]);
       await loads.until(10, () => loads.proc.exitCode !== null, { close: 0 });
       expect(loads.events.map(({ event }) => event)).toEqual(["started", "shown"]);
     })(),
