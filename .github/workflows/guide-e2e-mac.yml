@@ -1,0 +1,41 @@
+# The window of `rech setup` on macOS, used by nobody but a script with a real mouse: see scripts/guide-e2e-mac.ts.
+# Runs only on a temporary branch, on a disposable computer: it uses Chrome's default profile there.
+name: guide-e2e-mac
+on:
+  push:
+    branches: ['ci/guide-e2e-mac*']
+permissions:
+  contents: read
+concurrency:
+  group: guide-e2e-mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    # macos-latest often waits long for a machine.
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bun install --frozen-lockfile
+      - name: Prepare the pinned Playwright client
+        run: bash scripts/vendor-cli.sh
+      # As in the README. By npm, because Bun doesn't run the script that fetches its program. If it doesn't run, setup asks, and the test says yes.
+      - name: Install the process manager
+        run: npm i -g oxmgr && oxmgr --version || echo "oxmgr doesn't run here"
+      # It ends by itself after 20 minutes at most.
+      - name: Go through the setup as a person would
+        timeout-minutes: 21
+        run: bun scripts/guide-e2e-mac.ts --out "$GITHUB_WORKSPACE/guide-e2e-mac-out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guide-e2e-mac
+          path: guide-e2e-mac-out
+          retention-days: 3
+          if-no-files-found: warn
