@@ -265,6 +265,10 @@ invite + devices. Sessions stay playwright-cli `-s=` sessions, namespaced per sh
   `transportUrl()` rewrites `RECHROME_URL` and the rest of the client stays plain HTTP.
 - **node-datachannel is native**: trusted dev dependency here; a global install gets it lazily in
   `~/.rechrome/webrtc` (`loadRTC`). Keep it out of bundles (`--external node-datachannel`).
+- **A command is sent once.** Whoever loses an answer says what is known: `notSent` when no connection stood (over TLS:
+  before the certificate was accepted), else `notReplayed`, "it may have run". Only `notSent`, a refused connection or the
+  daemon's `restarting` lets a client send it again; read-only commands (`isIdempotentCommand`) aside. A timeout or a helper
+  (`client-daemon.ts`) that dies once it has the command counts as sent. Test with `client-sent.integration.test.ts`.
 - **Signal servers are untrusted** (`signal-relay.ts`, `signal/cloudflare/`, protocol in
   `docs/signal-selfhost.md`). Deploying the default one (rechrome.pages.dev) touches the user's
   Cloudflare account: ask first.

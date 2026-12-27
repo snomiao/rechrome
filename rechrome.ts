@@ -13,7 +13,7 @@ import { readExtensionTokenFromProfile } from "./extension-token.ts";
 import { redact } from "./redact.ts";
 import { READ_COOKIE_USAGE, parseReadCookieArgs, readCookieWireArgs, READ_STORAGE_USAGE, parseReadStorageArgs, readStorageWireArgs, READ_SECRET_USAGE, parseReadSecretArgs, readSecretWireArgs, READ_HEADERS_USAGE, parseReadHeadersArgs, readHeadersWireArgs, FILL_SECRET_USAGE, SECRET_MASK, parseFillSecretArgs, fillSecretWireArgs, readSecretSource, totpCode, totpWaitMs } from "./fill-secret.ts";
 import { NETWORK_USAGE, parseNetworkArgs, networkWireArgs } from "./network.ts";
-import { runClientDaemon, spawnClientDaemon, forwardViaClientDaemon } from "./client-daemon.ts";
+import { neverSent, runClientDaemon, sendViaClientDaemon } from "./client-daemon.ts";
 import { compareVersions, daemonVersionNotice, isOlder, peerVersionOf, versionFields, versionOrder, type DaemonPlace, type PeerVersion } from "./peer-version.ts";
 import { FOCUS_USAGE, parseDurationMs, parseFocusArgs } from "./session-tabs.ts";
 import { createHash, randomBytes } from "crypto";
@@ -94,12 +94,19 @@ export async function waitForRestart(host: string): Promise<boolean> {
   return waited > 0;
 }
 
-/** Whether nothing has run, as the daemon was in its last moment (it says so) or gone (the helper then answers with a 502). */
+/** Whether nothing has run, as the daemon was in its last moment (it says so) or gone (the helper then answers with a 502:
+ *  `notSent`, or from an older helper only the cause). */
 export async function wasRefused(answer: Response | (Error & { code?: string })): Promise<boolean> {
   if (!(answer instanceof Response)) return ["ConnectionRefused", "ECONNREFUSED"].includes(answer.code ?? ""); // before and since Bun 1.4
-  if (answer.status === 502) return (await answer.clone().text()).includes("ECONNREFUSED");
+  if (answer.status === 502) {
+    const text = await answer.clone().text();
+    return text.includes("ECONNREFUSED") || (() => { try { return JSON.parse(text)?.notSent === true; } catch { return false; } })();
+  }
   return answer.status === 503 && (await answer.clone().json().catch(() => undefined))?.restarting === true;
 }
+
+/** rs/src/client.rs says the same. */
+const MAY_HAVE_RUN = "[rech] No answer came. The command may have run, so it was not sent again.";
 
 type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
 
@@ -2210,20 +2217,17 @@ async function callServe(
   if (!webrtcTarget) await waitForRestart(host); // that one is a daemon elsewhere, behind this machine's bridge
   const doFetch = async (): Promise<Response> => {
     if (process.env.RECH_NO_CLIENT_DAEMON !== "1") {
-      try {
-        const daemon = await spawnClientDaemon(selfCommand());
-        return await forwardViaClientDaemon(daemon, {
-          url: serviceUrl(url, "run"),
-          method: "POST",
-          headers: runHeaders,
-          body: runBody,
-          args,
-          ...(webrtcTarget ? { webrtc: { ...webrtcTarget, path: "/run" } } : {}),
-          timeoutMs: runTimeoutMs,
-        });
-      } catch {
-        // Fall through to direct fetch when the local client daemon cannot start.
-      }
+      const answer = await sendViaClientDaemon(selfCommand(), {
+        url: serviceUrl(url, "run"),
+        method: "POST",
+        headers: runHeaders,
+        body: runBody,
+        args,
+        ...(webrtcTarget ? { webrtc: { ...webrtcTarget, path: "/run" } } : {}),
+        timeoutMs: runTimeoutMs,
+      });
+      if (answer) return answer;
+      // The helper never got the command, so it goes directly.
     }
     return fetch(serviceUrl(url, "run"), {
       method: "POST",
@@ -2238,8 +2242,10 @@ async function callServe(
   const first = await doFetch().catch(error => error as Error & { code?: string });
   const sent = !webrtcTarget && await wasRefused(first) && await waitForRestart(host) ? doFetch() : first instanceof Response ? Promise.resolve(first) : Promise.reject(first);
   const res = await sent.catch(async (e) => {
-    if (throwOnFailure) throw new Error("Cannot reach the rechrome daemon. Check that it is running.");
+    const sent = !neverSent(e);
+    if (throwOnFailure) throw new Error(sent ? "The rechrome daemon did not answer. The command may have run." : "Cannot reach the rechrome daemon. Check that it is running.");
     console.error(`[rech] ${e.message}`);
+    if (sent) console.error(MAY_HAVE_RUN);
     const sandboxWarning = sandboxConnectionWarning();
     if (sandboxWarning) console.error(sandboxWarning);
     const dnsResult = await import("dns/promises").then(m => m.lookup(host)).catch(() => null);
@@ -2268,7 +2274,7 @@ async function callServe(
     console.error(`[rech] rech-client -> rech-server[ok]\n  -x: bearer key rejected (used: ${key.slice(0, 4)}...) -> playwright[unknown]${stale ? `\n  ${stale}` : ""}`);
     process.exit(1);
   }
-  const text = await res.text();
+  const text = await res.text().catch(error => { throw new Error(`${error.message}\n${MAY_HAVE_RUN}`); });
   let answer: any;
   try {
     answer = JSON.parse(text);

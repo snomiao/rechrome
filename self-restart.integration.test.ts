@@ -324,7 +324,8 @@ test("a command waits while its daemon restarts, but not for one that should be 
 
 const GONE = { status: 1, stdout: "", stderr: '[rech] connection lost after dispatching non-idempotent command "click"; not replayed (connect ECONNREFUSED 127.0.0.1:9)\n', notReplayed: true };
 const LEAVING = { status: 1, stdout: "", stderr: "[rech] the daemon is restarting. Nothing was done: send the command again\n", files: [], restarting: true };
-test.each([["is gone", GONE, 502], ["is about to go", LEAVING, 503]] as const)("a command that was refused, as its daemon %s, is sent again", async (_, refusal, status) => {
+const NOT_SENT = { status: 1, stdout: "", stderr: "[rech] cannot connect to 127.0.0.1:9: no connection within 10 s. Nothing was sent\n", files: [], notSent: true };
+test.each([["is gone (an older helper says it)", GONE, 502], ["is gone", NOT_SENT, 502], ["is about to go", LEAVING, 503]] as const)("a command that was refused, as its daemon %s, is sent again", async (_, refusal, status) => {
   const home = await mkdtemp(join(tmpdir(), "rech-refused-")), note = join(home, ".rechrome", "restarting");
   await mkdir(join(home, ".rechrome"));
   // Stands in for the helper that every command goes through (client-daemon.ts): it knows when the daemon goes away.

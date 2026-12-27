@@ -5544,6 +5544,34 @@
       ]
     },
     {
+      "name": "answer: 502 with notSent",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":502,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"[rech] WebRTC: no answer\\n\",\"notSent\":true}},{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"opened\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: 502 with notReplayed",
+      "args": [
+        "open",
+        "x.com"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"open\":[{\"status\":502,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"[rech] WebRTC: no answer\\n\",\"notReplayed\":true}},{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"opened\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "r5: git slower than the daemon's idle limit",
       "args": [
         "snapshot"
