@@ -38,7 +38,7 @@ if (argv[0] === "--in-terminal") {
   process.exit(0);
 }
 
-const started = Date.now(), deadline = started + 18 * 60_000;
+const started = Date.now(), deadline = started + 28 * 60_000;
 const outAt = argv.indexOf("--out"), out = resolve(outAt >= 0 ? argv[outAt + 1] ?? "guide-e2e-mac-out" : "guide-e2e-mac-out");
 const repo = resolve(import.meta.dir, ".."), cli = join(repo, "rechrome-cli.mjs"), rech = join(homedir(), ".rechrome"), work = join(homedir(), "guide-e2e-work");
 const raw = join(process.env.RUNNER_TEMP || tmpdir(), "guide-e2e-raw"); // with tokens: never uploaded
@@ -352,7 +352,7 @@ async function closeChrome() {
 }
 let port = 0;
 async function openChrome() {
-  const opened = await command(["/usr/bin/open", "-a", chromeApp, "--args", "--profile-directory=Default", `http://127.0.0.1:${port}/start`]);
+  const opened = await command(["/usr/bin/open", "-a", chromeApp, "--args", "--profile-directory=Default", `http://127.0.0.1:${port}/start`], 240_000);
   if (opened.code) throw new Error(`Chrome could not be opened: ${opened.text}`);
   if (!await wait(120, () => windowWith(/^guide-e2e start/))) throw new Error(`Chrome did not open its first page. Windows: ${await titles()}`);
 }
@@ -478,7 +478,7 @@ async function finish(why?: string) {
   say({ case: "all", ok: !notOk.length, reason: notOk.length ? `not ok: ${notOk.join(", ")}` : "everything works" });
   process.exit(notOk.length ? 1 : 0);
 }
-setTimeout(() => void finish("it did not end within 19 and a half minutes"), 19.5 * 60_000);
+setTimeout(() => void finish("it did not end within 29 and a half minutes"), 29.5 * 60_000);
 
 async function main() {
   await test("environment", [], async () => {

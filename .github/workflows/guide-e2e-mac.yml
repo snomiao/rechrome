@@ -13,7 +13,7 @@ jobs:
   macos:
     # macos-latest often waits long for a machine.
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,9 +28,19 @@ jobs:
       # As in the README. By npm, because Bun doesn't run the script that fetches its program. If it doesn't run, setup asks, and the test says yes.
       - name: Install the process manager
         run: npm i -g oxmgr && oxmgr --version || echo "oxmgr doesn't run here"
-      # It ends by itself after 20 minutes at most.
+      # macOS verifies a program before its first start. That took more than a minute here, and belongs to no case.
+      - name: Let macOS verify Chrome
+        timeout-minutes: 8
+        run: |
+          app="/Applications/Google Chrome.app"; xattr -p com.apple.quarantine "$app" || true
+          sudo xattr -dr com.apple.quarantine "$app" || true
+          mkdir -p "$HOME/Library/Application Support/Google/Chrome"; touch "$HOME/Library/Application Support/Google/Chrome/First Run"
+          time open -a "$app" --args --profile-directory=Default about:blank
+          for i in $(seq 120); do [ -s "$HOME/Library/Application Support/Google/Chrome/Local State" ] && break; sleep 2; done
+          sleep 15; pkill -TERM -x "Google Chrome" || true; sleep 5; pgrep -lx "Google Chrome" || echo "closed"
+      # It ends by itself after 30 minutes at most.
       - name: Go through the setup as a person would
-        timeout-minutes: 21
+        timeout-minutes: 32
         run: bun scripts/guide-e2e-mac.ts --out "$GITHUB_WORKSPACE/guide-e2e-mac-out"
       - uses: actions/upload-artifact@v4
         if: always()
