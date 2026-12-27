@@ -245,15 +245,17 @@ function showWindow(folder, setup, mode) {
       place: program => guarded('place', () => place(chromeWindows(program)[0])),
     });
 
-    // The extension's own page, in the profile that has it.
+    // The extension's own page, in the profile that has it. By itself only when it comes without the other page: then the folder is loaded.
     const openStatusPage = () => {
       const wanted = current.statusPage;
       if (!wanted) return;
       hasStatusPage = true;
       const args = [...wanted.args];
       programOf(wanted);
-      if (args.pop() !== STATUS_PAGE || !args.length || !args.every(arg => /^--(profile-directory|user-data-dir)=/.test(arg))) return;
-      start(wanted.chrome, [...args, STATUS_PAGE]);
+      const address = args.pop();
+      // With "?setup=", it asks the person whether setup may use the profile.
+      if (!address.startsWith(STATUS_PAGE) || !/^(\?setup=\d{1,5}\.[\w-]{43})?$/.test(address.slice(STATUS_PAGE.length)) || !args.length || !args.every(arg => /^--(profile-directory|user-data-dir)=/.test(arg))) return;
+      start(wanted.chrome, [...args, address]);
     };
 
     // ---------- what the person does ----------
@@ -370,7 +372,7 @@ function showWindow(folder, setup, mode) {
       // Setup is gone: after Ctrl+C at once, because it has started this program. Else counted here and not by the clock, which
       // also goes on while the computer sleeps.
       else if (silent >= 15 || !isThere(run) || isAlone()) { isOver = true; end = 'closed: setup is gone'; panel.close; }
-      else if (current.statusPage && !hasStatusPage) openStatusPage();
+      else if (current.statusPage && !current.page && !hasStatusPage) openStatusPage();
     };
 
     draw(current); place();
@@ -380,7 +382,8 @@ function showWindow(folder, setup, mode) {
       const path = $.NSURL.URLWithString(board.stringForType('public.file-url')).path.js;
       board.releaseGlobally;
       const cut = labels.filter(field => field.cell.cellSizeForBounds($.NSMakeRect(0, 0, field.frame.size.width, 1e4)).height > field.frame.size.height).map(field => field.stringValue.js);
-      report('shown', { path, step: steps[0].stringValue.js, buttons: buttons.filter(button => !button.isHidden).map(button => button.title.js), cut, isVisible: !!panel.isVisible, windows: Array.isArray(chromeWindows('Google Chrome')), finders: chromeProcesses('Finder').length });
+      const shown = buttons.filter(button => !button.isHidden), tight = shown.filter(button => button.fittingSize.width > button.frame.size.width).map(button => button.title.js);
+      report('shown', { path, step: steps[0].stringValue.js, buttons: shown.map(button => button.title.js), cut, tight, isVisible: !!panel.isVisible, windows: Array.isArray(chromeWindows('Google Chrome')), finders: chromeProcesses('Finder').length });
       return $.exit(0);
     }
     // It took so long that setup went on without it: then it must not open anything any more.

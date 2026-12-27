@@ -90,7 +90,7 @@ A global install keeps itself up to date in the background; [Updates](#updates) 
 rech setup                 # or: rech setup you@example.com (same as --profile)
 ```
 
-Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. On Windows and macOS, a small window opens there instead: it brings up the Extensions page in that profile, holds the folder for you to drag onto it, and ticks each step (in English, Chinese or Japanese). On Windows it also opens when you run setup over SSH; on a Mac, run setup in Terminal at its screen. macOS may ask whether your terminal may control Google Chrome: that is for bringing up the Extensions page. If you don't allow it, the window says how to open the page yourself. If the profile already has the current extension, nothing opens. The extension makes its token by itself. Setup reads that from the profile, so you don't have to copy anything. It then checks the connection, and saves `RECHROME_URL`. Later versions of the extension [come by themselves](#updates). One from before 0.2.6 needs your help once more: run setup again, and it brings the files in `~/.rechrome/extension` up to date and names the profiles in which to reload the extension.
+Setup starts the background daemon, asks which Chrome profile to use, and opens an install guide **in that profile** for the one manual step Chrome requires: **Load unpacked** the extension at `chrome://extensions`. On Windows and macOS, a small window opens there instead: it brings up the Extensions page in that profile, holds the folder for you to drag onto it, and ticks each step (in English, Chinese or Japanese). On Windows it also opens when you run setup over SSH; on a Mac, run setup in Terminal at its screen. macOS may ask whether your terminal may control Google Chrome: that is for bringing up the Extensions page. If you don't allow it, the window says how to open the page yourself. If the profile already has the current extension, nothing opens. The extension makes its token by itself. Setup reads that from the profile, so you don't have to copy anything. If the system doesn't let it read Chrome's folder, one click on **Allow** in Chrome [does the same](#setup-without-access-to-chromes-folder). It then checks the connection, and saves `RECHROME_URL`. Later versions of the extension [come by themselves](#updates). One from before 0.2.6 needs your help once more: run setup again, and it brings the files in `~/.rechrome/extension` up to date and names the profiles in which to reload the extension.
 
 Check that everything is ready:
 
@@ -455,13 +455,25 @@ rech setup --profile you@example.com --listen local --prefix=rechrome --port 137
 
 ### Options and lifecycle
 
-- `--profile <selector>` / `[name]` — exact email, Chrome profile name, or folder (e.g. `"Profile 1"`), not menu numbers.
+- `--profile <selector>` / `[name]` — exact email, Chrome profile name, or folder (e.g. `"Profile 1"`), not menu numbers. Where setup [can't read Chrome's folder](#setup-without-access-to-chromes-folder): a registered name, a folder, or the Profile Path from `chrome://version`.
 - `--token <tok>` (or `RECH_TOKEN`) — supply the extension token explicitly for headless setups instead of auto-reading Chrome storage.
 - `--listen <local|lan|tailscale|IP>` — choose profile exposure up front (multiple LAN IPs require an explicit IP; LAN binds the selected IP, not `0.0.0.0`). The profile is then reachable only there: it leaves the other scoped listeners. Without this option they stay as they are, and a new profile is local only.
 - `--prefix <path>` / `--port <1-65535>` — path-mounted scoped listener for a reverse proxy (`--prefix` defaults `--port` to management port + 1, i.e. `13776`).
 - `--yes` / `-y` — approve installing `oxmgr` globally (`bun i -g oxmgr` or `npm i -g oxmgr`; default prompt is No) without asking.
 
 **5-step flow:** `[1/5]` detect networks and verify/start the local management daemon → `[2/5]` select Chrome profile (auto-picked if only one exists; non-TTY without `--profile` reads a profile number from stdin if multiple exist) → `[3/5]` unless the current extension is there, open the live install guide in that exact profile (on Windows and macOS a window with the folder to drag, or the same guide in the browser when it can't open) and auto-read the token that the extension makes by itself (up to 15 min; when none comes within 15 s, as with an extension from before 0.3.1, setup opens the extension's status page, which makes one) → `[4/5]` verify the extension bridge handshake (15 min interactive retry window with **Retry connection**) and bind the requested listener → `[5/5]` save `RECHROME_URL` (`1` `<cwd>/.env.local`, `2` `<cwd>/.rechrome/.env.local`, `3` `~/.env.local`, `4` skip), optionally register extra profiles, and run the interactive share picker when running in a TTY without `--listen`.
+
+### Setup without access to Chrome's folder
+
+macOS may not let your terminal read `~/Library/Application Support/Google/Chrome`, most often over SSH. Setup then can't see the profiles, the extension or its token, and does it with your help:
+
+1. Choose the profile. Setup lists the registered ones and the folders that it can see. For any other, open `chrome://version` in that profile and give setup its **Profile Path**, also as `rech setup --profile "<Profile Path>"`.
+2. Load the extension as usual, if the profile isn't registered yet. The window can't tick the steps. Then press Enter in the terminal, or the button in the window or in the guide.
+3. A page of the extension opens and asks **Allow rech setup to use this Chrome profile?** Press **Allow** if it shows the same code as your terminal, and only in the window of the profile that you chose: the page can't tell which profile it is in. If it was another one, setup notices that at the connection check, saves nothing, and asks again.
+
+No browser session can use that page or take a picture of it, also not when you open it in a session's tab.
+
+The token goes encrypted from that page to this one setup on `127.0.0.1`, never into an address or a file on the way. Over SSH to a Mac, setup doesn't start Chrome: it prints the address to open at that Mac's screen. If the page has no **Allow** (an extension from before 0.3.2), copy the token from it and paste it into the terminal or the guide. `--token` works as well, and asks nobody. Each run of setup sets up one profile this way.
 
 **Platform & daemon commands:**
 
