@@ -16,6 +16,7 @@ func mouse(_ type: CGEventType, _ at: CGPoint, from: CGPoint? = nil) throws {
   guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else { throw Problem(why: "macOS makes no mouse event") }
   if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: 1) }
   if let from { event.setIntegerValueField(.mouseEventDeltaX, value: Int64(at.x - from.x)); event.setIntegerValueField(.mouseEventDeltaY, value: Int64(at.y - from.y)) }
+  event.flags = []
   event.post(tap: .cghidEventTap)
 }
 func click(_ at: CGPoint) throws {
@@ -38,9 +39,12 @@ func drag(_ start: CGPoint, _ end: CGPoint) throws {
   try mouse(.leftMouseUp, last)
 }
 func press(_ key: Int, command: Bool) throws {
-  for isDown in [true, false] {
-    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: isDown) else { throw Problem(why: "macOS makes no key event") }
-    event.flags = command ? .maskCommand : []
+  // Command goes down and up like on a keyboard. Without that, macOS takes it for held from then on, and a drag with Command held
+  // means "move", which the window doesn't allow: the drop then has no effect.
+  let steps: [(Int, Bool, Bool)] = command ? [(55, true, true), (key, true, true), (key, false, true), (55, false, false)] : [(key, true, false), (key, false, false)]
+  for (code, isDown, withCommand) in steps {
+    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: isDown) else { throw Problem(why: "macOS makes no key event") }
+    event.flags = withCommand ? .maskCommand : []
     event.post(tap: .cghidEventTap); pause(0.06)
   }
 }
