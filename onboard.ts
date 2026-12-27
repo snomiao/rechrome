@@ -146,7 +146,8 @@ export const ONBOARD_TEXT = {
     openPage: "Extensions page", copyPath: "Copy path", isOn: "It is on",
     opening: "Opening the Extensions page…",
     waiting: "A step is ticked once Chrome has saved it. This can take 10 seconds.",
-    notLoaded: "Nothing was loaded yet. Let go of the folder in the middle of the Extensions page.",
+    notLoaded: "Nothing was loaded yet. Press F5 on the Extensions page, then drag the folder to its middle and let go.",
+    reload: "Developer mode is on now. Press F5 on the Extensions page, then drag the folder again.",
     notOn: "Nothing was loaded: Developer mode is off. If Chrome shows a list of files, go back, turn it on, and drag the folder again.",
     pageFailed: `The page didn't open. Paste this into Chrome's address bar and press Enter: ${PAGE}`,
     cannotSee: "Chrome's settings can't be read right now, so nothing is ticked here. You can do both steps anyway.",
@@ -171,7 +172,8 @@ export const ONBOARD_TEXT = {
     openPage: "打开扩展页", copyPath: "复制路径", isOn: "已经打开了",
     opening: "正在打开扩展页…",
     waiting: "Chrome 保存后，步骤前会出现对勾，最多需要 10 秒。",
-    notLoaded: "还没有加载。请把文件夹拖到扩展页中间再松开。",
+    notLoaded: "还没有加载。请在扩展页按 F5 刷新，再把文件夹拖到页面中间松开。",
+    reload: "开发者模式已经打开。请在扩展页按 F5 刷新，再拖一次文件夹。",
     notOn: "没有加载：开发者模式还没打开。如果 Chrome 显示的是文件列表，请返回，打开开发者模式，再拖一次。",
     pageFailed: `扩展页没有打开。请把这个地址粘贴到 Chrome 的地址栏并回车：${PAGE}`,
     cannotSee: "现在读不到 Chrome 的设置，所以这里不会打勾。两个步骤照样可以做。",
@@ -196,7 +198,8 @@ export const ONBOARD_TEXT = {
     openPage: "拡張機能を開く", copyPath: "パスをコピー", isOn: "オンにした",
     opening: "拡張機能ページを開いています…",
     waiting: "Chrome が保存すると、チェックが付きます。10 秒ほどかかることがあります。",
-    notLoaded: "まだ読み込まれていません。拡張機能ページの中央でフォルダーを離してください。",
+    notLoaded: "まだ読み込まれていません。拡張機能ページで F5 キーを押し、フォルダーをページの中央までドラッグして離してください。",
+    reload: "デベロッパー モードがオンになりました。拡張機能ページで F5 キーを押してから、もう一度フォルダーをドラッグしてください。",
     notOn: "読み込まれていません：デベロッパー モードがオフです。ファイルの一覧が表示されたら、前のページに戻り、オンにしてから、もう一度ドラッグしてください。",
     pageFailed: `ページが開きませんでした。Chrome のアドレスバーに貼り付けて Enter を押してください：${PAGE}`,
     cannotSee: "いまは Chrome の設定を読めないため、チェックが付きません。どちらの手順もそのまま進められます。",
@@ -438,7 +441,7 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
   let beat = 0, lang: Lang | null = null, isShown = false, said = "";
   let isPageOpen = !o.page, hasPageFailed = false, saysItIsOn = false, isClosed = false;
   let hasCopied = false, lastStep: Step | undefined, lastMove = start;
-  let droppedAt: number | undefined, nothingCame: "notLoaded" | "notOn" | undefined;
+  let droppedAt: number | undefined, nothingCame: "notLoaded" | "notOn" | "reload" | undefined;
   let seen = o.facts(), seenAt = start;
   // An unreadable look has no time, and must not pass for an older one.
   let first = seen.isReadable ? seen.loadedAt : undefined;
@@ -473,7 +476,11 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       nothingCame = seen.devMode === false ? "notOn" : "notLoaded";
       saysItIsOn = false;
     }
-    if (seen.devMode) { saysItIsOn = false; if (nothingCame === "notOn") nothingCame = undefined; }
+    if (seen.devMode) {
+      saysItIsOn = false;
+      // A drop that the page doesn't take leaves it counting: until it is loaded again, it takes no other one (DragWrapper in Chrome).
+      if (nothingCame === "notOn") nothingCame = "reload";
+    }
     const step = nextStep({ ...seen, isPageOpen, saysItIsOn, hasToken: o.hasToken?.(), isOld: o.again && !(seen.loadedAt !== first && !Number.isNaN(seen.loadedAt)) });
     if (step !== lastStep) { lastStep = step; lastMove = now(); o.log?.write(`step: ${step}`); }
 

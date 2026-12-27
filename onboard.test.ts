@@ -358,6 +358,18 @@ test("the person's word counts for Developer mode, until a folder didn't get any
   expect(p.states[18]).toMatchObject({ note: { text: ONBOARD_TEXT.en.notOn, kind: "bad" }, steps: [{ done: false }, { done: false }] });
 });
 
+test("after a folder came too early, the page has to be loaded again", async () => {
+  const p = play({
+    1: { events: [...SHOWN, { event: "pageOpened" }] }, 5: { events: [{ event: "dragged", effect: "Copy" }] }, 22: { chrome: { ...empty, devMode: true } },
+    25: { events: [{ event: "dragged", effect: "Copy" }] }, 28: { events: [{ event: "closed" }] },
+  });
+  await runOnboarding(p.options);
+  expect(p.states[20]!.note.text).toBe(ONBOARD_TEXT.en.notOn);
+  expect(p.states[23]).toMatchObject({ note: { text: ONBOARD_TEXT.en.reload, kind: "bad" }, steps: [{ done: true }, { done: false }] });
+  expect(p.states[26]!.note.text).toBe(ONBOARD_TEXT.en.waiting);
+  for (const { reload, notLoaded } of Object.values(ONBOARD_TEXT)) for (const text of [reload, notLoaded]) expect(text).toContain("F5");
+});
+
 test("a file that Chrome is just writing changes nothing, but one that stays unreadable is said", async () => {
   const p = play({ 1: { events: [...SHOWN, { event: "pageOpened" }], chrome: { ...empty, devMode: true } }, 3: { chrome: unseen }, 20: { events: [{ event: "closed" }] } });
   await runOnboarding(p.options);
