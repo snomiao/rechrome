@@ -341,11 +341,14 @@ function showWindow(folder, setup, mode) {
       });
       note.setStringValue(String(state.note.text));
       note.setTextColor(state.note.kind === 'good' ? $.NSColor.systemGreenColor : state.note.kind === 'bad' ? $.NSColor.systemRedColor : $.NSColor.secondaryLabelColor);
-      const count = state.buttons.length, wide = (404 - 10 * (count - 1)) / Math.max(1, count);
-      buttons.forEach((button, i) => {
-        button.setHidden(i >= count);
-        if (i < count) { button.setTitle(String(state.buttons[i].text)); button.setFrame($.NSMakeRect(18 + i * (wide + 10), HIGH - 272 - 32, wide, 32)); }
-      });
+      // Each as wide as its text needs, and an equal part of what is left: macOS versions differ in how much that is.
+      const count = state.buttons.length, used = buttons.slice(0, count);
+      buttons.forEach((button, i) => { button.setHidden(i >= count); });
+      used.forEach((button, i) => { button.setTitle(String(state.buttons[i].text)); });
+      const needs = used.map(button => button.fittingSize.width), space = 404 - 10 * (count - 1);
+      const more = (space - needs.reduce((sum, need) => sum + need, 0)) / Math.max(1, count);
+      let left = 18;
+      used.forEach((button, i) => { button.setFrame($.NSMakeRect(left, HIGH - 272 - 32, needs[i] + more, 32)); left += needs[i] + more + 10; });
     };
     // Beside Chrome's window. Not again once the person has moved it.
     const place = chrome => {
