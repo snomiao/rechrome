@@ -3,8 +3,8 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  afterGuide, buildOpenPageHtml, chromePageArguments, EXTENSION_ID, extensionProgress, fileView, guideNeed, isBehind, isSameFolder, langOf, newViewFolder, nextStep, ONBOARD_TEXT,
-  openAtScreen, openWindowsView, renewWorker, runningVersion, runOnboarding, setupLog, showTheWay, STATUS_PAGE, workerStep, type ExtensionProgress, type Facts, type Onboarding, type OpenPage, type View, type WindowEvent, type WindowState,
+  afterGuide, buildOpenPageHtml, chromePageArguments, EXTENSION_ID, extensionProgress, fileView, guideNeed, isBehind, isSameFolder, langOf, MAC_TEXT, newViewFolder, nextStep, ONBOARD_TEXT,
+  openAtScreen, openMacView, openWindowsView, renewWorker, runningVersion, runOnboarding, setupLog, shortPath, showTheWay, STATUS_PAGE, textFor, workerStep, type ExtensionProgress, type Facts, type Onboarding, type OpenPage, type View, type WindowEvent, type WindowState,
 } from "./onboard.ts";
 
 const root = mkdtempSync(join(tmpdir(), "rech-onboard-"));
@@ -101,6 +101,7 @@ test("the old version runs when Chrome says so, or loaded the folder before its 
 
 const loaded: ExtensionProgress = { isReadable: true, devMode: true, path: "/ours", isOurs: true, enabled: true, loadedAt: 1000 };
 const empty: ExtensionProgress = { isReadable: true, devMode: false, isOurs: false, enabled: false, loadedAt: NaN };
+const LONG_PATH = "/Users/someone/projects/work/somewhere/checkout/tree/main/lib/playwright/packages/extension/dist";
 const unseen: ExtensionProgress = { ...empty, isReadable: false, devMode: undefined };
 
 test.each<[string, Partial<Facts>, string]>([
@@ -136,7 +137,9 @@ test("somebody is only asked for what doesn't come by itself, and nobody is wait
   expect(need({ worker: "0.2.9", isOurs: false })).toBe("may"); // that one reloads the other folder
   expect(need({ worker: "0.2.5" }, true, false)).toBe("no");
   expect(need({ isOurs: false }, false, false)).toBe("no");
-  expect(need({ worker: "0.2.9" }, true, false, "darwin")).toBe("may");
+  expect(need({ worker: "0.2.9" }, true, false, "linux")).toBe("may");
+  expect(need({ worker: "0.2.9" }, true, true, "darwin")).toBe("no");
+  expect(need({ worker: "0.2.5" }, true, true, "darwin")).toBe("may");
 });
 
 test("who closed the optional window isn't asked again, and who didn't touch it isn't there", () => {
@@ -158,6 +161,19 @@ test("every language has the same texts, and none is empty", () => {
     for (const text of Object.values(texts)) expect(typeof text === "function" ? text("X") : text).toMatch(typeof text === "function" ? /X/ : /\S/);
   }
   expect(["zh-CN", "zh", "ja-JP", "ja,en;q=0.8", "en-US", "de", "", null, undefined].map(langOf)).toEqual(["zh", "zh", "ja", "ja", "en", "en", "en", "en", "en"]);
+});
+
+test("on a Mac, the texts have its own keys, and each has the same in every language", () => {
+  for (const lang of ["en", "zh", "ja"] as const) {
+    const mac = textFor(lang, "darwin");
+    expect(Object.keys(MAC_TEXT[lang])).toEqual(Object.keys(MAC_TEXT.en));
+    for (const text of Object.values(mac)) expect(typeof text === "function" ? text("X") : text).not.toMatch(/\bF5\b/);
+    for (const text of [mac.reload, mac.notLoaded]) expect(text).toContain("Cmd+R");
+    expect(mac.copied).toContain("Cmd+Shift+G");
+    expect(mac.notAllowed).toContain("chrome://extensions/");
+    expect(mac.drag).toBe(ONBOARD_TEXT[lang].drag);
+    expect(textFor(lang, "win32")).toEqual({ ...ONBOARD_TEXT[lang], notAllowed: ONBOARD_TEXT[lang].pageFailed });
+  }
 });
 
 test("nobody is told to remove the extension: that would delete the token of the profile", () => {
@@ -216,7 +232,7 @@ function play(script: Record<number, { events?: WindowEvent[]; chrome?: Extensio
     end: how => { ends.push(how); },
   };
   const options: Onboarding = {
-    view, profile: "Someone", folder: "/home/.rechrome/extension", page: PAGE, say: text => said.push(text), signal: stop.signal,
+    view, profile: "Someone", folder: "/home/.rechrome/extension", page: PAGE, say: text => said.push(text), signal: stop.signal, platform: "win32",
     ...more, facts: () => facts, now: () => second * 1000, sleep: async () => { if (++second > 1000) throw new Error("it never ends"); enter(); },
   };
   return { options, states, said, ends, shown: () => shown, second: () => second };
@@ -330,6 +346,16 @@ test("when the page doesn't open, the window says how, and the steps go on", asy
   expect(later.states[4]!.note.text).toBe(ONBOARD_TEXT.en.waiting);
 });
 
+test("a Mac that doesn't let setup open the page: both the window and the terminal say what to do", async () => {
+  const refused = { event: "pageFailed", why: "(-1743)", reason: "notAllowed" }, en = textFor("en", "darwin");
+  const p = play({ 1: { events: SHOWN }, 3: { events: [refused] }, 5: { events: [refused] }, 7: { events: [{ event: "pageOpened" }] }, 9: { events: [{ event: "closed" }] } }, { platform: "darwin" });
+  await runOnboarding(p.options);
+  expect(p.states[2]!.note.text).toBe(en.opening);
+  expect(p.states[5]).toMatchObject({ note: { text: en.notAllowed, kind: "bad" }, buttons: [{ id: "openPage" }, { id: "copyPath" }, { id: "isOn" }] });
+  expect(p.states[7]!.note.text).toBe(en.waiting);
+  expect(p.said).toEqual([en.notAllowed, en.developerMode.slice(3)]);
+});
+
 test("whoever copies the path is told what to do with it, also when the page didn't open", async () => {
   const p = play({ 1: { events: [...SHOWN, { event: "pageFailed" }] }, 3: { events: [{ event: "button", id: "copyPath" }] }, 6: { events: [{ event: "dragged", effect: "Copy" }] }, 8: { events: [{ event: "closed" }] } });
   await runOnboarding(p.options);
@@ -337,6 +363,27 @@ test("whoever copies the path is told what to do with it, also when the page did
   expect(p.states[4]!.note).toEqual({ text: ONBOARD_TEXT.en.copied, kind: "info" });
   expect(p.states[6]!.note.text).toBe(ONBOARD_TEXT.en.waiting);
   for (const { copied } of Object.values(ONBOARD_TEXT)) expect(copied).toContain("chrome://extensions/");
+});
+
+test("a page that failed late is no news for whoever has got further without it", async () => {
+  const en = textFor("en", "darwin"), copy = { event: "button", id: "copyPath" }, late = { event: "pageFailed", why: "(-1712)", isPast: true };
+  const p = play({ 1: { events: SHOWN }, 3: { events: [copy] }, 5: { events: [late] }, 7: { events: [{ event: "closed" }] } }, { platform: "darwin" });
+  await runOnboarding(p.options);
+  expect(p.states[6]).toMatchObject({ note: { text: en.copied }, buttons: [{ id: "openPage" }, { id: "copyPath" }, { id: "isOn" }] });
+  expect(p.said).toEqual([en.developerMode.slice(3)]);
+  // Who then asks for the page is told again when it doesn't open.
+  const again = play({ 1: { events: [...SHOWN, copy] }, 3: { events: [{ event: "button", id: "openPage" }] }, 5: { events: [{ event: "pageFailed" }] }, 7: { events: [{ event: "closed" }] } }, { platform: "darwin" });
+  await runOnboarding(again.options);
+  expect([2, 4, 6].map(second => again.states[second]!.note.text)).toEqual([en.copied, en.opening, en.pageFailed]);
+});
+
+test("a long path loses its middle, never its end", () => {
+  expect(shortPath("/Users/me/.rechrome/extension")).toBe("/Users/me/.rechrome/extension");
+  expect(shortPath(LONG_PATH)).toBe("/Users/someone/projects/work/somewhere/check…/extension/dist");
+  expect(shortPath(LONG_PATH)).toHaveLength(60);
+  expect(shortPath(`C:\\Users\\${"a".repeat(80)}\\extension\\dist`)).toMatch(/^C:\\Users\\a+…\\extension\\dist$/);
+  expect(shortPath(`/Users/${"a".repeat(200)}`)).toBe(`…${"a".repeat(48)}`);
+  expect(shortPath(`/Users/me/${"書類".repeat(30)}/extension/dist`).length).toBeLessThan(45);
 });
 
 test("an extension that is switched off has to be switched on, not dragged", async () => {
@@ -545,6 +592,46 @@ test("Windows starts the window by a task, which is deleted once it is up", asyn
   expect(readdirSync(join(rechDir, "onboard"))).toEqual([]);
 });
 
+test("a Mac starts the window itself, and only where there is a screen to show it on", async () => {
+  const rechDir = join(home, ".rechrome"), log = setupLog(join(rechDir, "logs")), ran: string[][] = [], started: string[][] = [];
+  let ended!: (code: number) => void, kills = 0, signal: string | null = null;
+  const open = (code: number, stderr = "") => openMacView(rechDir, log, async command => { ran.push(command); return { code, stderr }; }, (command, errors) => {
+    started.push(command);
+    writeFileSync(errors, "guide.js: execution error\n");
+    return { pid: 4711, exited: new Promise<number>(resolve => { ended = resolve; }), signal: () => signal, kill: () => { kills++; } };
+  });
+  expect(await open(3)).toContain("over SSH");
+  expect(await open(4)).toContain("Somebody else's session");
+  expect(await open(1, "no osascript\nmore")).toBe("The guide's window could not be started: no osascript");
+  expect(started).toEqual([]);
+  expect(existsSync(join(rechDir, "onboard"))).toBe(false);
+
+  const crashed = await open(0) as View, dir = started[0]!.at(-2)!;
+  expect(ran.at(-1)).toEqual([...started[0]!.slice(0, -2), "--at-screen"]);
+  expect(started[0]!.at(-1)).toBe(String(process.pid));
+  expect(started[0]!.slice(0, 3)).toEqual(["/usr/bin/osascript", "-l", "JavaScript"]);
+  expect(existsSync(started[0]![3]!)).toBe(true);
+  signal = "SIGSEGV";
+  ended(139);
+  await Bun.sleep(5);
+  crashed.end("remove");
+  expect(existsSync(dir)).toBe(false);
+  expect(kills).toBe(0); // its number may be somebody else's by now
+  expect(readFileSync(log.path, "utf8")).toEndWith("window: process 4711 ended with SIGSEGV: guide.js: execution error\n");
+
+  // Setup goes on without it: then it must not come up later. But one that says "Done" is left to do that.
+  (await open(0) as View).end("leave");
+  expect(kills).toBe(0);
+  (await open(0) as View).end("remove");
+  expect(kills).toBe(1);
+  ended(143);
+  await Bun.sleep(5);
+  expect(readFileSync(log.path, "utf8").trimEnd().split("\n")).toHaveLength(1);
+
+  const broken = await openMacView(rechDir, log, async () => ({ code: 0, stderr: "" }), () => { throw new Error("no such program"); });
+  expect(broken).toBe("The guide's window could not be started: Error: no such program");
+});
+
 // ---------- the version that runs ----------
 
 test("the running version is what a link says first, and without a link there is none", () => {
@@ -639,3 +726,329 @@ test.skipIf(process.platform !== "win32")("Windows PowerShell reads the script, 
   // It takes no folder from anywhere else.
   expect(powershell(["-STA", "-File", script, "-Dir", home, "-SelfTest"]).exitCode).toBe(2);
 }, 180_000);
+
+const macScript = join(import.meta.dir, "onboard", "guide.js"), macSource = readFileSync(macScript, "utf8");
+/** Its functions that need no Mac. */
+const macFunctions = (mac: object = {}, more: object = {}) => new Function("ObjC", "$", `${macSource}\nreturn { spot, sendOn, pageOpener, chromeProcesses };`)({ import: () => {}, ...more }, mac) as {
+  spot: (chrome: object | undefined, area: object, wide: number, high: number) => { x: number; y: number };
+  sendOn: (chromes: () => (() => unknown)[], address: string, wait: () => void, now: () => number) => WindowEvent;
+  pageOpener: (o: object) => { open(state: object): void; follow(state: object): void; goneOn(): void; end(): void };
+  chromeProcesses: (program: string) => number[];
+};
+const { spot, sendOn, pageOpener } = macFunctions();
+
+test("the Mac's script lets nobody move the folder away, and says its process id first", () => {
+  expect(macSource).toContain("$.NSDragOperationCopy | $.NSDragOperationLink }");
+  expect(macSource).not.toMatch(/NSDragOperation(Generic|Move)|convertPointFromView|protocols:/);
+  expect(macSource).toContain(`STATUS_PAGE = '${STATUS_PAGE}'`);
+  expect(macSource).toContain("silent >= 15");
+  expect(macSource).toContain("NSWindowStyleMaskNonactivatingPanel");
+  expect(macSource.indexOf("report('started'")).toBeWithin(1, macSource.indexOf("app = $.NSApplication"));
+  expect(macSource).not.toMatch(/token|RECHROME_URL|Preferences\b/);
+  // JavaScript's null in the place of an object ends the script without a word.
+  expect(macSource.replace(/^\s*\/\/.*$/gm, "")).not.toMatch(/\bnull\b/);
+});
+
+test("on a Mac, the window stands beside Chrome's, and never over the middle of the page if it can be helped", () => {
+  const area = { left: 0, top: 25, right: 1600, bottom: 900 };
+  expect(spot(undefined, area, 440, 440)).toEqual({ x: 1144, y: 444 });
+  expect(spot({ left: 0, top: 25, right: 1100, bottom: 900 }, area, 440, 440)).toEqual({ x: 1116, y: 444 });
+  expect(spot({ left: 500, top: 25, right: 1600, bottom: 900 }, area, 440, 440)).toEqual({ x: 44, y: 444 });
+  expect(spot({ left: 0, top: 25, right: 1600, bottom: 900 }, area, 440, 440)).toEqual({ x: 1144, y: 444 }); // no room: the corner
+  expect(spot({ left: 440, top: 25, right: 1540, bottom: 900 }, area, 440, 440)).toEqual({ x: 16, y: 444 }); // that corner is further from the middle
+  // A second screen on the left has numbers below 0.
+  expect(spot({ left: -1500, top: 0, right: -900, bottom: 800 }, { left: -1600, top: 0, right: 0, bottom: 900 }, 440, 440)).toEqual({ x: -884, y: 444 });
+});
+
+/** Chrome as a script sees it. `goesTo`: what the tab shows after it was sent on. */
+function fakeChrome(urls: string[], { goesTo = "chrome://extensions/", error, isLoading = 0 }: { goesTo?: string; error?: object; isLoading?: number } = {}) {
+  const sent: [number, string][] = [];
+  let asked = 0;
+  const tabs = {
+    url: () => { asked++; if (error) throw error; return [...urls]; }, id: () => urls.map((_, i) => `t${i}`),
+    byId: (id: string) => {
+      const at = Number(id.slice(1)), tab = { loading: () => isLoading-- > 0 };
+      Object.defineProperty(tab, "url", { get: () => () => urls[at], set: value => { sent.push([at, value]); urls[at] = goesTo; } });
+      return tab;
+    },
+  };
+  return { chrome: { windows: { id: () => [1], byId: () => ({ tabs }) } }, sent, asked: () => asked };
+}
+
+test("on a Mac, only the tab with setup's page is sent on, and it counts once the page is there", () => {
+  const address = "http://127.0.0.1:1/setup/x/open/0123";
+  let waits = 0;
+  const run = (...chromes: ReturnType<typeof fakeChrome>[]) => { waits = 0; return sendOn(() => chromes.map(({ chrome }) => () => chrome), address, () => { waits++; }, () => waits * 250); };
+  const other = fakeChrome(["https://example.com/"]), right = fakeChrome(["https://example.com/", address], { isLoading: 3 });
+  expect(run(other, right)).toEqual({ event: "pageOpened" });
+  expect([other.sent, right.sent, waits]).toEqual([[], [[1, "chrome://extensions/"]], 3]);
+  expect(run(fakeChrome([address], { goesTo: "chrome-error://x/" }))).toEqual({ event: "pageFailed", why: "the page did not change" });
+  expect(run(other)).toMatchObject({ event: "pageFailed", why: expect.stringContaining("was not found") });
+  // Refused: asked once and never again.
+  const refused = fakeChrome([address], { error: Object.assign(new Error("Nicht autorisiert"), { errorNumber: -1743 }) });
+  expect(run(refused)).toMatchObject({ event: "pageFailed", reason: "notAllowed" });
+  expect([refused.asked(), refused.sent, waits]).toEqual([1, [], 0]);
+  const silent = fakeChrome([address], { error: { errorNumber: -1712 } });
+  expect(run(silent)).toMatchObject({ event: "pageFailed", why: expect.stringContaining("-1712") });
+  expect(silent.asked()).toBe(1);
+  // One that is still starting is asked again.
+  const starting = fakeChrome([address], { error: { errorNumber: -600 } });
+  expect(run(starting).event).toBe("pageFailed");
+  expect(starting.asked()).toBe(80);
+  // Chrome ran already: the process that only hands over the address is gone when it is asked for, or while the list is made.
+  const page = fakeChrome([address]), gone = () => { throw new Error("Application can't be found."); };
+  let lists = 0;
+  waits = 0;
+  expect(sendOn(() => ++lists === 1 ? gone() : [gone, () => page.chrome], address, () => { waits++; }, () => waits * 250)).toEqual({ event: "pageOpened" });
+  expect(page.sent).toEqual([[0, "chrome://extensions/"]]);
+});
+
+test("on a Mac, whoever opens the page by hand in setup's own window, while macOS is asking, has opened it", () => {
+  const address = "http://127.0.0.1:1/setup/x/open/0123";
+  const run = (...windows: string[][]) => {
+    let waits = 0;
+    const byId = (id: number) => ({ tabs: fakeChrome(windows[id - 1]!).chrome.windows.byId().tabs });
+    return sendOn(() => [() => ({ windows: { id: () => windows.map((_, i) => i + 1).reverse(), byId } })], address, () => { waits++; }, () => waits * 250);
+  };
+  expect(run(["https://example.com/"], ["chrome://extensions/"])).toEqual({ event: "pageOpened", byHand: true });
+  // In an older window it may be the page of another profile.
+  expect(run(["chrome://extensions/"], ["https://example.com/"]).event).toBe("pageFailed");
+  expect(run(["chrome://extensions/"], [address])).toEqual({ event: "pageOpened" });
+});
+
+test("on a Mac, a Chrome is also asked when none of its windows is on the screen", () => {
+  const app = (pid: number, name: string | undefined, activationPolicy = 0) => ({ processIdentifier: pid, activationPolicy, isNil: () => false, executableURL: { isNil: () => !name, lastPathComponent: { js: name } } });
+  const apps = [app(1, "Finder"), app(2, "Google Chrome"), app(3, "Google Chrome", 2), app(4, "Google Chrome"), app(5, undefined), app(6, "Google Chrome Helper")];
+  const window = (pid: number) => ({ kCGWindowOwnerPID: pid, kCGWindowLayer: 0, kCGWindowBounds: { X: 0, Y: 0, Width: 900, Height: 700 } });
+  const ask = (windows: object[]) => macFunctions({
+    CGWindowListCopyWindowInfo: () => windows, NSWorkspace: { sharedWorkspace: { runningApplications: { js: apps } } },
+    NSRunningApplication: { runningApplicationWithProcessIdentifier: (pid: number) => apps.find(({ processIdentifier }) => processIdentifier === pid) },
+  }, { castRefToObject: (x: unknown) => x, deepUnwrap: (x: unknown) => x }).chromeProcesses("Google Chrome");
+  expect(ask([])).toEqual([2, 4]);
+  expect(ask([window(1), window(4), window(4)])).toEqual([4, 2]); // the one in front first
+});
+
+/** What opens the page on a Mac, with programs that do nothing. Each helper runs until `ends`. */
+function opening(devMode = false) {
+  const did: unknown[][] = [], helpers: { ends(output: string, code?: number): void; isRunning(): boolean }[] = [];
+  const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", state = { page: { ...PAGE, chrome }, steps: [{ done: devMode }, { done: false }] };
+  const note = (what: string) => (...args: unknown[]) => { did.push([what, ...args]); };
+  const opener = pageOpener({
+    start: note("start"), copy: note("copy"), report: note("report"), problem: note("problem"), place: note("place"),
+    startHelper: (...args: unknown[]) => {
+      let isRunning = true, said = "", exitCode = 0;
+      did.push(["helper", ...args]);
+      helpers.push({ ends: (output, code = 0) => { isRunning = false; said = output; exitCode = code; }, isRunning: () => isRunning });
+      return { isRunning: () => isRunning, end: () => { isRunning = false; did.push(["end"]); }, output: () => said, code: () => exitCode };
+    },
+  });
+  return { opener, state, helpers, chrome, new: () => did.splice(0), wait: (seconds: number, now: object = state) => { for (let i = 0; i < seconds; i++) opener.follow(now); } };
+}
+const COPIED = ["copy", "chrome://extensions/"], ASKING = ["report", "pageFailed", { why: expect.stringContaining("still be asking"), reason: "notAllowed" }];
+
+test("on a Mac, Chrome gets setup's page and a helper sends it on: what that says is what setup hears", () => {
+  const o = opening();
+  o.opener.open(o.state);
+  expect(o.new()).toEqual([["start", o.chrome, PAGE.args], ["helper", PAGE.args.at(-1), "Google Chrome"]]);
+  o.opener.open(o.state); // it is still at it
+  o.wait(10);
+  expect(o.new()).toEqual([]);
+  o.helpers[0]!.ends(`{"event":"pageOpened"}\n`);
+  o.wait(3);
+  expect(o.new()).toEqual([["place", "Google Chrome"], ["report", "pageOpened", {}]]);
+
+  for (const [output, more] of [[`{"event":"pageFailed","why":"no","reason":"notAllowed"}`, { why: "no", reason: "notAllowed" }], ["", { why: "the program that opens the page ended with 9" }], ["null", { why: "the program that opens the page ended with 9" }]] as const) {
+    o.opener.open(o.state);
+    o.new();
+    o.helpers.at(-1)!.ends(output, 9);
+    o.wait(2);
+    expect(o.new()).toEqual([["place", "Google Chrome"], COPIED, ["report", "pageFailed", more]]);
+  }
+  // Nothing but Chrome is started, and with no other page.
+  for (const page of [{ ...PAGE, chrome: "/bin/sh" }, { chrome: o.chrome, args: ["https://example.com/"] }]) {
+    o.opener.open({ ...o.state, page });
+    expect(o.new()).toEqual([COPIED, ["report", "pageFailed", { why: expect.stringMatching(/not Chrome|not setup's page/) }]]);
+  }
+});
+
+test("on a Mac, a question that nobody answers is said once after 45 s, and the button then tries again", () => {
+  const o = opening();
+  o.opener.open(o.state);
+  o.new();
+  o.wait(44);
+  expect(o.new()).toEqual([]);
+  o.wait(30);
+  expect(o.new()).toEqual([COPIED, ASKING]);
+  o.opener.open(o.state);
+  expect(o.new().map(([what]) => what)).toEqual(["end", "start", "helper"]);
+  o.wait(45);
+  expect(o.new()).toEqual([COPIED, ASKING]);
+  // It fails for good after that: only for the log. The person goes on by hand, and has something else on the clipboard.
+  o.helpers[1]!.ends(`{"event":"pageFailed","why":"(-1712)"}`);
+  o.wait(2);
+  expect(o.new()).toEqual([["place", "Google Chrome"], ["problem", "openPage", "(-1712)"]]);
+  // But a page that opens is said, however late.
+  o.opener.open(o.state);
+  o.wait(50);
+  o.new();
+  o.helpers[2]!.ends(`{"event":"pageOpened"}`);
+  o.wait(1);
+  expect(o.new().at(-1)).toEqual(["report", "pageOpened", {}]);
+});
+
+test("on a Mac, a page that fails leaves the clipboard to whoever has got further without it", () => {
+  const isOn = { steps: [{ done: true }, { done: false }] };
+  const failed = (devMode: boolean, meanwhile: (o: ReturnType<typeof opening>) => object | void) => {
+    const o = opening(devMode);
+    o.opener.open(o.state);
+    const now = { ...o.state, ...meanwhile(o) };
+    o.new();
+    o.helpers[0]!.ends(`{"event":"pageFailed","why":"no"}`);
+    o.wait(1, now);
+    return o.new().slice(1);
+  };
+  const quiet = [["report", "pageFailed", { why: "no", isPast: true }]], loud = [COPIED, ["report", "pageFailed", { why: "no" }]];
+  expect(failed(false, o => o.opener.goneOn())).toEqual(quiet); // the path is copied, or the folder dropped
+  expect(failed(false, () => isOn)).toEqual(quiet);
+  expect(failed(true, () => isOn)).toEqual(loud); // it was on before: that says nothing about the page
+  expect(failed(false, o => { o.opener.goneOn(); o.opener.open(o.state); })).toEqual(loud); // asked for the page after that
+});
+
+test("on a Mac, nobody waits for the page any more once the folder is loaded", () => {
+  for (const more of [{ statusPage: {} }, { close: 8 }]) {
+    const o = opening();
+    o.opener.open(o.state);
+    o.new();
+    o.wait(60, { ...o.state, page: undefined, ...more });
+    expect(o.new()).toEqual([["end"]]);
+    expect(o.helpers[0]!.isRunning()).toBe(false);
+  }
+});
+
+const onMac = test.skipIf(process.platform !== "darwin");
+const macGuide = (args: string[]) => ["/usr/bin/osascript", "-l", "JavaScript", macScript, ...args], macEnv = () => ({ ...process.env, HOME: home }), ME = String(process.pid);
+/** Only writes down what it is started with. With --hidden, the window's helper asks no Chrome either, and nothing is copied. */
+function writtenChrome(name = "a") {
+  const folder = join(home, name), opened = join(folder, "opened"), chrome = join(folder, "Google Chrome");
+  mkdirSync(folder);
+  writeFileSync(chrome, `#!/bin/sh\nprintf '%s\\n' "$@" >> '${opened}'\n`, { mode: 0o755 });
+  return { chrome, opened: () => existsSync(opened) ? readFileSync(opened, "utf8").trimEnd().split("\n") : [] };
+}
+
+onMac("macOS runs the script, builds the window and the folder to drag, and no text is cut off", async () => {
+  const dir = newViewFolder(join(home, ".rechrome")), view = fileView(dir), p = play({ 0: { events: SHOWN }, 1: { events: [{ event: "closed" }] } });
+  await runOnboarding(p.options);
+  const secondStep = async (lang: string, path: string) => {
+    const other = play({ 0: { events: [{ ...SHOWN[0]!, lang }, SHOWN[1]!, { event: "pageOpened" }] }, 2: { events: [{ event: "closed" }] } }, { platform: "darwin", facts: () => ({ ...loaded, isOurs: false, path }) });
+    await runOnboarding(other.options);
+    return other.states[1]!.steps[1]!.text;
+  };
+  for (const lang of ["en", "zh", "ja"] as const) {
+    const text = textFor(lang, "darwin");
+    // The longest note that each step can have.
+    const steps = [await secondStep(lang, LONG_PATH), await secondStep(lang, `/Users/someone/${"書類".repeat(30)}/packages/extension/dist`)];
+    expect(steps[0]).toEndWith("/extension/dist");
+    for (const [i, note] of [text.copied, text.notAllowed, `${text.waiting}\n${text.optional}`, text.statusPage, text.notOn].entries()) {
+      view.write({ ...p.states[0]!, lang, drag: { path: ours, label: "extension", hint: text.dragHere }, steps: [{ text: text.developerMode, done: true }, { text: steps[i] ?? text.dragAgain, done: false }], note: { text: note, kind: "info" }, buttons: [{ id: "openPage", text: text.openPage }, { id: "copyPath", text: text.copyPath }] });
+      const result = Bun.spawnSync(macGuide([dir, ME, "--self-test"]), { env: macEnv(), timeout: 60_000 }), events = view.events();
+      expect({ code: result.exitCode, events: events.map(event => event.event) }).toEqual({ code: 0, events: ["started", "shown"] });
+      expect(events[0]).toMatchObject({ lang: expect.any(String), pid: expect.any(Number) });
+      expect(events[1]).toMatchObject({ step: `✓ ${text.developerMode}`, buttons: [text.openPage, text.copyPath], cut: [], isVisible: false, finders: expect.any(Number) });
+      expect(isSameFolder(String(events[1]!.path), ours)).toBe(true);
+    }
+  }
+  // It takes no folder from anywhere else.
+  expect(Bun.spawnSync(macGuide([home, ME, "--self-test"]), { env: macEnv() }).exitCode).toBe(2);
+}, 120_000);
+
+onMac("the Mac's window opens the extension's page once, and is gone with its folder after the end", async () => {
+  mkdirSync(join(home, ".rechrome", "logs"));
+  const dir = newViewFolder(join(home, ".rechrome")), view = fileView(dir), { chrome, opened } = writtenChrome();
+  const state: WindowState = { beat: 1, lang: "en", title: "t", profile: "p", steps: [{ text: "1", done: true }, { text: "2", done: true }], drag: { path: ours, label: "extension", hint: "h" }, note: { text: "n", kind: "good" }, buttons: [], statusPage: { chrome, args: ["--profile-directory=Profile 1", STATUS_PAGE] } };
+  view.write(state);
+  const proc = Bun.spawn(macGuide([dir, ME, "--hidden"]), { env: macEnv(), stdout: "ignore", stderr: "ignore" });
+  for (let i = 0; i < 100 && !opened().length; i++) await Bun.sleep(100);
+  for (let beat = 2; beat < 5; beat++) { view.write({ ...state, beat }); await Bun.sleep(700); }
+  expect(opened()).toEqual(["--profile-directory=Profile 1", STATUS_PAGE]);
+  view.write({ ...state, beat: 9, close: 1 });
+  expect(await proc.exited).toBe(0);
+  expect(view.events().filter(event => event.event !== "started")).toEqual([]);
+  expect(existsSync(dir)).toBe(false);
+  expect(readFileSync(join(home, ".rechrome", "logs", "setup.log"), "utf8")).toMatch(/^[^\n]+\] window \d+: closed, as setup said\n$/);
+}, 60_000);
+
+onMac("the Mac's window opens the Extensions page, says when that fails, and doesn't wait for it once the folder is loaded", async () => {
+  const open = (name: string) => {
+    const dir = newViewFolder(join(home, ".rechrome")), view = fileView(dir), written = writtenChrome(name), events: WindowEvent[] = [];
+    let beat = 0;
+    const state: WindowState = { beat, lang: "en", title: "t", profile: "p", steps: [{ text: "1", done: false }, { text: "2", done: false }], drag: { path: ours, label: "extension", hint: "h" }, note: { text: "n", kind: "info" }, buttons: [], page: { ...PAGE, chrome: written.chrome } };
+    const write = (more: Partial<WindowState> = {}) => view.write({ ...state, beat: ++beat, ...more });
+    write();
+    const proc = Bun.spawn(macGuide([dir, ME, "--hidden"]), { env: macEnv(), stdout: "ignore", stderr: "ignore" });
+    const until = async (seconds: number, isThere: () => boolean, more?: Partial<WindowState>) => { for (let i = 0; i < seconds * 5 && !isThere(); i++) { write(more); events.push(...view.events()); await Bun.sleep(200); } return isThere(); };
+    return { ...written, proc, events, until };
+  };
+  const fails = open("fails"), loads = open("loads"), statusPage = { chrome: loads.chrome, args: ["--profile-directory=Profile 1", STATUS_PAGE] };
+  await Promise.all([
+    (async () => {
+      expect(await fails.until(40, () => fails.events.some(({ event }) => event === "pageFailed"))).toBe(true); // it looks for 20 s
+      expect(fails.opened()).toEqual(PAGE.args);
+      expect(fails.events.slice(2)).toEqual([{ event: "copied", text: "chrome://extensions/" }, { event: "pageFailed", why: "setup's page was not found in Chrome" }]);
+      await fails.until(10, () => fails.proc.exitCode !== null, { close: 0 });
+    })(),
+    (async () => {
+      expect(await loads.until(15, () => loads.opened().length > 0)).toBe(true);
+      expect(await loads.until(8, () => loads.opened().length > PAGE.args.length, { page: undefined, statusPage })).toBe(true); // its helper still looks
+      expect(loads.opened()).toEqual([...PAGE.args, "--profile-directory=Profile 1", STATUS_PAGE]);
+      await loads.until(10, () => loads.proc.exitCode !== null, { close: 0 });
+      expect(loads.events.map(({ event }) => event)).toEqual(["started", "shown"]);
+    })(),
+  ]);
+  expect([await fails.proc.exited, await loads.proc.exited]).toEqual([0, 0]);
+}, 90_000);
+
+onMac("the Mac's window never comes up when setup has ended while it was loading", async () => {
+  mkdirSync(join(home, ".rechrome", "logs"));
+  const dir = newViewFolder(join(home, ".rechrome")), view = fileView(dir), { chrome, opened } = writtenChrome();
+  view.write({ beat: 1, lang: "en", title: "t", profile: "p", steps: [{ text: "1", done: false }, { text: "2", done: false }], drag: { path: ours, label: "extension", hint: "h" }, note: { text: "n", kind: "info" }, buttons: [], page: { ...PAGE, chrome } });
+  const setup = Bun.spawn([process.execPath, "-e", `Bun.spawn(["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh", ...${JSON.stringify(macGuide([dir]))}, String(process.pid), "--hidden"], { stdio: ["ignore", "ignore", "ignore"], detached: true }); process.exit(130)`], { env: macEnv(), stdout: "ignore", stderr: "ignore" });
+  expect(await setup.exited).toBe(130);
+  const seen: WindowEvent[] = [];
+  for (let i = 0; i < 120 && existsSync(dir); i++) { await Bun.sleep(50); seen.push(...view.events()); }
+  expect(existsSync(dir)).toBe(false);
+  expect(seen.map(({ event }) => event)).not.toContain("shown");
+  expect(opened()).toEqual([]);
+  expect(readFileSync(join(home, ".rechrome", "logs", "setup.log"), "utf8")).toEndWith("came too late: setup is gone\n");
+}, 60_000);
+
+onMac("the Mac's window closes by itself, and at once, when setup was killed", async () => {
+  mkdirSync(join(home, ".rechrome", "logs"));
+  const dir = newViewFolder(join(home, ".rechrome")), view = fileView(dir);
+  view.write({ beat: 1, lang: "en", title: "t", profile: "p", steps: [{ text: "1", done: false }, { text: "2", done: false }], drag: { path: ours, label: "extension", hint: "h" }, note: { text: "n", kind: "info" }, buttons: [] });
+  const setup = Bun.spawn([process.execPath, "-e", `Bun.spawn([...${JSON.stringify(macGuide([dir]))}, String(process.pid), "--hidden"], { stdio: ["ignore", "ignore", "ignore"], detached: true }); await Bun.sleep(60000)`], { env: macEnv(), stdout: "ignore", stderr: "ignore" });
+  const seen: WindowEvent[] = [];
+  for (let i = 0; i < 100 && !seen.some(event => event.event === "shown"); i++) { await Bun.sleep(100); seen.push(...view.events()); }
+  expect(seen.map(event => event.event)).toEqual(["started", "shown"]);
+  setup.kill("SIGKILL");
+  await setup.exited;
+  for (let i = 0; i < 80 && view.isAlive(seen[0]!.pid!); i++) await Bun.sleep(100);
+  expect(view.isAlive(seen[0]!.pid!)).toBe(false);
+  expect(existsSync(dir)).toBe(false);
+  expect(readFileSync(join(home, ".rechrome", "logs", "setup.log"), "utf8")).toEndWith("closed: setup is gone\n");
+}, 60_000);
+
+test.skipIf(process.platform === "win32")("a question of setup stays on the screen of a real terminal", async () => {
+  const script = `import { createInterface } from "node:readline"; import { askInTerminal } from ${JSON.stringify(join(import.meta.dir, "onboard.ts"))};
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    askInTerminal(rl, "\\nPick one:\\n  Choice [1]: ").then(answer => { console.log("got " + answer); rl.close(); });`;
+  let shown = "", before = "";
+  const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, TERM: "xterm-256color" }, terminal: { cols: 80, rows: 24, data(terminal, bytes) {
+    shown += new TextDecoder().decode(bytes);
+    if (!before && /Choice \[1\]: /.test(shown)) setTimeout(() => { before = shown; terminal.write("2\r"); }, 300);
+  } } });
+  expect(await child.exited).toBe(0);
+  expect(shown).toContain("got 2");
+  // What was shown before the last "clear from here" is gone.
+  expect(before.split("\x1b[0J").at(-1)).toContain("Choice [1]: ");
+  expect(before).toContain("Pick one:");
+}, 30_000);

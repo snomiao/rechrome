@@ -1,12 +1,12 @@
 // Helps somebody load the extension into a Chrome profile, which nobody but them can do: Chrome wants Developer mode on,
 // and a folder on its Extensions page. `rech setup` uses it.
 //
-//   setup ── state.json ──▶ window (onboard/guide.ps1) ── events.jsonl ──▶ setup
+//   setup ── state.json ──▶ window (onboard/guide.ps1, onboard/guide.js) ── events.jsonl ──▶ setup
 //
 // - All decisions are here, from what Chrome has written down about the profile. The window only draws what it is told,
 //   opens the page, and holds the folder to drag. So everything but that can be tested without a desktop.
-// - Both files are in a folder of their own, ~/.rechrome/onboard/<random>. The window comes from a task at the user's
-//   screen, so it has no other connection to setup. No token or key ever goes in there.
+// - Both files are in a folder of their own, ~/.rechrome/onboard/<random>. On Windows the window comes from a task at the
+//   user's screen, so it has no other connection to setup. No token or key ever goes in there.
 // - Setup writes the state every second, also when nothing is new. A window that hears nothing for 15 s closes itself:
 //   after Ctrl+C, nothing else would.
 // - Chrome writes its settings up to 10 s late. So a step that is done may not be ticked yet, and nothing here waits for a
@@ -14,7 +14,7 @@
 // - What the window says, each step, and how it ended go to ~/.rechrome/logs/setup.log. The window has no terminal of its own,
 //   and it may crash without a word: so it says its process id first, and setup looks every second whether that still runs.
 //
-// The window is for Windows so far. Elsewhere, and when it can't open, the guide in the browser does it (createSetupGuide).
+// Windows and macOS have a window. Elsewhere, and when it can't open, the guide in the browser does it (createSetupGuide).
 import { randomBytes } from "crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -91,13 +91,16 @@ export function isBehind({ worker, loadedAt }: Pick<ExtensionProgress, "worker" 
 /** From 0.2.6 on, the extension can reload itself for a newer version, and the daemon has it do that. */
 export const canReloadItself = (worker: string | undefined): boolean => !!worker && (compareVersions(worker, "0.2.6") ?? -1) >= 0;
 
+/** Whether setup has a window of its own there. */
+export const hasWindow = (platform: NodeJS.Platform = process.platform): boolean => platform === "win32" || platform === "darwin";
+
 /** Whether setup needs somebody at the screen: "must" to go on at all, "may" when what is there works as well. */
 export function guideNeed({ progress, isOld, wanted, hasSomebody, platform = process.platform }: {
   progress: ExtensionProgress; isOld: boolean; wanted: string | undefined; hasSomebody: boolean; platform?: NodeJS.Platform;
 }): "must" | "may" | "no" {
   if (!progress.path || !progress.enabled) return "must";
   if (progress.isOurs && !isOld) return "no";
-  if (platform !== "win32") return "may"; // the guide in the browser, which setup doesn't wait for
+  if (!hasWindow(platform)) return "may"; // the guide in the browser, which setup doesn't wait for
   if (!hasSomebody) return "no";
   // `renewWorker` waits for that at the end. For new files of the same version, nothing reloads it.
   return progress.isOurs && progress.worker !== wanted && canReloadItself(progress.worker) ? "no" : "may";
@@ -214,6 +217,49 @@ export const ONBOARD_TEXT = {
   },
 };
 
+/** What is different on a Mac. */
+export const MAC_TEXT = {
+  en: {
+    opening: "Opening the Extensions page… If macOS asks whether Google Chrome may be controlled, allow it: that is how the page gets there.",
+    notLoaded: "Nothing was loaded yet. Press Cmd+R on the Extensions page, then drag the folder to its middle and let go.",
+    reload: "Developer mode is on now. Press Cmd+R on the Extensions page, then drag the folder again.",
+    notOn: "Nothing was loaded: Developer mode is off. If Chrome shows a list of files in a new tab, close that tab, turn it on, and drag the folder again.",
+    copied: "Copied. If you can't drag: at chrome://extensions/, press Load unpacked, then Cmd+Shift+G, paste the path, press Enter, and choose the folder.",
+    notAllowed: `macOS doesn't let setup open the page. Paste this into Chrome's address bar and press Enter: ${PAGE}\nTo let setup do it: System Settings > Privacy & Security > Automation.`,
+  },
+  zh: {
+    opening: "正在打开扩展页… 如果 macOS 询问是否允许控制 Google Chrome，请点「允许」，这样才能打开扩展页。",
+    notLoaded: "还没有加载。请在扩展页按 Cmd+R 刷新，再把文件夹拖到页面中间松开。",
+    reload: "开发者模式已经打开。请在扩展页按 Cmd+R 刷新，再拖一次文件夹。",
+    notOn: "没有加载：开发者模式还没打开。如果 Chrome 在新标签页里显示文件列表，请关掉那个标签页，打开开发者模式，再拖一次。",
+    copied: "已复制。如果不能拖：在 chrome://extensions/ 点左上角的「加载未打包的扩展程序」，按 Cmd+Shift+G，粘贴路径并回车，选择这个文件夹。",
+    notAllowed: `macOS 不允许安装程序打开扩展页。请把这个地址粘贴到 Chrome 的地址栏并回车：${PAGE}\n想让安装程序来打开：系统设置 > 隐私与安全性 > 自动化。`,
+  },
+  ja: {
+    opening: "拡張機能ページを開いています… Google Chrome の制御を許可するか macOS に聞かれたら、許可してください。ページを開くために必要です。",
+    notLoaded: "まだ読み込まれていません。拡張機能ページで Cmd+R を押し、フォルダーをページの中央までドラッグして離してください。",
+    reload: "デベロッパー モードがオンになりました。拡張機能ページで Cmd+R を押してから、もう一度フォルダーをドラッグしてください。",
+    notOn: "読み込まれていません：デベロッパー モードがオフです。新しいタブにファイルの一覧が表示されたら、そのタブを閉じ、オンにしてから、もう一度ドラッグしてください。",
+    copied: "コピーしました。ドラッグできないときは、chrome://extensions/ で「パッケージ化されていない拡張機能を読み込む」を押し、Cmd+Shift+G を押してパスを貼り付け、Enter を押してフォルダーを選んでください。",
+    notAllowed: `macOS がページを開くことを許可していません。Chrome のアドレスバーに貼り付けて Enter を押してください：${PAGE}\n許可するには：システム設定 > プライバシーとセキュリティ > オートメーション`,
+  },
+};
+/** What the window says in this system. */
+export const textFor = (lang: Lang, platform: NodeJS.Platform = process.platform) =>
+  ({ notAllowed: ONBOARD_TEXT[lang].pageFailed, ...ONBOARD_TEXT[lang], ...(platform === "darwin" ? MAC_TEXT[lang] : {}) });
+
+/** A long path without its middle: a step in the window has room for about 60 letters of it, and its end tells which folder it is. */
+export function shortPath(path: string, room = 60): string {
+  const width = (letters: string[]) => letters.reduce((sum, letter) => sum + (letter > "\u2e7f" ? 2 : 1), 0); // Chinese and Japanese are wide
+  const start = [...path];
+  if (width(start) <= room) return path;
+  const end = [.../(?:[\\/][^\\/]+){0,2}[\\/]?$/.exec(path)![0]];
+  start.length -= end.length;
+  while (width(end) > room - 12) end.shift();
+  while (width(start) + width(end) >= room) start.pop();
+  return `${start.join("")}…${end.join("")}`;
+}
+
 /** From a language of the system or a browser ("zh-CN", "ja,en;q=0.8"). */
 export function langOf(tag: string | null | undefined): Lang {
   const first = tag?.trim().slice(0, 2).toLowerCase();
@@ -251,7 +297,7 @@ export function buildOpenPageHtml(id: string, lang: Lang): string {
 
 /**
  * What Chrome is started with, to open `url` in a window of this profile. Throws when it has no such profile: Chrome would make
- * a new one. No chrome:// address: Chrome drops those from its command line, and shows an empty tab.
+ * a new one. No chrome:// address: Chrome drops those from its command line, and shows an empty tab on Windows.
  */
 export function chromePageArguments(userDataDir: string, profileDir: string, url: string): string[] {
   if (!/^[^\\/:*?"<>|]+$/.test(profileDir) || /^\.+$/.test(profileDir) || !existsSync(join(userDataDir, profileDir))) throw new Error(`Chrome has no profile folder "${profileDir}"`);
@@ -316,7 +362,7 @@ export type WindowState = {
   close?: number;
 };
 export type OpenPage = { id: string; chrome: string; args: string[] };
-export type WindowEvent = { event: string; lang?: string; id?: string; effect?: string; why?: string; pid?: number; [more: string]: unknown };
+export type WindowEvent = { event: string; lang?: string; id?: string; effect?: string; why?: string; reason?: string; pid?: number; [more: string]: unknown };
 export type View = {
   write(state: WindowState): void;
   /** What has happened since the last call. */
@@ -391,6 +437,44 @@ export async function openWindowsView(rechDir: string, session: WindowsDesktopSe
   return `The guide's window could not be started: ${stderr.trim().split("\n")[0]?.trim().slice(0, 300) || `PowerShell exited with ${code}`}`;
 }
 
+type Started = { pid: number; exited: Promise<number>; signal: () => string | number | null; kill: () => void };
+/** In a process group of its own: Ctrl+C would end it before it can tidy up. It sees by itself when setup is gone. */
+const startApart = (command: string[], errors: string): Started => {
+  const proc = Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: Bun.file(errors), detached: true });
+  proc.unref();
+  return { pid: proc.pid, exited: proc.exited, signal: () => proc.signalCode, kill: () => proc.kill() };
+};
+
+/**
+ * Opens the window on a Mac, or says why it can't. Started by setup itself: so its permissions are those of the terminal, and how it
+ * ended goes to the log.
+ */
+export async function openMacView(rechDir: string, log?: SetupLog, run: Run = runHidden, start = startApart): Promise<View | string> {
+  const command = ["/usr/bin/osascript", "-l", "JavaScript", join(import.meta.dir, "onboard", "guide.js")];
+  const failed = (why: string) => `The guide's window could not be started: ${why.trim().split("\n")[0]!.slice(0, 300)}`;
+  const { code, stderr } = await run([...command, "--at-screen"]).catch(error => ({ code: 1, stderr: String(error) }));
+  if (code === 3) return "Setup runs outside of your session at the screen of this Mac (over SSH, for example), so it can't open a window there. If you can, run `rech setup` in Terminal on that Mac.";
+  if (code === 4) return "Somebody else's session is on the screen of this Mac, so setup can't open a window there.";
+  if (code !== 0) return failed(stderr || `osascript exited with ${code}`);
+  const dir = newViewFolder(rechDir), errors = join(dir, "errors.txt"), view = fileView(dir);
+  let proc: Started, hasEnded = false, isKilled = false;
+  try { proc = start([...command, dir, String(process.pid)], errors); } catch (error) { view.end("remove"); return failed(String(error)); }
+  void proc.exited.then(exitCode => {
+    hasEnded = true;
+    if (isKilled) return;
+    let said = "";
+    try { said = readFileSync(errors, "utf8").trim(); } catch { /* it has said nothing */ }
+    log?.write(`window: process ${proc.pid} ended with ${proc.signal() ?? `exit code ${exitCode}`}${exitCode && said ? `: ${said}` : ""}`);
+  }, () => {});
+  return {
+    ...view,
+    end(how) {
+      if (how === "remove" && !hasEnded) { isKilled = true; proc.kill(); }
+      view.end(how);
+    },
+  };
+}
+
 // ---------- the loop ----------
 
 const SHOWN_MS = 20_000;
@@ -424,6 +508,7 @@ export type Onboarding = {
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
+  platform?: NodeJS.Platform;
 };
 
 /** Sleeps, but not longer than until `signal`. */
@@ -436,10 +521,10 @@ export const sleepUntil = (ms: number, signal?: AbortSignal): Promise<void> => n
 
 /** Leads through the steps until the extension is loaded, the person closes the window, or `signal`. */
 export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
-  const { view, now = Date.now, sleep = sleepUntil, say = () => {} } = o;
+  const { view, now = Date.now, sleep = sleepUntil, say = () => {} } = o, en = textFor("en", o.platform);
   const start = now();
   let beat = 0, lang: Lang | null = null, isShown = false, said = "";
-  let isPageOpen = !o.page, hasPageFailed = false, saysItIsOn = false, isClosed = false;
+  let isPageOpen = !o.page, pageProblem: "pageFailed" | "notAllowed" | undefined, saysItIsOn = false, isClosed = false;
   let hasCopied = false, lastStep: Step | undefined, lastMove = start;
   let droppedAt: number | undefined, nothingCame: "notLoaded" | "notOn" | "reload" | undefined;
   let seen = o.facts(), seenAt = start;
@@ -455,15 +540,21 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
       if (event.event === "started" && Number.isSafeInteger(event.pid) && event.pid! > 0) pid = event.pid;
       if (typeof event.lang === "string") lang = langOf(event.lang);
       if (event.event === "shown") { isShown = true; view.isShown(); }
-      else if (event.event === "pageOpened") { isPageOpen = true; hasPageFailed = hasCopied = false; }
+      else if (event.event === "pageOpened") { isPageOpen = true; pageProblem = undefined; hasCopied = false; }
       else if (event.event === "pageFailed") {
-        if (!hasPageFailed) say(ONBOARD_TEXT.en.pageFailed);
-        isPageOpen = hasPageFailed = true;
-        hasCopied = false;
+        isPageOpen = true;
+        // Else the person has got further meanwhile without it, and the window has left the clipboard alone.
+        if (!event.isPast) {
+          const problem = event.reason === "notAllowed" ? "notAllowed" : "pageFailed";
+          if (pageProblem !== problem) say(en[problem]);
+          pageProblem = problem;
+          hasCopied = false;
+        }
       }
-      else if (event.event === "dragged" && event.effect !== "None") { droppedAt = now(); nothingCame = undefined; hasPageFailed = hasCopied = false; }
+      else if (event.event === "dragged" && event.effect !== "None") { droppedAt = now(); nothingCame = pageProblem = undefined; hasCopied = false; }
       else if (event.event === "button" && event.id === "isOn") { saysItIsOn = true; nothingCame = undefined; hasCopied = false; }
       else if (event.event === "button" && event.id === "copyPath") hasCopied = true;
+      else if (event.event === "button" && event.id === "openPage") hasCopied = false;
       else if (event.event === "closed") isClosed = true;
       else if (event.event === "failed") { why = typeof event.why === "string" ? event.why.split("\n")[0]!.slice(0, 300) : undefined; isClosed = hasFailed = true; }
     }
@@ -484,12 +575,12 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
     const step = nextStep({ ...seen, isPageOpen, saysItIsOn, hasToken: o.hasToken?.(), isOld: o.again && !(seen.loadedAt !== first && !Number.isNaN(seen.loadedAt)) });
     if (step !== lastStep) { lastStep = step; lastMove = now(); o.log?.write(`step: ${step}`); }
 
-    const text = ONBOARD_TEXT[lang ?? "en"], isDone = step === "done", isLoaded = isDone || step === "statusPage";
-    const load = step === "otherFolder" ? text.otherFolder(seen.path!) : text[step === "switchOn" || step === "dragAgain" ? step : o.again ? "dragAgain" : "drag"];
+    const text = textFor(lang ?? "en", o.platform), isDone = step === "done", isLoaded = isDone || step === "statusPage";
+    const load = step === "otherFolder" ? text.otherFolder(shortPath(seen.path!)) : text[step === "switchOn" || step === "dragAgain" ? step : o.again ? "dragAgain" : "drag"];
     const note = isDone ? { text: text.done, kind: "good" as const }
       : step === "statusPage" ? { text: text.statusPage, kind: "info" as const }
       : hasCopied ? { text: text.copied, kind: "info" as const }
-      : hasPageFailed ? { text: text.pageFailed, kind: "bad" as const }
+      : pageProblem ? { text: text[pageProblem], kind: "bad" as const }
       : nothingCame ? { text: text[nothingCame], kind: "bad" as const }
       : { text: step === "openPage" ? text.opening : step === "cannotSee" ? text.cannotSee : o.optional ? `${text.waiting}\n${text.optional}` : text.waiting, kind: "info" as const };
     const state: WindowState = {
@@ -522,7 +613,6 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
     // Over SSH, somebody may read it out to the person at the screen.
     if (isShown && step !== "openPage" && step !== said) {
       said = step;
-      const en = ONBOARD_TEXT.en;
       say((step === "otherFolder" ? en.otherFolder(seen.path!) : en[step]).replace(/^\d\. /, ""));
     }
   }
@@ -668,4 +758,11 @@ export async function renewWorker(o: {
     o.say(`Chrome ${running ? `still runs version ${running}` : "may still run an old version"} of the extension in this profile. If commands fail there, press Reload at chrome://extensions. \`rech status\` says which version runs.`);
     return "giveUp";
   }
+}
+
+/** Asks in the terminal. readline clears the line before it waits for the answer, so the question's last line has to come from it. */
+export function askInTerminal(rl: { question(query: string, answered: (answer: string) => void): void }, question: string): Promise<string> {
+  const line = question.lastIndexOf("\n") + 1;
+  process.stdout.write(question.slice(0, line));
+  return new Promise(resolve => rl.question(question.slice(line), resolve));
 }
