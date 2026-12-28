@@ -347,7 +347,8 @@ test("over http, with every failure: a command runs at most once over both compu
   expect(lap.ran("open")).toEqual([]);
 
   // Lost, closed while desk is away, and opened again before the lost one comes up: it is still known here when it does.
-  await writeFile(join(desk.root, "slow"), "25000");
+  // desk's daemon crashes meanwhile: otherwise it would let the second `open` wait for the first (takeTurn).
+  await writeFile(join(desk.root, "slow"), "30000");
   const isLate = (name: string) => name.includes("-late"), late = at("late", ["open", url], toDesk);
   await until("desk opens it", () => desk.ran("open").some(r => isLate(r.session)));
   await Bun.sleep(500);
@@ -355,6 +356,8 @@ test("over http, with every failure: a command runs at most once over both compu
   expect((await late).stderr).toContain("It may have run");
   expect((await at("late", ["close"])).status).toBe(3);
   await rm(join(desk.root, "slow"));
+  await desk.stop("SIGKILL");
+  await desk.start();
   up();
   expect(await at("late", ["open", url], toDesk)).toMatchObject({ status: 0, computer: "desk" });
   expect((await at("late", ["close"])).stderr).toContain("may still come up on desk. Close it again in 70 s: `rech -s=late close`");
