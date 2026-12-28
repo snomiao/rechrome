@@ -1,6 +1,6 @@
 {
-  "tag": "desktop-4.1-67c7d82",
-  "source": "027fc57ac977a0bca0fade95518c8be378e7f8a5849b3af8bc835b42d64c0ab4",
+  "tag": "desktop-6.2-e441da3",
+  "source": "79575e3eef8bb4f8d9e68d7f28420ab09195f1fd5bd0f529ddb76174f74c2a72",
   "files": {
     "darwin-arm64": {
       "rechrome-tray": {
@@ -10,8 +10,8 @@
       },
       "rechrome-settings": {
         "asset": "rechrome-settings-darwin-arm64.gz",
-        "sha256": "6cc9b1856dfccfc7d61d1d757744839b93bd53beab4f3b9c6f290c352a5586b3",
-        "size": 1941652
+        "sha256": "216ba9fa0e83bc71007e12fcdfdbf404afcd039e91145f2071d80ce8350f978b",
+        "size": 1946571
       }
     },
     "darwin-x64": {
@@ -22,32 +22,32 @@
       },
       "rechrome-settings": {
         "asset": "rechrome-settings-darwin-x64.gz",
-        "sha256": "806dd9f98d075e07d39d2375941c6d716047a91656ef884fb349244d1f2b67b4",
-        "size": 2082649
+        "sha256": "0fa71f448363b15da49255f81516af73ca13ccff03ff194792f9abd485e9ae96",
+        "size": 2088158
       }
     },
     "win32-x64": {
       "rechrome-tray": {
         "asset": "rechrome-tray-win32-x64.exe.gz",
-        "sha256": "e799700300821f08ef455485d02240c919527b272fbbf0120a58d6c9fbf668a3",
+        "sha256": "6a87bcd6c39d59af1ce8cb293ddea61a6a1537b5511c00792e65ff99fd88d9c7",
         "size": 304430
       },
       "rechrome-settings": {
         "asset": "rechrome-settings-win32-x64.exe.gz",
-        "sha256": "a6a25c5d2d55940a82406e65a889d2e91959601d70f67307000441c065bcf2fc",
-        "size": 2216516
+        "sha256": "2b6351b21d39c4485e4878dd6ebba3cdf8946191af27f690830d778a538a1fc6",
+        "size": 2222669
       }
     },
     "win32-arm64": {
       "rechrome-tray": {
         "asset": "rechrome-tray-win32-arm64.exe.gz",
-        "sha256": "0686c17e292aeb7755e7dead3586bc4504e0f03e58658a3a6cb7e07a49708e9c",
+        "sha256": "4961346a314a3945b3999ff774a9373fc1a9212bfdbdad85da3cde8a831ebdf6",
         "size": 289694
       },
       "rechrome-settings": {
         "asset": "rechrome-settings-win32-arm64.exe.gz",
-        "sha256": "04095d0649a841d09659cb11ead15a3cd5a87ab3a12e66571db027972112e48b",
-        "size": 2112209
+        "sha256": "1b35dfe69c0ada92e518c38b34e844ed2d041a0902bf5c7a144e3589265f54bd",
+        "size": 2101439
       }
     }
   }
