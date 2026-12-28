@@ -1,6 +1,6 @@
 {
-  "tag": "desktop-2.1-9cefbc2",
-  "source": "be04d46441f8d6a94075db005f83464f255b69b567896475c13a9dcf7cabf949",
+  "tag": "desktop-4.1-67c7d82",
+  "source": "027fc57ac977a0bca0fade95518c8be378e7f8a5849b3af8bc835b42d64c0ab4",
   "files": {
     "darwin-arm64": {
       "rechrome-tray": {
@@ -10,8 +10,8 @@
       },
       "rechrome-settings": {
         "asset": "rechrome-settings-darwin-arm64.gz",
-        "sha256": "0119a3dfe2a5a2a990288fa36e224af76ae88884390ebb1de6c90bec6cffaa3c",
-        "size": 1941357
+        "sha256": "6cc9b1856dfccfc7d61d1d757744839b93bd53beab4f3b9c6f290c352a5586b3",
+        "size": 1941652
       }
     },
     "darwin-x64": {
@@ -22,32 +22,32 @@
       },
       "rechrome-settings": {
         "asset": "rechrome-settings-darwin-x64.gz",
-        "sha256": "5f2fa2dc01c6ee4f8528e85bffd19a1f43bdad94b727fe24a4e124ecfe6950d2",
-        "size": 2082689
+        "sha256": "806dd9f98d075e07d39d2375941c6d716047a91656ef884fb349244d1f2b67b4",
+        "size": 2082649
       }
     },
     "win32-x64": {
       "rechrome-tray": {
         "asset": "rechrome-tray-win32-x64.exe.gz",
-        "sha256": "14690dd302c7cd31d91abaa970f637616e579218837ef3f714538c111fb533be",
-        "size": 304429
+        "sha256": "e799700300821f08ef455485d02240c919527b272fbbf0120a58d6c9fbf668a3",
+        "size": 304430
       },
       "rechrome-settings": {
         "asset": "rechrome-settings-win32-x64.exe.gz",
-        "sha256": "ec7b6e9a8f18d4e5d476f58abade9a5ff7a7ae011b200b91e88e1c5e5c8ebb28",
-        "size": 2215900
+        "sha256": "a6a25c5d2d55940a82406e65a889d2e91959601d70f67307000441c065bcf2fc",
+        "size": 2216516
       }
     },
     "win32-arm64": {
       "rechrome-tray": {
         "asset": "rechrome-tray-win32-arm64.exe.gz",
-        "sha256": "c3d689e219b5e4dd1a00161cdd7e60880ed90b703111a3b9aeb557263951c658",
-        "size": 289696
+        "sha256": "0686c17e292aeb7755e7dead3586bc4504e0f03e58658a3a6cb7e07a49708e9c",
+        "size": 289694
       },
       "rechrome-settings": {
         "asset": "rechrome-settings-win32-arm64.exe.gz",
-        "sha256": "cec14ca190064460c685f4722efb7af5ba16c16782a22230d5a60cdc6be94516",
-        "size": 2112247
+        "sha256": "04095d0649a841d09659cb11ead15a3cd5a87ab3a12e66571db027972112e48b",
+        "size": 2112209
       }
     }
   }
