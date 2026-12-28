@@ -51,6 +51,10 @@ import {
   restartNote,
   endRestart,
   supervisorRestart,
+  normalizeCommandArgs,
+  lookAtComputer,
+  takeComputer,
+  makeComputerInvite,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
 import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, ownFilesOf, takeDownloaded, keptInSession, type DownloadedFile, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
@@ -1363,6 +1367,19 @@ export async function serve() {
     reloadShares: () => reloadShares(),
     listenerLink,
     connect: (link, folder) => connectByCommand(link, folder),
+    computers: {
+      view: () => computers?.view ?? null,
+      reload: reloadComputers,
+      ask: async id => (await computers?.list(id))?.[0],
+      closeAll: async id => await computers?.closeAll(id) ?? 0,
+      closeSession: async (id, computer) => computers?.closeSession(id, computer),
+      why: async (address, profile) => await computers?.why({
+        session: "", name: "", args: normalizeCommandArgs(["open", address]), body: { identity: { profile }, balance: true }, label: "", labelThere: "", arrived: Date.now(), leaves: () => {},
+      }) ?? ["Every new session opens on this computer: there are no others."],
+      look: lookAtComputer,
+      take: takeComputer,
+      invite: makeComputerInvite,
+    },
   });
 
   // Who is using this daemon now, for a restart at a moment when nobody is.
@@ -1567,8 +1584,8 @@ export async function serve() {
           const body = await req.json().catch(() => ({})) as any, id = sessionIdOf(String(body.identity?.key ?? ""), body.identity?.profile);
           return Response.json({ lines: await computers?.why({ session: id, name: "", args: Array.isArray(body.args) ? body.args.map(String) : [], body, label: "", labelThere: "", arrived: Date.now(), leaves: () => {} }) ?? [], ...versionFields(ownVersion) });
         }
-        const { name } = await req.json().catch(() => ({})) as { name?: unknown };
-        return Response.json({ left: await computers?.closeAll(String(name)) ?? 0 });
+        const { id, name } = await req.json().catch(() => ({})) as { id?: unknown; name?: unknown };
+        return Response.json(await (computers?.closeAll(String(id ?? name)) ?? Promise.resolve(0)).then(left => ({ left }), error => ({ error: String(error.message) })));
       }
 
       if (reqUrl.pathname === "/sessions") {

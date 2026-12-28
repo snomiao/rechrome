@@ -258,6 +258,10 @@ invite + devices. Sessions stay playwright-cli `-s=` sessions, namespaced per sh
   computer's files or hands out a key stays local (`localOnly` in `manage-api.ts`; a share made with an admin key still reaches folders that are open already), and `can` in the state tells the page. The page is
   often newer than the daemon: hide what `can` doesn't name. A new sharing option of the CLI needs a field: `manage-options.test.ts`. Build the page with
   `NODE_ENV=production` (bun test sets `test`, which changes the bundle).
+- **Other computers are changed only on the machine itself** (`computersApi` in `manage-api.ts`): an admin key may look, check and close
+  a session, but not add, remove, accept, set or turn choosing on or off. It would send this computer's sessions elsewhere. The settings
+  window and `rech computer` change `computers.json` by the same functions (`computers.ts`), and only `enabled: true` turns choosing on.
+  Removing the last computer turns it off, or the next one that is added would be chosen without a click.
 - **WebRTC = the same HTTP API over an e2e-sealed DataChannel** (`webrtc.ts`, `e2e.ts`, ported
   from agent-yes). serve's `handle()` serves both sockets and WebRTC; never add a route that
   only checks transport, always go through `credentialForBearer` + `authorizeCredential`.

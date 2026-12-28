@@ -1,27 +1,44 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Exposure } from "./api";
 import { typedTime } from "./forms";
 import { isOlder } from "../../peer-version";
 
-export function Button(props: { onClick?: () => unknown; children: ReactNode; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; title?: string }) {
+export function Button(props: { onClick?: () => unknown; children: ReactNode; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; title?: string; working?: string }) {
   const [busy, setBusy] = useState(false);
   return (
     <button
       type={props.type ?? "button"}
       className={`btn ${props.kind ?? ""}`}
       disabled={props.disabled || busy}
+      aria-busy={busy || undefined}
       title={props.title}
       onClick={props.onClick ? async () => { setBusy(true); try { await props.onClick!(); } finally { setBusy(false); } } : undefined}
-    >{props.children}</button>
+    >{busy && props.working ? props.working : props.children}</button>
   );
 }
 
-/** A destructive action: the first click arms it, the second (within 4 s) does it. */
-export function ConfirmButton(props: { onConfirm: () => unknown; children: ReactNode; confirm?: string; title?: string }) {
-  const [armed, setArmed] = useState(false);
+/**
+ * The buttons at the end of a form. While the request runs, "Cancel" is off: it couldn't stop it. `canStop`: the request
+ * changes nothing, so it can be left.
+ */
+export function FormEnd({ onCancel, cancel = "Cancel", canStop, onGo, ...go }: { onCancel?: () => void; cancel?: string; canStop?: boolean; onGo: () => Promise<unknown>; children: ReactNode; kind?: "primary" | "danger"; working: string; disabled?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="row end">
+      {onCancel && <Button kind="ghost" disabled={busy && !canStop} onClick={onCancel}>{cancel}</Button>}
+      <Button kind="primary" type="submit" {...go} onClick={async () => { setBusy(true); try { await onGo(); } finally { setBusy(false); } }} />
+    </div>
+  );
+}
+
+/** A click sooner than this after the question appeared belongs to a double click: nobody has read it. */
+const READ_MS = 500;
+/** A destructive action: the first click arms it, the second (within 4 s) does it. `working`: what it says meanwhile. */
+export function ConfirmButton(props: { onConfirm: () => unknown; children: ReactNode; confirm?: string; title?: string; working?: string }) {
+  const [armed, setArmed] = useState(false), since = useRef(0);
   return armed
-    ? <Button kind="danger" title={props.title} onClick={async () => { setArmed(false); await props.onConfirm(); }}>{props.confirm ?? "Confirm"}</Button>
-    : <Button kind="ghost" title={props.title} onClick={() => { setArmed(true); setTimeout(() => setArmed(false), 4000); }}>{props.children}</Button>;
+    ? <Button kind="danger" title={props.title} working={props.working} onClick={async () => { if (performance.now() - since.current < READ_MS) return; setArmed(false); await props.onConfirm(); }}>{props.confirm ?? "Confirm"}</Button>
+    : <Button kind="ghost" title={props.title} working={props.working} onClick={() => { since.current = performance.now(); setArmed(true); setTimeout(() => setArmed(false), 4000); }}>{props.children}</Button>;
 }
 
 const SHORT: Record<number, string> = { 3: "While connected", 4: "Page data readable", 5: "Credentials can leave", 7: "Whole computer" };
@@ -78,6 +95,13 @@ export function Toggle({ checked, onChange, label, disabled, title }: { checked:
       <span>{label}</span>
     </label>
   );
+}
+
+/** A switch that is only over when the machine has answered. */
+export function LiveToggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => Promise<unknown>; label: ReactNode }) {
+  const [wanted, setWanted] = useState<boolean | null>(null);
+  return <Toggle checked={wanted ?? checked} disabled={wanted !== null} label={<>{label}{wanted !== null && <span className="muted" role="status"> Saving…</span>}</>}
+    onChange={async v => { setWanted(v); try { await onChange(v); } finally { setWanted(null); } }} />;
 }
 
 export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {

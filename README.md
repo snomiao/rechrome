@@ -236,8 +236,9 @@ rech computer                             # which there are, and whether they an
 - **`localhost` is the other computer's** in a session that is there. rech refuses it unless you opened the session with `--on`.
 - **When the other one doesn't answer**, rech says whether the command was sent. It never sends one again that may have run, and never moves a session. `rech close` works meanwhile: the other computer closes the tabs when it is back.
 - **`rech session ls`** also shows the sessions on the other computers. `close-all`, `kill-all` and `rech session leftovers` are about this computer only.
-- **`rech computer rm desk`** forgets it here. `rech share revoke computer-desk` over there ends the access.
+- **`rech computer rm desk`** forgets it here. `rech share revoke computer-desk` over there ends the access. Removing the last one also turns [choosing](#let-rech-choose-the-quicker-computer) off.
 - It works in one direction. For the other one, make a link on this computer too.
+- **In the settings window** (`rech ui`), the Computers tab does all of this and the next section too: make a link, paste one, see how each computer is, and turn choosing on or off.
 
 #### Let rech choose the quicker computer
 
@@ -365,14 +366,14 @@ rech admin link          # single-use link to https://rechrome.pages.dev/admin/
 rech admin link --webrtc # manage from anywhere over WebRTC, no open port
 ```
 
-One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending approvals, revoke), live sessions, quick remote control (local window only), the [audit trail](#audit), and authorized browsers.
+One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending approvals, revoke), your [other computers](#use-this-chrome-from-another-computer-of-yours), live sessions, quick remote control (local window only), the [audit trail](#audit), and authorized browsers.
 
 - `rech ui`, or "Settings…" in the tray's menu, reads the local management key directly outside any browser.
 - The window and the tray icon aren't in the npm package. `rech ui` and `rech tray show` download theirs once from rechrome's GitHub releases (a few MB, macOS and Windows, arm64 and x64), check its checksum and keep it in `~/.rechrome/apps`. `RECH_APP_DOWNLOAD=0` forbids that. On Linux, or for your own build: `bun run ui:app:build`, or `cargo build --release` in `tray/`. A copy of yours on `PATH` comes first, and rechrome doesn't update it. On Windows the window needs Microsoft's [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 has.
 - `rech admin link` prints a URL like `https://rechrome.pages.dev/admin/#?base=http://127.0.0.1:13777/api/&token=rech1_admin_…`. The page immediately strips the token from the address bar (keeping `#?base=…`), asks for confirmation, and trades the single-use invite (`--ttl`, default `24h`) for its own per-browser key (`--expires`, default `30d`). A second visit reports the link was already used.
 - Opening an `http://127.0.0.1` link in Chrome triggers Chrome's Local Network Access prompt once; allow it. For another machine, use `--webrtc`, `--listen tailscale`, or a loopback socket behind HTTPS (`--public-url`). Plain LAN HTTP admin sockets are refused because the key would travel unencrypted. Allowed CORS origins default to `https://rechrome.pages.dev` and loopback pages (add custom origins to `"origins": [...]` in `~/.rechrome/admin.json`).
-- Every sharing option of `rech share`, `rech listener`, `rech connect` and `rech admin link` has a field; those that few need are under **More**.
-- **Only on the machine itself** (the window or a terminal), not with an admin key: opening folders to `rech upload --host` or, while there are some, widening what leaves them; a listener's own links, which hold its key; and saving another machine's link (`rech connect`). An admin key can still make shares, and a share over a listener with an open folder reaches that folder.
+- Every sharing option of `rech share`, `rech listener`, `rech connect`, `rech computer` and `rech admin link` has a field; those that few need are under **More**.
+- **Only on the machine itself** (the window or a terminal), not with an admin key: opening folders to `rech upload --host` or, while there are some, widening what leaves them; a listener's own links, which hold its key; saving another machine's link (`rech connect`); and everything that changes the Computers tab, also turning choosing on or off, so that a lost admin key can't send this computer's sessions to another one. With an admin key, that tab only shows how they are. An admin key can still make shares, and a share over a listener with an open folder reaches that folder.
 - **Isolation**: admin keys (`rech1_admin_…` in `~/.rechrome/admin.json`) only talk to `/api/*` on admin sockets/rooms; `/run` and profile routes refuse them, and share transports never serve `/api/*`. New admin links can only be created locally (`rech admin link` or `rech ui`), not from an admin browser session. Inspect and revoke with `rech admin ls`, `rech admin revoke <name>`, and `rech admin rm <name>`.
 
 #### Audit

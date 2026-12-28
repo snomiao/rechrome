@@ -20,6 +20,7 @@ import {
 } from "./admin.ts";
 import { readAudit, parseAuditQuery, AUDIT_FILE, type Actor, type AuditMeta } from "./audit.ts";
 import { PROTOCOL } from "./peer-version.ts";
+import { accountsToAccept, changeChoice, changeComputer, readComputers, removeComputer, shortText, withoutKeys, type Answer, type AskedComputer, type Computer, type Computers } from "./computers.ts";
 
 export type TokenEntry = { extensionId: string; token: string; profileDir: string; userDataDir?: string; loadExtension?: string };
 export type ChromeProfile = { user_name?: string; name?: string };
@@ -63,7 +64,25 @@ export type ManageCtx = {
   connect(link: string, folder?: string): Promise<{ ok: boolean; text: string }>;
   /** The audit trail (audit.ts); tests point it elsewhere. */
   auditFile?: string;
+  /** This computer's other ones (computers.ts). `view`: from memory; null when there are none. */
+  computers?: {
+    view(): Computers["view"] | null;
+    /** Apply computers.json now. */
+    reload(): void;
+    /** Asks one how it is. */
+    ask(id: string): Promise<AskedComputer | undefined>;
+    closeAll(id: string): Promise<number>;
+    /** Undefined: the session isn't on that computer. */
+    closeSession(id: string, computer: string): Promise<Answer | undefined>;
+    why(address: string, profile?: string): Promise<string[]>;
+    /** `rech computer add`, before and after the yes. */
+    look(link: string, name?: string): Promise<ComputerLook>;
+    take(look: ComputerLook, by: AuditMeta): Promise<Computer>;
+    invite(profiles: string[], opts: { name?: string; tailscale?: boolean; runCode?: boolean }, by: AuditMeta): Promise<Share>;
+  };
 };
+/** What is told of a link before it is used. rechrome.ts has the rest, with the key. */
+type ComputerLook = { host: string; name: string; profiles: string[]; accounts: { email: string; remote: string }[]; runCode: boolean } & Record<string, any>;
 
 /** Who is making a change through this API, for the audit trail: the settings window, or an admin key by its label. */
 export async function actorOf(ctx: Pick<ManageCtx, "caller">): Promise<AuditMeta> {
@@ -174,6 +193,7 @@ export async function manageState(ctx: ManageCtx) {
   const unregistered = Object.entries(chrome ?? {}).filter(([dir]) => !seenDirs.has(dir)).map(([dir, info]) => ({
     key: info.user_name || dir, dir, name: info.name ?? "", email: info.user_name ?? "", managed: false, registered: false,
   }));
+  const mine = registered.map(p => p.key), others = ctx.computers && await computersView(ctx.computers, mine);
   return {
     version: ctx.version,
     protocol: PROTOCOL,
@@ -181,7 +201,9 @@ export async function manageState(ctx: ManageCtx) {
     machine: admin?.machine ?? null,
     caller: ctx.caller.kind,
     // What this daemon takes from this caller. The hosted page is often newer than the daemon, which then doesn't send this.
-    can: { newNetworks: !!config, hostFolders: local, listenerLinks: local, connect: local, adminSocket: local, localDownloads: local },
+    can: { newNetworks: !!config, hostFolders: local, listenerLinks: local, connect: local, adminSocket: local, localDownloads: local, computers: local },
+    // null: there are none. Missing: this daemon doesn't have this.
+    ...(others === undefined ? {} : { computers: others }),
     chromeAccessProblem: ctx.chromeAccessProblem() ?? null,
     profiles: [...registered, ...unregistered],
     listeners: (config?.listeners ?? []).map(listenerView),
@@ -218,7 +240,7 @@ const strList = (v: unknown, what: string) => {
 
 async function knownProfiles(ctx: ManageCtx, names: string[]): Promise<string[]> {
   const registry = await ctx.readRegistry();
-  const unknown = names.filter(n => !registry[n]);
+  const unknown = names.filter(n => !Object.hasOwn(registry, n));
   if (unknown.length) throw bad(`Not registered: ${unknown.join(", ")}. Register a profile with rech setup <profile> first.`);
   return names;
 }
@@ -379,7 +401,7 @@ async function shareTransports(ctx: ManageCtx, config: ListenerConfig | null, to
 
 /** What makes a share one for another computer is only decided in a terminal of this one. */
 function noComputerRights(body: any) {
-  if (["computer", "runCode", "run-code"].some(k => body[k] !== undefined)) throw bad("Access for another computer is made in a terminal on the machine itself: rech computer invite");
+  if (["computer", "runCode", "run-code"].some(k => body[k] !== undefined)) throw bad("Access for another computer is made on the machine itself: under Computers in its settings window, or in a terminal with rech computer invite");
 }
 
 /** An admin key can end a computer's access, but not give or widen it. */
@@ -560,6 +582,90 @@ async function removeAdminTransport(ctx: ManageCtx, name: string) {
   return result;
 }
 
+// ---- the owner's other computers (computers.ts) ------------------------------------------------
+
+/** The accounts that another computer offers and this one has too, but nobody has accepted here. */
+async function computersView(computers: NonNullable<ManageCtx["computers"]>, mine: string[]) {
+  const view = computers.view();
+  // Left on from before: the next one that is added is chosen too, and whoever looks here has to see that.
+  if (!view) return (await readComputers().catch(() => undefined))?.enabled ? { enabled: true, computers: [], sessions: [] } : null;
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  return { ...view, computers: view.computers.map(({ offers, ...c }) => ({ ...c, notAccepted: mine.filter(m => m.includes("@") && offers.some(o => same(o, m)) && !c.accounts.some(a => same(a.email, m))) })) };
+}
+
+/** Its own words can hold the other side's, and those a link. */
+const said = (text: string) => withoutKeys(text.split("\n").map(line => shortText(line, 1000)).join("\n"));
+const flag = (v: unknown, what: string) => { if (v !== undefined && typeof v !== "boolean") throw bad(`${what} must be true or false`); return v; };
+
+/**
+ * All that changes something is only for the machine itself. With a lost admin key somebody could otherwise add a computer of
+ * their own, or turn choosing on, and get this one's sessions with what is typed in them.
+ */
+async function computersApi(ctx: ManageCtx, method: string, name: string | undefined, action: string | undefined, req: Request, body: any): Promise<unknown> {
+  const at = ctx.computers, search = new URL(req.url).searchParams, route = `${method} ${[name && !["choice", "look", "invite"].includes(name) ? "<id>" : name, action].filter(Boolean).join("/")}`;
+  if (!at) throw new HttpError(404, "This daemon has no other computers");
+  if (method !== "GET" && route !== "POST <id>/check") localOnly(ctx, "Other computers are added, changed and removed", "so a lost admin key can't send its sessions elsewhere");
+  const by = await actorOf(ctx);
+  const known = async () => {
+    const c = (await readComputers())?.computers.find(c => c.id === name);
+    if (!c) throw new HttpError(404, "This computer isn't there any more");
+    return c;
+  };
+  const nothingElse = (...allowed: string[]) => {
+    const other = Object.keys(body).filter(k => !allowed.includes(k));
+    if (other.length || !Object.keys(body).length) throw bad(other.length ? `Unknown: ${other.map(o => shortText(o)).join(", ")}` : "Nothing to change");
+  };
+  switch (route) {
+    case "GET choice": {
+      const address = search.get("url")?.trim() || "https://example.com/", profile = search.get("profile") || undefined;
+      if (address.startsWith("-")) throw bad("That is not an address");
+      return { lines: (await at.why(address, profile)).map(said) };
+    }
+    case "PATCH ": {
+      nothingElse("enabled", "policy", "speed", "fine");
+      if (body.fine !== undefined && (!body.fine || typeof body.fine !== "object" || Array.isArray(body.fine) || Object.values(body.fine).some(v => v !== null && !["string", "number"].includes(typeof v)))) throw bad("fine must be an object of settings");
+      await changeChoice({ enabled: flag(body.enabled, "enabled"), policy: body.policy, speed: body.speed, fine: body.fine }, by);
+      break;
+    }
+    case "POST look": case "POST ": {
+      const link = str(body.link, "The link"), look = await at.look(link, body.name === undefined || body.name === "" ? undefined : str(body.name, "name"));
+      const { host, profiles, runCode } = look, accounts = look.accounts.map(a => a.email);
+      if (name) return { look: { host, name: look.name, profiles, accounts, runCode } };
+      // Only what somebody has seen and said yes to.
+      const seen = body.seen ?? {}, list = (v: unknown) => JSON.stringify(Array.isArray(v) ? [...v].sort() : v);
+      if (seen.host !== host || list(seen.accounts) !== list(accounts) || list(seen.profiles) !== list(profiles)) throw new HttpError(409, "The other computer says something else about itself than a moment ago. Nothing was added. Look at the link again.");
+      const c = await at.take(look, by);
+      at.reload();
+      return { added: { id: c.id, name: c.name, accounts } };
+    }
+    case "POST invite": {
+      nothingElse("profiles", "name", "tailscale", "runCode");
+      const profiles = await knownProfiles(ctx, strList(body.profiles, "profiles"));
+      if (!profiles.length) throw bad("Pick at least one profile");
+      const share = await at.invite(profiles, { name: body.name ? str(body.name, "name") : undefined, tailscale: flag(body.tailscale, "tailscale"), runCode: flag(body.runCode, "runCode") }, by);
+      await ctx.reloadShares().catch(() => {});
+      const config = await readListeners().catch(() => null);
+      return { share: shareView(share, config, Date.now()), links: shareLinks(share, config) };
+    }
+    case "POST <id>/check": await known(); await at.ask(name!); break;
+    case "PATCH <id>": {
+      nothingElse("name", "speed", "drain", "accept");
+      const c = await known(), accept = body.accept === undefined ? undefined : accountsToAccept(c, await knownProfiles(ctx, strList(body.accept, "accept")), (await at.ask(c.id))?.profiles);
+      await changeComputer(c, { name: body.name === undefined ? undefined : str(body.name, "name"), speed: body.speed, drain: flag(body.drain, "drain"), accept }, by);
+      break;
+    }
+    case "DELETE <id>": {
+      const c = await known(), left = await removeComputer(c, { close: search.has("close"), anyway: search.has("anyway") }, { ask: () => at.ask(c.id), closeAll: () => at.closeAll(c.id) }, by);
+      if (left) return { left };
+      at.reload();
+      return { removed: c.name };
+    }
+    default: throw new HttpError(404, `No API at ${method} /api/computers`);
+  }
+  at.reload();
+  return { ok: true };
+}
+
 // ---- remote control --------------------------------------------------------------------------
 
 /** What the page may ask for: browser commands only, never code or host paths. */
@@ -646,9 +752,16 @@ export async function handleManageApi(req: Request, pathname: string, ctx: Manag
     else if (area === "shares" && name && action === "devices" && sub && !subAction && method === "DELETE") result = await editDevice(ctx, name, sub, "remove");
     else if (area === "profiles" && name && !action && method === "DELETE") result = await unregisterProfile(ctx, name);
     else if (area === "sessions" && name && method === "DELETE") {
-      if (!ctx.closeSession(name)) throw new HttpError(404, "No such session");
-      result = { closed: name };
+      // One that is idle here can have the same id as an open one there, so the page says which it means.
+      const computer = new URL(req.url).searchParams.get("computer"), there = computer === null ? undefined : await ctx.computers?.closeSession(name, computer);
+      // 3: it is ended here, and something is left to say, such as that the other computer is away.
+      const text = there && said(there.stderr.replace(/^\[rech\] /gm, "")).trim();
+      if (there && there.status !== 0 && there.status !== 3) throw bad(text!);
+      if (!there && (computer !== null || !ctx.closeSession(name))) throw new HttpError(404, "No such session");
+      result = { closed: name, ...(there?.status === 3 ? { note: text } : {}) };
     }
+    else if (area === "computers" && !sub) result = await computersApi(ctx, method, name, action, req, body)
+      .catch(error => { throw error instanceof HttpError ? error : bad(said(error instanceof Error ? error.message : String(error))); });
     else if (area === "control" && method === "POST") result = await control(ctx, body);
     else if (area === "admin" && name === "grants" && !action && method === "POST") result = await newGrant(ctx, body);
     else if (area === "admin" && name === "grants" && action && sub === "revoke" && method === "POST") result = await editGrant(ctx, action, "revoke");
