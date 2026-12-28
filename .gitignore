@@ -44,4 +44,5 @@ client-daemon.js
 onboard.js
 token-handover.js
 desktop-apps.js
+computer-load.js
 /ui/dist
