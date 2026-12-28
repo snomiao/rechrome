@@ -389,31 +389,6 @@ export async function focusSession(target: SessionTarget & { index?: number }): 
   return { ended: false, index: target.index, url: typeof url === "string" ? url : "" };
 }
 
-// ---------- the extension's own page ----------
-
-/** What a session may still do while its tab is on the extension's status page: look which tabs it has, go to another page, and end. */
-const LEAVES_PAGE = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "go-back", "go-forward", "focus", "close", "--help"]);
-export const EXTENSION_PAGE_REFUSED = "This is the extension's own page. Only a person can use it. Go to another page, or close this tab.";
-
-/** Whether an address is a page of an extension that has its token. A session's own tabs start at the other two. */
-export function isPersonsPage(address: string): boolean {
-  return /^chrome-extension:\/\/[a-p]{32}\/(?!(connect|session)\.html(?:[?#]|$))/.test(address);
-}
-
-/**
- * Whether a command would use the extension's status page, which somebody may have opened in the session's tab. It shows the token, and
- * has the button that gives it to setup. Newer extensions refuse that themselves; an older one doesn't, and it is still running right
- * after an update. A session that doesn't answer has no page to use, and the command itself says so.
- */
-export async function usesPersonsPage(target: SessionTarget, args: readonly string[]): Promise<boolean> {
-  if (LEAVES_PAGE.has(args[0]!) || (args[0] === "record" && args[1] === "stop")) return false;
-  const answer = await callSession(target, "run", { args: { _: ["run-code", "async page => page.url()"] }, cwd: target.cwd, json: true, aside: true, wait: "none" }, 5_000).catch(() => undefined);
-  if (!answer || answer.ended) return false;
-  let url: unknown;
-  try { url = JSON.parse(answer.reply.result.text).result; url = JSON.parse(String(url)); } catch { /* as it is */ }
-  return typeof url === "string" && isPersonsPage(url);
-}
-
 // ---------- tabs left behind (`rech session leftovers`) ----------
 
 /** `closed` is set when they were to be closed. */

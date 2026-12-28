@@ -68,7 +68,16 @@ if (cmd === "open" && (!st || tookBack)) {
 }
 if (!st) { process.stderr.write("The browser '" + session + "' is not open, please run open first\n"); process.exit(1); }
 if (cmd === "open" || cmd === "goto") st.tabs[st.current].url = operand;
-else if (cmd === "type") {}
+else if (cmd === "type" || cmd === "eval") {}
+else if (cmd === "click") st.tabs[st.current].url = operand; // a link to there
+else if (cmd === "snapshot") {
+  // Takes a while, and shows the tab that is current by then.
+  const wait = f => { for (let i = 0; i < 500 && !existsSync(join(root, f)); i++) Bun.sleepSync(20); };
+  wait("snapshot-goes-on");
+  st = JSON.parse(readFileSync(stateFile, "utf8")); out("### Result\n" + list());
+  writeFileSync(join(root, "snapshot-taken"), "");
+  wait("snapshot-ends"); process.exit(0);
+}
 else if (cmd === "tab-new") { st.tabs.push({ url: operand ?? "about:blank" }); st.current = st.tabs.length - 1; }
 else if (cmd === "tab-select") st.current = Number(operand);
 else if (cmd !== "tab-list") { out("### Error\nError: unknown command " + cmd); process.exit(0); }
@@ -153,6 +162,8 @@ Bun.listen({ unix: sock, socket: { async data(s, d) {
     log({ cmd: cmd === "run-code" ? "bring-to-front" : cmd, index: code });
     return reply({ isError: false, text: cmd === "run-code" ? JSON.stringify({ result: JSON.stringify(load().tabs[load().current].url) }) : "### Result" });
   }
+  // A share's command asks which page the tab shows (computer-share.ts).
+  if (cmd === "run-code" && code.includes("rechrome.otherPages")) return reply({ isError: false, text: JSON.stringify({ result: JSON.stringify({ address: load().tabs[load().current]?.url ?? "about:blank", visits: 0 }) }) });
   // The daemon's password scan before it passes a snapshot on: no password fields here.
   if (cmd === "run-code") return reply({ isError: false, text: JSON.stringify({ result: JSON.stringify({ values: [], failedFrames: 0 }) }) });
   if (cmd === "tab-close") {
@@ -170,7 +181,7 @@ Bun.listen({ unix: sock, socket: { async data(s, d) {
 
 type Line = { t: number; session: string; cmd: string; params?: string[]; extension?: string; background?: string; index?: number | string; opts?: { keepLast?: boolean; keep?: boolean; skipVisible: boolean }; result?: any };
 
-async function startHost(env: Record<string, string>, opts: { modern?: boolean; profiles?: string[] | "*" } = {}) {
+async function startHost(env: Record<string, string>, opts: { modern?: boolean; profiles?: string[] | "*"; rights?: object } = {}) {
   // Short: unix socket paths must fit macOS's 104 bytes.
   const root = await mkdtemp("/tmp/rst-");
   cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -185,7 +196,7 @@ async function startHost(env: Record<string, string>, opts: { modern?: boolean; 
   for (const f of ["pids", "cli.log", "browser.log", ...(opts.modern ? ["modern"] : [])]) await writeFile(join(root, f), "");
   cleanups.push(async () => { for (const p of (await readFile(join(root, "pids"), "utf8")).split("\n").filter(Boolean)) { try { process.kill(Number(p)); } catch {} } });
   await writeFile(join(root, ".rechrome", "profiles.json"), JSON.stringify({ qa: { profileDir: "QA", extensionId: "a".repeat(32), token: "token-QA" } }));
-  const listener = { name: "qa", host: "127.0.0.1", port, key: "k".repeat(24), profiles: opts.profiles ?? ["qa"] };
+  const listener = { name: "qa", host: "127.0.0.1", port, key: "k".repeat(24), profiles: opts.profiles ?? ["qa"], ...opts.rights };
   await writeFile(join(root, ".rechrome", "listeners.json"), JSON.stringify({ version: 1, listeners: [listener] }));
   const hostEnv = {
     // The developer's .env.local (loaded into this test process by other test files) must not leak in.
@@ -531,6 +542,77 @@ test("a guest's sessions are never in the owner's project, whatever the guest sa
   expect(projects.map(project => project.name)).toEqual(["repo", "repo", "alice", "alice", "alice", "alice"]);
   // The worktrees of a repository are together, and each guest is on its own.
   expect(projects.map(project => projects.findIndex(({ key }) => key === project.key))).toEqual([0, 0, 2, 2, 4, 4]);
+}, 60_000);
+
+test.each(["a guest's share", "a listener's own link"])("%s only uses websites, also where a session's tab starts", async who => {
+  const isShare = who === "a guest's share";
+  const h = await startHost({ RECH_CLOSE_TABS: "all" }, { profiles: isShare ? "*" : ["qa"], rights: { eval: true, readSecrets: true, readHeaders: true } });
+  let bearer: string | undefined; // the listener's key
+  if (isShare) {
+    const config: ShareConfig = { version: 1, shares: [] };
+    bearer = bearerOf(redeemInvite(config, createShare(config, { label: "guest", profiles: ["qa"], via: ["qa"] }).id, "desk").token);
+    await writeShares(config, join(h.root, ".rechrome", "shares.json"));
+    await Bun.sleep(1_500); // the daemon looks for new shares every second
+  }
+  const run = async (args: string[]) => JSON.parse(await h.api("/run", { args, identity: { key: "/w", profile: "qa" } }, bearer)) as { status: number; stdout: string; stderr: string; files: string[]; secretOut?: string; existingSession?: boolean };
+  const extension = `chrome-extension://${"a".repeat(32)}`, ran = () => h.cli().filter(l => l.cmd !== "tab-list").length;
+  const moveTo = async (session: string, url: string) => {
+    const file = join(h.root, "state", `${session}.json`);
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), tabs: [{ url }], current: 0 }));
+  };
+
+  expect((await run(["open"])).status).toBe(0);
+  const session = h.lastSession();
+  expect(await run(["eval", "() => 1"])).toMatchObject({ status: 0, stdout: expect.stringContaining("about:blank") });
+  for (const page of ["session.html", "connect.html?token=token-QA", "status.html"]) {
+    await moveTo(session, `${extension}/${page}`);
+    const before = ran();
+    for (const args of [["eval", "() => 1"], ["read-storage", "local", "k", `--allow-domain=${"a".repeat(32)}`], ["read-secret", "e1", `--allow-domain=${"a".repeat(32)}`], ["read-headers", "--allow-domain=a.test", "--seconds=1"],
+      ["snapshot"], ["screenshot"], ["console"], ["click", "https://a.test"], ["type", "a"], ["paste", "a"], ["reload"], ["network", "start"], ["record", "--seconds=1"]])
+      expect({ args, ...await run(args) }).toMatchObject({ args, status: 1, stdout: "", stderr: `[rech] The tab shows ${extension}/${page.split("?")[0]}. Shares only use websites. Go to one, or close this tab.\n`, files: [] });
+    expect(ran()).toBe(before);
+    // Which tabs there are, and going elsewhere.
+    const { status, stdout } = await run(["tab-list"]);
+    expect([status, stdout.includes(`${extension}/${page.split("?")[0]}`), stdout.includes("token-QA")]).toEqual([0, true, false]);
+    expect(await run(["open"])).toMatchObject({ status: 0, existingSession: true });
+    expect((await run([page === "session.html" ? "open" : "goto", "https://a.test"])).status).toBe(0);
+    expect((await run(["eval", "() => 1"])).status).toBe(0);
+  }
+  // A command that leads there.
+  expect(await run(["click", `${extension}/session.html`])).toMatchObject({ status: 1, stdout: "", stderr: expect.stringContaining("its answer isn't shown") });
+  expect(await run(["tab-new", "https://b.test"])).toMatchObject({ status: 0, stdout: expect.stringContaining("https://b.test") });
+  expect((await run(["close"])).status).toBe(0);
+  expect(h.tabsOf(session)).toBeUndefined();
+
+  // This computer's own link isn't held back.
+  if (!isShare) return;
+  await h.rech("open", "https://a.test");
+  await moveTo(h.lastSession(), `${extension}/session.html`);
+  expect(await h.rech("eval", "() => 1")).toMatchObject({ code: 0, stdout: expect.stringContaining("session.html") });
+}, 120_000);
+
+test("a share's command stays on the tab it was asked for while others change it", async () => {
+  const h = await startHost({ RECH_CLOSE_TABS: "all" });
+  const run = async (...args: string[]) => JSON.parse(await h.api("/run", { args, identity: { key: "/w", profile: "qa" } })) as { status: number; stdout: string; stderr: string };
+  const start = `chrome-extension://${"a".repeat(32)}/session.html`, selected = () => h.cli().filter(l => l.cmd === "tab-select").length;
+  expect((await run("open", "https://a.test")).status).toBe(0);
+  const file = join(h.root, "state", `${h.lastSession()}.json`);
+  await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), tabs: [{ url: "https://a.test" }, { url: start }], current: 0 }));
+
+  const snapshot = run("snapshot");
+  await h.until("the snapshot has begun", () => h.cli().some(l => l.cmd === "snapshot"));
+  const there = run("tab-select", "1");
+  for (let i = 0; i < 20 && !(selected() && JSON.parse(readFileSync(file, "utf8")).current === 1); i++) await Bun.sleep(100);
+  await writeFile(join(h.root, "snapshot-goes-on"), "");
+  await h.until("the snapshot is taken", () => existsSync(join(h.root, "snapshot-taken")));
+  const early = selected(), back = there.then(() => run("tab-select", "0"));
+  if (early) await back;
+  await writeFile(join(h.root, "snapshot-ends"), "");
+  expect(await snapshot).toMatchObject({ status: 0, stdout: expect.stringContaining("(current) [https://a.test]") });
+  expect(early).toBe(0);
+  expect(await there).toMatchObject({ status: 1, stdout: "", stderr: expect.stringContaining("its answer isn't shown") });
+  expect((await back).status).toBe(0);
+  expect((await run("close")).status).toBe(0);
 }, 60_000);
 
 test("a session the daemon ends itself: the next command hears the real reason (#184)", async () => {

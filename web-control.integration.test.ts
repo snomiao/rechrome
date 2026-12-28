@@ -93,11 +93,11 @@ switch (cmd) {
   default: out('### Error\nError: unknown command ' + cmd);
 }
 `;
-// Answers the daemon's password scan the way a live session's cliDaemon does: no password fields.
+// Answers the daemon the way a live session's cliDaemon does: no password fields (its scan), and a website in the tab (computer-share.ts).
 const FAKE_HELPER = `
 const path = process.argv[2];
 try { require("fs").unlinkSync(path); } catch {}
-const text = JSON.stringify({ result: JSON.stringify({ values: [], failedFrames: 0 }) });
+const text = JSON.stringify({ result: JSON.stringify({ values: [], failedFrames: 0, address: "https://example.com", visits: 0 }) });
 Bun.listen({ unix: path, socket: { data(s) { s.write(JSON.stringify({ id: 1, result: { isError: false, text } }) + "\\n"); } } });
 setTimeout(() => process.exit(0), 240_000);
 `;
