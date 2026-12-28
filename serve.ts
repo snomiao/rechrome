@@ -1,4 +1,4 @@
-import { commandFirst, commandWordFirst, editorWire, isPlainClose, isPlainDetach, onlyPrints, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs, takeForeground, unreadableSession, withoutOpenOptions } from "./editor-input.ts";
+import { commandFirst, commandWordFirst, editorWire, isPlainClose, isPlainDetach, onlyPrints, operandIndex, parseEditor, pasteIntoPage, pointerWire, sessionArgs as splitSessionArgs, takeForeground, unreadableSession, withoutOpenOptions } from "./editor-input.ts";
 import { listsTabs, receiveUpload, readRequestJson, reapInputFiles, uploadsUnderWay } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
@@ -1743,7 +1743,7 @@ export async function serve() {
       let editor;
       try { editor = parseEditor(parsed.args); }
       catch { return Response.json({status:1,stdout:"",stderr:"Invalid editor arguments. Use -- before literal text.\n"}, {status:400}); }
-      const filteredArgs = editor ? editorWire(editor) : commandFirst(parsed.args);
+      const command = commandFirst(parsed.args), filteredArgs = editor ? editorWire(editor) : pointerWire(command) ?? command;
       const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
       rec.session = namespacedSession;
       rec.profile = scopedProfile ?? rec.profile ?? clientEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;

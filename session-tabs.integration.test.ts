@@ -568,7 +568,7 @@ test.each(["a guest's share", "a listener's own link"])("%s only uses websites, 
     await moveTo(session, `${extension}/${page}`);
     const before = ran();
     for (const args of [["eval", "() => 1"], ["read-storage", "local", "k", `--allow-domain=${"a".repeat(32)}`], ["read-secret", "e1", `--allow-domain=${"a".repeat(32)}`], ["read-headers", "--allow-domain=a.test", "--seconds=1"],
-      ["snapshot"], ["screenshot"], ["console"], ["click", "https://a.test"], ["type", "a"], ["paste", "a"], ["reload"], ["network", "start"], ["record", "--seconds=1"]])
+      ["snapshot"], ["screenshot"], ["console"], ["click", "https://a.test"], ["type", "a"], ["paste", "a"], ["mousewheel", "0", "-300"], ["mousemove", "10", "20"], ["reload"], ["network", "start"], ["record", "--seconds=1"]])
       expect({ args, ...await run(args) }).toMatchObject({ args, status: 1, stdout: "", stderr: `[rech] The tab shows ${extension}/${page.split("?")[0]}. Shares only use websites. Go to one, or close this tab.\n`, files: [] });
     expect(ran()).toBe(before);
     // Which tabs there are, and going elsewhere.

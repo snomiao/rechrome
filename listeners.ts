@@ -1,4 +1,4 @@
-import { scopedWire, sessionArgs } from "./editor-input.ts";
+import { needsNumbers, pointerWire, scopedWire, sessionArgs } from "./editor-input.ts";
 import { computerWire, type ComputerRights } from "./computer-share.ts";
 import { validateUploadPolicy, type UploadPolicy } from "./scoped-upload.ts";
 import { isIP } from "net";
@@ -192,7 +192,7 @@ export async function writeListeners(config: ListenerConfig): Promise<void> {
 
 // Restricted listeners deliberately exclude arbitrary code, host filesystem access,
 // attachment/config overrides, and commands that manage all browser sessions.
-const SCOPED_COMMANDS = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "focus", "snapshot", "screenshot", "click", "dblclick", "fill", "type", "paste", "press", "hover", "select", "check", "uncheck", "go-back", "go-forward", "reload", "resize", "close", "fill-secret", "console", "dialog-accept", "dialog-dismiss", "record"]);
+const SCOPED_COMMANDS = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "focus", "snapshot", "screenshot", "click", "dblclick", "fill", "type", "paste", "press", "hover", "mousemove", "mousewheel", "select", "check", "uncheck", "go-back", "go-forward", "reload", "resize", "close", "fill-secret", "console", "dialog-accept", "dialog-dismiss", "record"]);
 // The CLI options each scoped command may carry (everything else is refused). record uses a
 // start/stop subcommand (a positional) plus these capture/output knobs (record.ts RECORD_OPTIONS).
 export function authorizeProfileRequest(listener: Listener, body: any): string {
@@ -213,8 +213,15 @@ export function authorizeProfileCommand(listener: Listener, body: any, computer?
     return {profile, args:[...split.options, ...args]};
   }
   let args: string[];
-  try { args = scopedWire(split.args); }
-  catch { throw new Error("CLI option overrides are unavailable on profile-scoped listeners. Use -- before literal editor text."); }
+  const [command] = split.args;
+  if (needsNumbers(command!)) {
+    const wire = pointerWire(split.args);
+    if (!wire) throw new Error(`${command} takes two numbers and nothing else, such as: rech ${command === "mousewheel" ? "mousewheel 0 -300" : "mousemove 200 150"}`);
+    args = wire;
+  } else {
+    try { args = scopedWire(split.args); }
+    catch { throw new Error("CLI option overrides are unavailable on profile-scoped listeners. Use -- before literal editor text."); }
+  }
   if (args[0] === "upload" && listener.uploads === false)
     throw new Error(`Uploads are off on listener "${listener.name}". The host can turn them on: rech listener set ${listener.name} --uploads`);
   if (args[0] === "read-secret" && listener.readSecrets !== true)

@@ -336,7 +336,7 @@ Never recorded: tokens, keys, passwords, cookie or storage values, the text type
 
 ### Remote access
 
-Scoped HTTP listeners (`rech listener add`) allow navigation (`http://`, `https://`, `about:blank`), tabs, snapshots, screenshots, basic page interactions, `fill-secret`, `record`, `console`, `dialog-accept`/`dialog-dismiss`, and (by default) `upload`. They always reject `run-code`, `audio`, raw CDP, global session commands, and CLI/browser option overrides. Scoped output directories are isolated per profile (and per device on shares).
+Scoped HTTP listeners (`rech listener add`) allow navigation (`http://`, `https://`, `about:blank`), tabs, snapshots, screenshots, basic page interactions, scrolling and moving the pointer (`mousewheel 0 -300`, `mousemove 200 150`), `fill-secret`, `record`, `console`, `dialog-accept`/`dialog-dismiss`, and (by default) `upload`. They always reject `run-code`, `audio`, raw CDP, global session commands, and CLI/browser option overrides. Scoped output directories are isolated per profile (and per device on shares).
 
 Shares and scoped listeners only use websites. While a tab shows anything else, such as one of the extension's own pages, only going elsewhere, listing tabs and closing them work.
 
