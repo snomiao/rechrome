@@ -34,9 +34,11 @@ export type Share = {
   maxDevices: number;
   approve: boolean;          // each new device waits for `rech share approve`
   reusable?: boolean;        // the invite is not used up by one device: many redeem it (up to maxDevices) until it expires or is rotated
-  redeemed?: number;         // how many times the invite was redeemed (devices removed since still count)
+  redeemed?: number;         // of a reusable or a computer's invite: how many times it was redeemed (devices removed since still count)
   devices: Device[];
   revokedAt?: number;
+  computer?: true;           // for one of the owner's own computers: everything in a tab of its profiles (computer-share.ts)
+  runCode?: true;            // only with `computer`: also run-code, which is this whole computer
 };
 export type ShareConfig = { version: 1; shares: Share[] };
 
@@ -50,6 +52,10 @@ export function validateShares(value: unknown): ShareConfig {
     if (!s || typeof s.id !== "string" || !LABEL.test(s.label) || typeof s.invite !== "string" || !Array.isArray(s.profiles)
       || !Array.isArray(s.via) || !s.via.length || !Array.isArray(s.devices) || !Number.isInteger(s.maxDevices) || s.maxDevices < 1)
       throw new Error(`shares.json: malformed share ${JSON.stringify(s?.label ?? s?.id ?? "?")}`);
+    if ([s.computer, s.runCode].some(v => v !== undefined && v !== true) || (s.runCode && !s.computer))
+      throw new Error(`shares.json: malformed computer share "${s.label}"`);
+    // An older rech that makes a new link writes 2 here. It mustn't cost every other share.
+    if (s.computer) { s.maxDevices = 1; delete s.reusable; }
     if (labels.has(s.label)) throw new Error(`shares.json: duplicate share name "${s.label}"`);
     labels.add(s.label);
   }
@@ -127,6 +133,7 @@ export function findShare(config: ShareConfig, name: string): Share {
 export type NewShareOptions = {
   label: string; profiles: string[]; via: string[]; signal?: string;
   expiresAt?: number; inviteTtlMs?: number; maxDevices?: number; approve?: boolean; reusable?: boolean; now?: number;
+  computer?: boolean; runCode?: boolean;
 };
 
 /** Device cap of a reusable invite when --devices isn't given: bounds what a leaked link can enroll. */
@@ -157,9 +164,20 @@ export function createShare(config: ShareConfig, opts: NewShareOptions): Share {
     approve: !!opts.approve,
     devices: [],
   };
+  if (opts.computer) share.computer = true;
+  if (opts.computer && opts.runCode) share.runCode = true;
   if (opts.reusable) { share.reusable = true; share.redeemed = 0; }
   config.shares.push(share);
   return share;
+}
+
+/** A new invite link for a share; the old one stops working. A computer share stays with the computer that has used it. */
+export function rotateInvite(share: Share, now = Date.now()): void {
+  if (share.computer && wasUsed(share)) throw new Error(`"${share.label}" belongs to a computer that has used its link. For another computer: rech computer invite`);
+  share.invite = newToken(share.reusable ? "reusable" : "invite");
+  share.inviteExpiresAt = share.inviteTtlMs ? now + share.inviteTtlMs : undefined;
+  if (!share.reusable && share.devices.length >= share.maxDevices) share.maxDevices = share.devices.length + 1;
+  if (share.reusable) share.redeemed = 0;
 }
 
 export function normalizeSignal(value: string): string {
@@ -217,9 +235,16 @@ export function shareProblem(share: Share, now = Date.now()): string | null {
   return null;
 }
 
+/** Also when that computer was removed since: its link must not let another one in. */
+const wasUsed = (share: Share) => share.devices.length > 0 || !!share.redeemed;
+
+/** A computer's share that nobody can use any more: its computer was removed. */
+export const computerRemoved = (share: Share) => !!share.computer && !share.devices.length && wasUsed(share);
+
 /** Why an unused invite can't be redeemed right now, or null. */
 export function inviteProblem(share: Share, now = Date.now()): string | null {
-  if (share.inviteExpiresAt && now >= share.inviteExpiresAt) return `This invite expired${share.reusable ? "" : " unused"}. Ask the host for a fresh one: rech share rotate ${share.label}`;
+  if (share.computer && wasUsed(share)) return `This invite was already used by a computer. Make a new one on the host (rech computer invite); if you didn't use it, end the access there (rech share revoke ${share.label}), since someone else did.`;
+  if (share.inviteExpiresAt && now >= share.inviteExpiresAt) return `This invite expired${share.reusable ? "" : " unused"}. Ask the host for a fresh one: ${share.computer ? "rech computer invite" : `rech share rotate ${share.label}`}`;
   if (share.reusable) {
     if (share.devices.length >= share.maxDevices) return `This reusable invite reached its limit of ${share.maxDevices} devices. Ask the host to remove unused devices (rech share devices ${share.label} --rm <id>) or to rotate it.`;
     return null;
@@ -230,7 +255,7 @@ export function inviteProblem(share: Share, now = Date.now()): string | null {
 
 /** What an invite's holder is told about it before redeeming (the /ping of an invite). */
 export function inviteState(share: Share, now = Date.now()): { state: "open" | "used" | "expired"; maxDevices: number; used: number; expiresAt?: number } {
-  const used = share.devices.length;
+  const used = share.computer && wasUsed(share) ? share.maxDevices : share.devices.length;
   const state = used >= share.maxDevices ? "used" : share.inviteExpiresAt && now >= share.inviteExpiresAt ? "expired" : "open";
   return { state, maxDevices: share.maxDevices, used, ...(share.inviteExpiresAt ? { expiresAt: share.inviteExpiresAt } : {}) };
 }
@@ -280,7 +305,7 @@ export function redeemInvite(config: ShareConfig, shareId: string, name: string,
     token, addedAt: now, approved: !share.approve,
   };
   share.devices.push(device);
-  if (share.reusable) share.redeemed = (share.redeemed ?? 0) + 1;
+  if (share.reusable || share.computer) share.redeemed = (share.redeemed ?? 0) + 1;
   return device;
 }
 

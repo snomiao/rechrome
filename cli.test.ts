@@ -33,7 +33,7 @@ async function run(argv: string[]) {
   const handlers = Object.fromEntries(["serve", "status", "listListeners", "addListener", "removeListener", "listProfiles",
     "printProfileUri", "setup", "tray", "provisionProfile", "uninstall",
     "urlList", "shareProfiles", "removeProfile", "connect", "listenerPort", "allowListener", "denyListener", "rotateKey", "setListener",
-    "shareNew", "shareList", "shareDevices", "shareEdit", "session", "signalServe", "bridge", "ui"].map(n => [n, record(n)])) as unknown as RechHandlers;
+    "shareNew", "shareList", "shareDevices", "shareEdit", "computerInvite", "session", "signalServe", "bridge", "ui"].map(n => [n, record(n)])) as unknown as RechHandlers;
   await rechCli(argv, handlers).exitProcess(false).parseAsync();
   return calls;
 }

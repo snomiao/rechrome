@@ -26,8 +26,8 @@ import { createRequire } from "node:module";
 import { spawn as cpSpawn } from "child_process";
 import { readFile, writeFile, rename, chmod, mkdir, stat } from "node:fs/promises";
 import { installEnv, isDeprecatedPm2Fallback, launchdArguments, launchdJob, listsProcess, oxmgrInstallCommand, ownOptions, pickDaemonManager, PM2_DEPRECATION, startsAgain, windowsSessionProbeScript, windowsSessionWarning, windowsInteractiveServeCommand, type WindowsDesktopSession, type DaemonManager } from "./daemon-manager.ts";
-import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, updateShares, type Share } from "./shares.ts";
-import { bearerOf, looksLikeToken, newToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
+import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, rotateInvite, computerRemoved, updateShares, type Share } from "./shares.ts";
+import { bearerOf, looksLikeToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
@@ -4507,11 +4507,12 @@ export function firstLink(raw: string): string {
 export const CONNECT_ENV_KEYS = ["RECH_CONNECT_URL", ENV_KEY] as const;
 
 /** The connect link from the shell environment only: a RECHROME_URL loaded from a saved .env.local is
- *  the current connection, not a new link to connect, so only keys the process inherited count. */
-export function connectEnvLink(env: Record<string, string | undefined> = process.env, inherited: Set<string> = inheritedEnvKeys): string | undefined {
+ *  the current connection, not a new link to connect, so only keys the process inherited count.
+ *  `canAsk`: a person can paste the link, so an exported RECHROME_URL only counts when it is an invite. */
+export function connectEnvLink(env: Record<string, string | undefined> = process.env, inherited: Set<string> = inheritedEnvKeys, canAsk = false): string | undefined {
   for (const key of CONNECT_ENV_KEYS) {
     const v = inherited.has(key) ? env[key]?.trim() : undefined;
-    if (v) return v;
+    if (v && !(canAsk && key === ENV_KEY && !/\brech1_(invite|reusable)_/.test(v))) return v;
   }
   return undefined;
 }
@@ -4544,11 +4545,11 @@ export async function promptConnectLink(ask: (q: string) => Promise<string | nul
   throw new Error("No valid link entered.");
 }
 
-export async function resolveConnectLink(url: string | undefined, file: string | undefined, readStdin: () => Promise<string> = () => Bun.stdin.text(), opts: { fromEnv?: boolean; envLink?: () => string | undefined; isTTY?: boolean; prompt?: () => Promise<string> } = {}): Promise<string> {
-  const envLink = opts.envLink ?? (() => connectEnvLink());
+export async function resolveConnectLink(url: string | undefined, file: string | undefined, readStdin: () => Promise<string> = () => Bun.stdin.text(), opts: { fromEnv?: boolean; envLink?: (canAsk: boolean) => string | undefined; isTTY?: boolean; prompt?: () => Promise<string> } = {}): Promise<string> {
+  const envLink = opts.envLink ?? (canAsk => connectEnvLink(undefined, undefined, canAsk));
   if (opts.fromEnv) {
     if (url !== undefined || file !== undefined) throw new Error("Pass the link as an argument, as - (stdin), via --file or --from-env, not more than one.");
-    const link = envLink();
+    const link = envLink(false);
     if (!link) throw new Error(`--from-env: set ${CONNECT_ENV_KEYS.join(" or ")} in the environment.`);
     return link;
   }
@@ -4568,10 +4569,10 @@ export async function resolveConnectLink(url: string | undefined, file: string |
     return link;
   }
   if (url === undefined) {
-    const link = envLink();
+    const canAsk = opts.isTTY ?? !!process.stdin.isTTY, link = envLink(canAsk);
     if (link) return link;
     // A person at a terminal: ask for it with hidden input, so it never lands in argv or history.
-    if (opts.isTTY ?? !!process.stdin.isTTY) return (opts.prompt ?? (() => promptConnectLink()))();
+    if (canAsk) return (opts.prompt ?? (() => promptConnectLink()))();
     throw new Error("Which link? rech connect '<link>'  —  or keep it off the command line: rech connect --file <path>, printf %s \"$LINK\" | rech connect -, or RECH_CONNECT_URL=… rech connect");
   }
   return url;
@@ -5564,6 +5565,50 @@ async function shareNew(selectors: string[], opts: ShareNewOptions): Promise<voi
   printInvite(share, await shareLinks(share));
 }
 
+export type ComputerOptions = { name?: string; profiles?: string[]; tailscale?: boolean; runCode?: boolean };
+
+/** How long a computer's invite waits. Whoever has it gets a whole browser profile, so not for a day. */
+const COMPUTER_INVITE_TTL = "1h";
+
+/** `rech computer invite`: a share of its own for one other computer of the same person (computer-share.ts). */
+async function computerInvite(opts: ComputerOptions): Promise<void> {
+  const registry = await readTokenRegistry(), keys = canonicalProfileKeys(registry);
+  let selectors = opts.profiles ?? [];
+  if (!selectors.length) {
+    // The only profile, or the one that this folder's own link uses. That link may be another machine's.
+    const url = process.env[ENV_KEY], current = resolveEffectiveProfile(url ? parseUrl(url).profileDirectory : undefined);
+    const known = keys.length === 1 ? keys[0] : current && (await resolveProfileKeys([current]).catch(() => []))[0];
+    if (!known || !registry[known]) throw new Error(keys.length ? `Which Chrome profile? Add --profile <name>. Registered here: ${keys.join(", ")}` : "No Chrome profile is registered here yet: rech setup");
+    selectors = [known];
+  }
+  const profiles = await resolveProfileKeys(selectors);
+  const taken = new Set((await readShares()).shares.map(s => s.label));
+  const base = opts.name ? `computer-${opts.name.toLowerCase()}` : "computer";
+  if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(base)) throw new Error(`Computer names use a-z, 0-9, "-" and "_" (up to 31), e.g. desk; got "${opts.name}"`);
+  if (opts.name && taken.has(base)) throw new Error(`There is a "${base}" already. Pick another --name, or remove it first: rech share revoke ${base}, then rech share rm ${base}`);
+  let label = base;
+  for (let i = 2; taken.has(label); i++) label = `${base}-${i}`;
+  const via: string[] = [];
+  for (const t of [...opts.tailscale ? ["tailscale"] : [], WEBRTC]) via.push(await resolveTransport(t, profiles, label, process.env.RECH_SIGNAL));
+  const share = await updateShares(config => createShare(config, { label, profiles, via, inviteTtlMs: parseDuration(COMPUTER_INVITE_TTL), computer: true, runCode: opts.runCode }));
+  await loadRTC().catch(error => console.error(`[rech] warning: ${error instanceof Error ? error.message : error}`));
+  printComputerInvite(share, await shareLinks(share));
+}
+
+function printComputerInvite(share: Share, links: { via: string; link: string }[]): void {
+  const what = `this computer's Chrome profile${share.profiles.length > 1 ? "s" : ""} ${share.profiles.join(", ")}`;
+  console.log(`Whoever has ${links.length > 1 ? "one of these links" : "this link"} can do everything in ${what},`);
+  console.log("also on the websites where it is signed in. It works for one computer, within 1 hour.");
+  if (share.runCode) console.log("With --run-code, that computer can also run any program on this one, and so read every file.");
+  console.log(`End the access with: rech share revoke ${share.label}\n`);
+  if (links.length > 1) {
+    const width = Math.max(...links.map(l => l.via.length));
+    for (const { via, link } of links) console.log(`  ${via.padEnd(width)}  ${link}`);
+  } else console.log(`  ${links[0]!.link}`);
+  console.log(`\nOn the other computer: rech connect     then paste ${links.length > 1 ? "one of the links" : "the link"}`);
+  console.log(`rech commands there then work in ${share.profiles.length > 1 ? "these profiles" : "this Chrome profile"}, not in a browser of that computer.`);
+}
+
 async function shareList(): Promise<void> {
   const { shares } = await readShares();
   if (shares.length) {
@@ -5572,10 +5617,10 @@ async function shareList(): Promise<void> {
     for (const s of shares) {
       const pending = s.devices.filter(d => !d.approved).length;
       const status = s.revokedAt ? "revoked" : s.expiresAt && now >= s.expiresAt ? "expired"
-        : inviteProblem(s, now) ? (pending ? `${pending} waiting for approval` : "active") : `invite open${pending ? `, ${pending} waiting` : ""}`;
+        : computerRemoved(s) ? "computer removed" : inviteProblem(s, now) ? (pending ? `${pending} waiting for approval` : "active") : `invite open${pending ? `, ${pending} waiting` : ""}`;
       const invite = s.reusable
         ? `reusable, ${s.redeemed ?? 0} redeemed, ${s.inviteExpiresAt && now >= s.inviteExpiresAt ? "expired" : `until ${s.inviteExpiresAt ? fmtDate(s.inviteExpiresAt) : "never"}`}`
-        : "single-use";
+        : s.computer ? `for a computer${s.runCode ? ", with run-code" : ""}` : "single-use";
       rows.push([s.label, s.profiles.join(", "), s.via.join(", "), `${s.devices.length}/${s.maxDevices}`, fmtDay(s.expiresAt), invite, status]);
     }
     printTable(rows);
@@ -5600,6 +5645,7 @@ async function shareDevices(name: string, remove?: string): Promise<void> {
     return;
   }
   const share = findShare(await readShares(), name);
+  if (computerRemoved(share)) { console.log(`The computer of "${share.label}" was removed, and its link lets nobody in again. Tidy up: rech share rm ${share.label}`); return; }
   if (!share.devices.length) { console.log(`No device has used "${share.label}" yet.${inviteProblem(share) ? "" : " Its invite is still open."}`); return; }
   const rows = [["DEVICE", "NAME", "APPROVED", "RECHROME", "ADDED", "LAST USED"]];
   for (const d of share.devices) rows.push([d.id, d.name, d.approved ? "yes" : "waiting", versionCell(d.version), fmtDate(d.addedAt), fmtDate(d.lastSeen)]);
@@ -5621,14 +5667,12 @@ async function shareEdit(action: string, name: string, args: string[], opts: { e
   } else if (action === "rotate") {
     const share = await updateShares(config => {
       const s = findShare(config, name);
-      s.invite = newToken(s.reusable ? "reusable" : "invite");
-      s.inviteExpiresAt = s.inviteTtlMs ? Date.now() + s.inviteTtlMs : undefined;
-      if (!s.reusable && s.devices.length >= s.maxDevices) s.maxDevices = s.devices.length + 1;
-      if (s.reusable) s.redeemed = 0;
+      rotateInvite(s);
       return s;
     });
     console.log("New invite; the previous invite link no longer works (devices already connected keep working).\n");
-    printInvite(share, await shareLinks(share));
+    if (share.computer) printComputerInvite(share, await shareLinks(share));
+    else printInvite(share, await shareLinks(share));
   } else if (action === "revoke") {
     await updateShares(config => { findShare(config, name).revokedAt = Date.now(); });
     console.log(`Revoked "${name}": its links and devices stop working, and its sessions close. Remove it entirely: rech share rm ${name}`);
@@ -5636,10 +5680,10 @@ async function shareEdit(action: string, name: string, args: string[], opts: { e
     await updateShares(config => { const s = findShare(config, name); config.shares = config.shares.filter(x => x !== s); });
     console.log(`Removed "${name}".`);
   } else if (action === "renew") {
-    const ms = parseDuration(opts.expires ?? args[0] ?? "30d");
     const share = await updateShares(config => {
       const s = findShare(config, name);
-      if (s.revokedAt) throw new Error(`"${s.label}" was revoked; create a new share instead: rech share new ${s.profiles.join(" ")}`);
+      const ms = parseDuration(opts.expires ?? args[0] ?? (s.computer ? "never" : "30d"));
+      if (s.revokedAt) throw new Error(`"${s.label}" was revoked; ${s.computer ? "make a new invite instead: rech computer invite" : `create a new share instead: rech share new ${s.profiles.join(" ")}`}`);
       s.expiresAt = ms ? Date.now() + ms : undefined;
       return s;
     });
@@ -6181,6 +6225,7 @@ export type RechHandlers = {
   shareList(): Promise<void>;
   shareDevices(name: string, remove?: string): Promise<void>;
   shareEdit(action: string, name: string, args: string[], opts?: { expires?: string }): Promise<void>;
+  computerInvite(opts: ComputerOptions): Promise<void>;
   session(action: string, name?: string, opts?: { idle?: string; dryRun?: boolean; close?: boolean; profile?: string; json?: boolean }): Promise<void>;
   signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void>;
   bridge(): Promise<void>;
@@ -6191,7 +6236,7 @@ export type RechHandlers = {
 const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
-export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade"]);
+export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade", "computer"]);
 
 const portOption = { type: "number", requiresArg: true, describe: "Listener port (1-65535)" } as const;
 
@@ -6253,6 +6298,7 @@ Examples:
   rech share                                   pick a profile and how to share it (in a terminal)
   rech share you@example.com --webrtc          invite link for another machine (WebRTC, no open port)
   rech connect '<link>'                        use that link in this project
+  rech computer invite                         let another computer of yours use this Chrome
   rech share ls                                shares, devices, expiry
 
 Run \`rech <command> --help\` for a command's options. Tutorial: https://github.com/snomiao/rechrome#tutorial`;
@@ -6365,7 +6411,7 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
       .option("project", { type: "boolean", describe: "Save it for this project only (.rechrome/.env.local); the default without a terminal" })
       .option("global", { type: "boolean", describe: "Save it for every project on this machine without its own link (~/.rechrome/.env.local)" })
       .conflicts("project", "global")
-      .option("from-env", { type: "boolean", describe: "Read the link (or rech1_ token) from RECH_CONNECT_URL, else RECHROME_URL, in the shell environment; also the default with no url/--file" })
+      .option("from-env", { type: "boolean", describe: "Read the link (or rech1_ token) from RECH_CONNECT_URL, else RECHROME_URL, in the shell environment; also the default with no url/--file, except that a terminal asks when RECHROME_URL holds no invite" })
       .epilogue("With no link, --file or env var: a terminal is asked for the link (hidden input); without a terminal, pipe it to `rech connect -`.")
       .conflicts("url", "file")
       .conflicts("from-env", "file")
@@ -6379,6 +6425,14 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
         const link = await resolveConnectLink(a.url, a.file, undefined, { fromEnv: a.fromEnv as boolean | undefined });
         return a.global || a.project ? handlers.connect(link, { global: a.global, project: a.project }) : handlers.connect(link);
       })())
+    .command("computer <action>", "Your other computers: `computer invite` makes a link that lets one of them do everything in a Chrome profile here", y => y
+      .positional("action", { type: "string", choices: ["invite"] as const, demandOption: true, describe: "invite: a single-use link for one computer, valid for 1 hour" })
+      .option("name", { type: "string", requiresArg: true, describe: "A name for that computer (default: computer, computer-2, …)" })
+      .option("profile", { type: "string", array: true, requiresArg: true, describe: "The Chrome profile it may use (default: the only one, or this folder's); repeat for several" })
+      .option("tailscale", { type: "boolean", describe: "Also give a link over your tailnet (the other one is over WebRTC, from anywhere)" })
+      .option("run-code", { type: "boolean", describe: "It may also use run-code, which can run any program on this computer" })
+      .example("rech computer invite --name desk --profile you@example.com", "a link for one computer; end it with rech share revoke computer-desk"),
+      a => handlers.computerInvite({ name: a.name, profiles: a.profile as string[] | undefined, tailscale: a.tailscale, runCode: a.runCode }))
     .command(["listener", "listeners"], "Control who can connect: listeners, allowed profiles, keys, public URLs", y => y
       .command(["ls", "list", "$0"], "List listeners (keys hidden)", {}, () => handlers.listListeners())
       .command("add <name>", "Expose registered profiles on an address (local for a proxy, lan, tailscale, IP), or add a WebRTC signal server (--webrtc)", y => y
@@ -6540,7 +6594,7 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
       await provisionProfile(name, { headed });
     },
     uninstall: daemonUninstall,
-    shareNew, shareList, shareDevices, shareEdit,
+    shareNew, shareList, shareDevices, shareEdit, computerInvite,
     session: sessionCommand,
     signalServe: async opts => { await signalServe(opts); await new Promise(() => {}); },
     bridge: async () => { await bridgeCommand(); await new Promise(() => {}); },

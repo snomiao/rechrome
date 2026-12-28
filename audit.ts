@@ -347,6 +347,7 @@ export function lastAuditTime(path = AUDIT_FILE): number | undefined {
 // ---- lifecycle diffs ---------------------------------------------------------------------------
 
 type ShareLike = {
+  computer?: true; runCode?: true;
   id: string; label: string; invite: string; profiles: string[]; via: string[]; expiresAt?: number; revokedAt?: number;
   devices: { id: string; name: string; approved: boolean }[];
 };
@@ -359,7 +360,7 @@ export function shareEvents(before: { shares: ShareLike[] }, after: { shares: Sh
   const ev = (s: ShareLike, event: string, extra: Partial<NewAuditEntry> = {}): NewAuditEntry => ({ kind: "share", event, share: { id: s.id, label: s.label }, ...extra });
   for (const s of after.shares) {
     const b = before.shares.find(x => x.id === s.id);
-    if (!b) { out.push(ev(s, "created", { detail: `profiles ${s.profiles.join(", ")}; via ${s.via.join(", ")}; expires ${day(s.expiresAt)}` })); continue; }
+    if (!b) { out.push(ev(s, "created", { detail: `${s.computer ? `for another computer${s.runCode ? ", also with run-code" : ""}; ` : ""}profiles ${s.profiles.join(", ")}; via ${s.via.join(", ")}; expires ${day(s.expiresAt)}` })); continue; }
     if (b.invite !== s.invite) out.push(ev(s, "rotated", { detail: "a new invite link; the old one stopped working" }));
     if (!b.revokedAt && s.revokedAt) out.push(ev(s, "revoked"));
     else if (b.expiresAt !== s.expiresAt && !s.revokedAt) out.push(ev(s, "renewed", { detail: `expires ${day(s.expiresAt)}` }));

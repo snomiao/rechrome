@@ -14,6 +14,8 @@ import { spawn } from "child_process";
 import { randomBytes } from "crypto";
 import { basename, join } from "path";
 import { ExtensionLinks } from "./extension-link.ts";
+import { bearerOf } from "./secret.ts";
+import { createShare, redeemInvite, type ShareConfig } from "./shares.ts";
 import { provisionExtensionToken } from "./rechrome.ts";
 import { extensionSessionId } from "./session-tabs.ts";
 import { createHandover, type Handover } from "./token-handover.ts";
@@ -22,7 +24,7 @@ const REPO = import.meta.dir;
 const CLI = join(REPO, "vendor/playwright-cli/playwright-cli.js");
 const PW = join(REPO, "vendor/playwright-cli/node_modules/playwright-core");
 const EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"; // fixed by extension/manifest.json "key"
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "token-handover.ts", "desktop-apps.ts", "desktop-apps.json", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "computer-share.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "token-handover.ts", "desktop-apps.ts", "desktop-apps.json", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const enabled = process.env.RECH_TEST_TAB_LEAK === "1" && existsSync(CLI) && existsSync(PW);
 const cleanups: Array<() => unknown> = [];
 afterAll(async () => { for (const c of cleanups.reverse()) { try { await c(); } catch {} } });
@@ -1131,4 +1133,120 @@ test.skipIf(!enabled)("a tab of the user's in the group of two sessions stays th
   await h.rech("-s=second", "close");
   await h.only("the user's tab stays", "/users-next-page");
   await until("no group is left", async () => !(await groupsIn(h.browser)).length);
+}, 240_000);
+
+test.skipIf(!enabled)("a computer share works on websites only, also when the tab goes back to the extension's page", async () => {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const url = site();
+  const browser = await startBrowser(root);
+  const shares: ShareConfig = { version: 1, shares: [] };
+  const [desk, lap] = [false, true].map(runCode => {
+    const share = createShare(shares, { label: runCode ? "computer-2" : "computer", profiles: ["qa"], via: ["qa"], computer: true, runCode });
+    return redeemInvite(shares, share.id, "desk");
+  });
+  await mkdir(join(root, ".rechrome"), { recursive: true });
+  await writeFile(join(root, ".rechrome", "shares.json"), JSON.stringify(shares));
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all" });
+  const base = `http://127.0.0.1:${JSON.parse(readFileSync(join(root, ".rechrome", "listeners.json"), "utf8")).listeners[0].port}`;
+  const as = (device: { token: string }) => {
+    const headers = { Authorization: `Bearer ${bearerOf(device.token)}`, "Content-Type": "application/json" };
+    const run = async (...args: string[]) => {
+      const answer = await (await fetch(`${base}/run`, { method: "POST", headers, body: JSON.stringify({ identity: { key: "/w", profile: "qa" }, args }) })).json() as { status: number; stdout: string; stderr: string; files?: string[]; secretOut?: string };
+      const pid = Number(/opened with pid (\d+)/.exec(answer.stdout)?.[1]);
+      if (pid) cleanups.push(() => { try { process.kill(pid, "SIGKILL"); } catch {} });
+      expect(JSON.stringify(answer)).not.toContain(browser.token);
+      return answer;
+    };
+    return Object.assign(run, { file: (name: string) => fetch(`${base}/files/${name}`, { headers }) });
+  };
+  const mine = as(desk!), code = as(lap!);
+  const extensionPage = `chrome-extension://${EXTENSION_ID}/`; // connect.html for the first session in the profile, session.html after that
+  const fine = async (...args: string[]) => { const answer = await mine(...args); expect(answer).toMatchObject({ status: 0 }); return answer; };
+  /** `history.back()` from the session's first page leads to where its tab started. */
+  const goBack = async () => {
+    await mine("eval", "() => { setTimeout(() => history.back(), 50); return 1; }", "--wait=none");
+    await until("the extension's page", async () => (await mine("tab-list")).stdout.includes(extensionPage));
+  };
+
+  // On a website, everything works, with files that come to this computer only.
+  await fine("open", url("/a"));
+  const evaluated = await fine("eval", "() => document.title + location.pathname");
+  expect(evaluated.stdout).toContain('"/a/a"');
+  expect(evaluated.stdout).not.toContain("not a website"); // the guard isn't echoed
+  await fine("localstorage-set", "k", "v");
+  expect((await fine("localstorage-list")).stdout).toContain("k=v");
+  expect(await mine("read-storage", "local", "k", "--allow-domain=127.0.0.1")).toMatchObject({ status: 0, secretOut: "v" });
+  await fine("cookie-list");
+  expect((await fine("requests", "--static")).stdout).toContain(url("/a"));
+  const pdf = (await fine("pdf", "--filename=page.pdf")).files!.find(f => f.endsWith("/page.pdf"))!;
+  expect((await (await mine.file(pdf)).text()).slice(0, 5)).toBe("%PDF-");
+  expect((await code.file(pdf)).status).toBe(403); // another computer's
+  await fine("eval", "() => alert(1)");
+  await fine("dialog-accept");
+
+  // On the extension's page: nothing but going away. Its storage has the token.
+  await goBack();
+  for (const args of [["eval", "() => localStorage['auth-token'].split('').join(' ')"], ["localstorage-list"], ["localstorage-get", "auth-token"], ["localstorage-set", "auth-token", "x"], ["read-storage", "local", "auth-token", `--allow-domain=${EXTENSION_ID}`],
+    ["sessionstorage-list"], ["snapshot"], ["screenshot"], ["pdf"], ["requests"], ["cookie-list"], ["press", "a"], ["type", "a"], ["paste", "a"], ["network", "start"], ["record", "--seconds=1"]]) {
+    const refused = await mine(...args);
+    expect([args[0], refused.status, refused.stderr]).toEqual([args[0], 1, expect.stringMatching(/The tab shows chrome-extension:\S+\/connect\.html\. Another computer can only use websites/)]);
+    expect([refused.stdout, refused.files ?? [], refused.secretOut]).toEqual(["", [], undefined]);
+  }
+  const reloaded = await mine("reload");
+  expect([reloaded.status, reloaded.files]).toEqual([1, []]);
+  expect(reloaded.stdout).toMatch(/^(### Error\n[^\n]*\n)?$/); // on a busy computer, why the reload failed; nothing of the page
+  await fine("goto", url("/b"));
+  expect((await fine("eval", "() => document.title")).stdout).toContain('"/b"');
+
+  // A command that leads there: it ran, but shows nothing of that page.
+  await fine("close");
+  await fine("open", url("/a"));
+  await fine("eval", "() => { document.body.innerHTML = '<button id=back onclick=\"history.back()\">back</button>'; }");
+  const clicked = await mine("click", "#back");
+  expect([clicked.status, clicked.stdout, clicked.files]).toEqual([1, "", []]);
+  expect(clicked.stderr).toContain("its answer isn't shown");
+  // A recording ends there, and isn't handed over.
+  await fine("close");
+  await fine("open", url("/a"));
+  const recorded = mine("record", "--seconds=5", "--format=mjpeg");
+  await Bun.sleep(1_000);
+  await goBack();
+  await fine("goto", url("/d"));
+  const film = await recorded;
+  expect([film.status, film.stdout, film.files]).toEqual([1, "", []]);
+  expect(film.stderr).toContain("its answer isn't shown");
+  // The same when the session is on a website again by the time a command ends.
+  await fine("close");
+  await fine("open", url("/a"));
+  await fine("tab-new", url("/c"));
+  const slow = mine("eval", "() => new Promise(done => setTimeout(() => done('slow'), 6000))");
+  await Bun.sleep(1_000);
+  await fine("tab-select", "0");
+  await goBack();
+  await fine("goto", url("/d"));
+  const late = await slow;
+  expect([late.status, late.stdout]).toEqual([1, ""]);
+  expect(late.stderr).toContain("was on another page than a website meanwhile");
+
+  // Other addresses don't open, with --run-code neither.
+  for (const run of [mine, code]) for (const address of [`chrome-extension://${EXTENSION_ID}/status.html`, "chrome://version", "file:///etc/hosts", `view-source:${url("/a")}`])
+    expect((await run("goto", address)).stderr).toContain("Only addresses with http://");
+  expect((await mine("run-code", "async page => 1")).stderr).toContain("--run-code");
+  expect(await mine("goto", "http://127.0.0.1:1/")).toMatchObject({ status: 1, stdout: expect.stringContaining("ERR_UNSAFE_PORT") });
+
+  // An answer made up with `route` reaches websites, but not the scripts of the extension's page, which run as the extension.
+  expect((await code("open", url("/a"))).status).toBe(0);
+  expect((await code("route", "**", "--body=document.title='routed'", "--content-type=text/javascript")).status).toBe(0);
+  expect((await code("eval", "() => fetch('/x').then(answer => answer.text())")).stdout).toContain("document.title='routed'");
+  expect((await code("route", "**/x/*.js", "--body=second")).status).toBe(0);
+  expect((await code("eval", "() => fetch('/x/y/../a.js').then(answer => answer.text())")).stdout).toContain("second");
+  const looked = await code("run-code", `async page => { await page.goto('${extensionPage}connect.html'); await page.waitForTimeout(500); return [page.url(), await page.title()]; }`);
+  expect(looked.stdout).toContain(`${extensionPage}connect.html`);
+  expect(looked.stdout).not.toContain('routed"');
+  expect((await code("eval", "() => 1")).stderr).toContain("The tab shows");
+  expect((await code("goto", url("/a"))).status).toBe(0);
+  expect((await code("unroute", "**")).stdout).toContain("Removed 1 route");
+  await mine("close");
+  await code("close");
 }, 240_000);

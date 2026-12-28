@@ -12,9 +12,8 @@ import {
   setPublicUrl, setUploads, uploadPolicy, normalizePublicUrl, rtcListeners, shareRtcListeners, parseIceUrl, iceLabel, planProfileRemoval, DEFAULT_RTC, LEGACY_RTC,
   type Listener, type ListenerConfig, type RtcListener, type IceServer,
 } from "./listeners.ts";
-import { readShares, updateShares, createShare, findShare, findDevice, inviteLink, inviteState, shareProblem, inviteProblem, parseDuration, normalizeSignal, DEFAULT_SIGNAL, REUSABLE_DEFAULT_TTL, type Share } from "./shares.ts";
+import { readShares, updateShares, createShare, rotateInvite, computerRemoved, findShare, findDevice, inviteLink, inviteState, shareProblem, inviteProblem, parseDuration, normalizeSignal, DEFAULT_SIGNAL, REUSABLE_DEFAULT_TTL, type Share } from "./shares.ts";
 import { parseByteSize, parseUploadTypes, validateUploadPolicy } from "./scoped-upload.ts";
-import { newToken } from "./secret.ts";
 import {
   readAdmin, updateAdmin, createGrant, findGrant, grantLinks, grantView, transportView, addAdminTransport,
   ADMIN_PAGE, ADMIN_EXPIRES, ADMIN_INVITE_TTL,
@@ -94,8 +93,13 @@ export function listenerExposure(l: Pick<Listener, "profiles" | "eval" | "readSe
   return EXPOSURE[3]!;
 }
 
+/** A share for one of the owner's own computers (computer-share.ts). */
+export const COMPUTER_EXPOSURE: Exposure = { level: 5, label: "Everything this Chrome profile can do", detail: "One of your computers uses this Chrome profile as you would, also on the websites where it is signed in: it reads pages, cookies and saved data, and what it has copied stays copied after you revoke. It can't reach your files or other profiles." };
+export const COMPUTER_CODE_EXPOSURE: Exposure = { level: 7, label: "Everything this Chrome profile can do, and everything on this computer", detail: "One of your computers can run any program here as you, so it also reaches your files and every profile." };
+
 /** A share reaches through every transport it names; WebRTC devices get the base command set. */
-export function shareExposure(share: Pick<Share, "via">, config: ListenerConfig | null): Exposure {
+export function shareExposure(share: Pick<Share, "via" | "computer" | "runCode">, config: ListenerConfig | null): Exposure {
+  if (share.computer) return share.runCode ? COMPUTER_CODE_EXPOSURE : COMPUTER_EXPOSURE;
   let worst = EXPOSURE[3]!;
   for (const via of share.via) {
     const l = config?.listeners.find(x => x.name === via);
@@ -108,6 +112,7 @@ export function shareStatus(s: Share, now = Date.now()): string {
   const pending = s.devices.filter(d => !d.approved).length;
   if (s.revokedAt) return "revoked";
   if (s.expiresAt && now >= s.expiresAt) return "expired";
+  if (computerRemoved(s)) return "computer removed";
   if (inviteProblem(s, now)) return pending ? `${pending} waiting for approval` : "active";
   return `invite open${pending ? `, ${pending} waiting` : ""}`;
 }
@@ -147,7 +152,7 @@ function shareView(s: Share, config: ListenerConfig | null, now: number) {
     maxDevices: s.maxDevices, approve: s.approve, reusable: !!s.reusable, redeemed: s.redeemed ?? 0, revokedAt: s.revokedAt ?? null,
     invite: inviteState(s, now), status: shareStatus(s, now), active: !shareProblem(s, now),
     devices: s.devices.map(d => ({ id: d.id, name: d.name, approved: d.approved, addedAt: d.addedAt, lastSeen: d.lastSeen ?? null, version: d.version ?? null })),
-    exposure: shareExposure(s, config),
+    exposure: shareExposure(s, config), computer: !!s.computer, runCode: !!s.runCode,
   };
 }
 
@@ -372,7 +377,18 @@ async function shareTransports(ctx: ManageCtx, config: ListenerConfig | null, to
   return { via: [...new Set(via)], added };
 }
 
+/** What makes a share one for another computer is only decided in a terminal of this one. */
+function noComputerRights(body: any) {
+  if (["computer", "runCode", "run-code"].some(k => body[k] !== undefined)) throw bad("Access for another computer is made in a terminal on the machine itself: rech computer invite");
+}
+
+/** An admin key can end a computer's access, but not give or widen it. */
+function computerOnlyLocal(ctx: ManageCtx, share: Share, what: string) {
+  if (share.computer) localOnly(ctx, `"${share.label}" is for another computer. ${what}`, "so a lost admin key can't get into this browser");
+}
+
 async function newShare(ctx: ManageCtx, body: any) {
+  noComputerRights(body);
   const profiles = await knownProfiles(ctx, strList(body.profiles, "profiles"));
   if (!profiles.length) throw bad("Pick at least one profile");
   const config = await readListeners().catch(() => null);
@@ -409,27 +425,28 @@ async function editShare(ctx: ManageCtx, id: string, action: string, body: any) 
   let result: unknown;
   if (action === "links") {
     const share = byId(await readShares());
+    computerOnlyLocal(ctx, share, "Its link is shown");
     return { links: shareLinks(share, config) };
   } else if (action === "patch") {
+    noComputerRights(body);
     const next = body.profiles !== undefined ? await knownProfiles(ctx, strList(body.profiles, "profiles")) : undefined;
     if (next && !next.length) throw bad("A share needs at least one profile; revoke it instead.");
-    result = await updateShares(c => { const s = byId(c); if (next) s.profiles = next; return s; }, undefined, by);
+    result = await updateShares(c => { const s = byId(c); computerOnlyLocal(ctx, s, "Its profiles are changed"); if (next) s.profiles = next; return s; }, undefined, by);
   } else if (action === "rotate") {
     result = await updateShares(c => {
       const s = byId(c);
+      computerOnlyLocal(ctx, s, "A new link is made");
       if (s.revokedAt) throw bad(`"${s.label}" was revoked; create a new share instead.`);
-      s.invite = newToken(s.reusable ? "reusable" : "invite");
-      s.inviteExpiresAt = s.inviteTtlMs ? Date.now() + s.inviteTtlMs : undefined;
-      if (!s.reusable && s.devices.length >= s.maxDevices) s.maxDevices = s.devices.length + 1;
-      if (s.reusable) s.redeemed = 0;
+      rotateInvite(s);
       return s;
     }, undefined, by);
   } else if (action === "revoke") {
     result = await updateShares(c => { const s = byId(c); s.revokedAt ??= Date.now(); return s; }, undefined, by);
   } else if (action === "renew") {
-    const ms = parseDuration(typeof body.expires === "string" && body.expires ? body.expires : "30d");
     result = await updateShares(c => {
       const s = byId(c);
+      const ms = parseDuration(typeof body.expires === "string" && body.expires ? body.expires : s.computer ? "never" : "30d");
+      computerOnlyLocal(ctx, s, "It is renewed");
       if (s.revokedAt) throw bad(`"${s.label}" was revoked; create a new share instead.`);
       s.expiresAt = ms ? Date.now() + ms : undefined;
       return s;
@@ -449,6 +466,7 @@ async function editDevice(ctx: ManageCtx, id: string, deviceId: string, action: 
   const share = await updateShares(c => {
     const s = c.shares.find(x => x.id === id) ?? findShare(c, id);
     const d = findDevice(s, deviceId);
+    if (action === "approve") computerOnlyLocal(ctx, s, "It is approved");
     if (action === "approve") d.approved = true;
     else s.devices = s.devices.filter(x => x !== d);
     return s;

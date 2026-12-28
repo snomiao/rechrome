@@ -142,6 +142,7 @@ Every listener and share is labeled by what it really exposes:
 | **Whole profile, while connected** | Open and act in any site the profile is signed in to. Stops when you revoke. |
 | **Whole profile, page data readable** | Also run `eval` in pages and copy data out (copies survive a revoke). |
 | **Whole profile, credentials can leave** | Also copy saved secrets/storage (`--read-secrets`), cookies (`--read-cookies`), or response headers (`--read-headers`). Signed-in sessions can survive a revoke. |
+| **Everything this Chrome profile can do** | [Another computer of yours](#use-this-chrome-from-another-computer-of-yours): all of the above for its profiles. With `--run-code` also **everything on this computer**. |
 | **Whole computer** | Local management listener and admin access: any code, any file, every profile. |
 
 Because control of a tab lets a caller navigate it anywhere in that profile, rechrome does not offer a "one tab" permission level once input is allowed.
@@ -173,8 +174,8 @@ history. To keep it off the command line:
 ```bash
 printf %s "$LINK" | rech connect -      # from stdin (whitespace trimmed)
 rech connect --file ./link.txt          # from a 0600 file
-RECH_CONNECT_URL="$LINK" rech connect   # from the environment (RECHROME_URL also works)
-rech connect --from-env                 # same, but fail if neither variable is set
+RECH_CONNECT_URL="$LINK" rech connect   # from the environment
+rech connect --from-env                 # same, or from RECHROME_URL; fails if neither is set
 rech connect                            # in a terminal: asks "Paste the share link" (hidden input)
 ```
 
@@ -183,7 +184,8 @@ it, checks it, then asks whether to save it for this project or every project. W
 terminal it never prompts: pipe the link to `rech connect -`.
 
 Only variables set in the shell count: a `RECHROME_URL` saved in `.env.local` is never re-read as
-a new link.
+a new link. An exported `RECHROME_URL` works without `--from-env` too, but in a terminal only when it
+is an invite: otherwise it is the current connection, and `rech connect` asks.
 
 How WebRTC invites work:
 
@@ -207,6 +209,26 @@ For your own signal relay, see [Run your own signal server](docs/signal-selfhost
 ```
 
 (Older unlabeled tokens have no `invite_`/`reusable_`/`device_`/`admin_` segment.)
+
+### Use this Chrome from another computer of yours
+
+A share is made for somebody else, so it leaves out a lot unless you allow it. Between your own computers, make this instead, on the computer with the Chrome:
+
+```bash
+rech computer invite --name desk --profile you@example.com
+# Whoever has this link can do everything in this computer's Chrome profile you@example.com,
+# also on the websites where it is signed in. It works for one computer, within 1 hour.
+# End the access with: rech share revoke computer-desk
+```
+
+On the other computer, run `rech connect` and paste the link.
+
+- **What it allows**: everything that works in a tab of that profile, with all its options: `eval`, `pdf`, mouse and keyboard, cookies, storage, network requests, `read-*`, uploads from the other computer, `rech record`. Not: this computer's files, its other profiles, `run-code`, `audio`, traces, or anything about rechrome itself. A command that a later version adds is refused until it was looked at.
+- **Websites only**: commands work on `http(s)` pages and `about:blank`. On any other page (the extension's own, for example) only going elsewhere, listing tabs and closing them work.
+- **`--run-code`** also allows `rech run-code`. That code runs outside the page and can start any program, so it is the whole computer, and the limits above don't hold for it.
+- **One link, one computer**: run the command again for the next one. Each has its own profiles and its own `--run-code`. The access lasts until you end it.
+- **`--tailscale`** also gives a link over your tailnet. Paste either: both are the same invite.
+- The hosted settings page can revoke such a share, but not show its link, renew it, or change its profiles: that takes the settings window or a terminal on this computer.
 
 ### Let an online agent use your Chrome
 

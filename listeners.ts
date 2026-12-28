@@ -1,4 +1,5 @@
 import { scopedWire, sessionArgs } from "./editor-input.ts";
+import { computerWire, type ComputerRights } from "./computer-share.ts";
 import { validateUploadPolicy, type UploadPolicy } from "./scoped-upload.ts";
 import { isIP } from "net";
 import { createHash, randomBytes } from "crypto";
@@ -197,13 +198,20 @@ const SCOPED_COMMANDS = new Set(["open", "goto", "tab-new", "tab-list", "tab-sel
 export function authorizeProfileRequest(listener: Listener, body: any): string {
   return authorizeProfileCommand(listener, body).profile;
 }
-export function authorizeProfileCommand(listener: Listener, body: any): {profile:string; args:string[]} {
+/** `computer`: a share for one of the owner's own computers. It has its own list of commands, whatever the listener allows. */
+export function authorizeProfileCommand(listener: Listener, body: any, computer?: ComputerRights): {profile:string; args:string[]} {
   if (!body || Array.isArray(body) || !body.identity || typeof body.identity.key !== "string" || !body.identity.key || !Array.isArray(body.args) || body.args.some((a: unknown) => typeof a !== "string")) throw new Error("Scoped requests require identity.key, identity.profile and string args");
   const profile = body.identity.profile;
   if (typeof profile !== "string" || listener.profiles === "*" || !listener.profiles.includes(profile)) throw new Error("Profile is not allowed on this listener");
   if (body.env?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY && body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY !== profile) throw new Error("Profile override does not match request identity");
   const split = sessionArgs(body.args);
   if (split.options.length > 1) throw new Error("CLI option overrides are unavailable on profile-scoped listeners");
+  if (computer) {
+    const args = computerWire(split.args, computer);
+    if (body.upload?.hostPath !== undefined) throw new Error("upload --host isn't possible on another computer: it reads files of that computer. Without --host, rech sends a file of this one.");
+    checkUpload(args, body);
+    return {profile, args:[...split.options, ...args]};
+  }
   let args: string[];
   try { args = scopedWire(split.args); }
   catch { throw new Error("CLI option overrides are unavailable on profile-scoped listeners. Use -- before literal editor text."); }
@@ -221,11 +229,15 @@ export function authorizeProfileCommand(listener: Listener, body: any): {profile
     throw new Error(`network is off on listener "${listener.name}". The host can turn it on: rech listener set ${listener.name} --read-headers`);
   if (args[0] !== "upload" && args[0] !== "read-secret" && args[0] !== "read-cookie" && args[0] !== "read-storage" && args[0] !== "read-headers" && args[0] !== "network" && !(args[0] === "eval" && listener.eval === true) && !SCOPED_COMMANDS.has(args[0])) throw new Error("Command is unavailable on profile-scoped listeners; use the local management listener for arbitrary code or host access");
   if (["open", "goto", "tab-new"].includes(args[0]) && args[1] && !/^https?:\/\//i.test(args[1]) && args[1] !== "about:blank") throw new Error("Scoped navigation accepts only HTTP(S) or about:blank");
-  // Upload is handled by the byte-only receiver; the caller cannot supply host paths.
-  if (args[0] === "upload" && (args.length !== 1 || !body.upload)) throw new Error("Upload requires stdin bytes; host paths are unavailable");
-  if (args[0] !== "upload" && body.upload !== undefined) throw new Error("Unexpected upload payload");
+  checkUpload(args, body);
   // Execute precisely the argv we authorized, with the session switches before any delimiter.
   return {profile, args:[...split.options, ...args]};
+}
+
+/** Upload is handled by the byte-only receiver; the caller cannot supply host paths. */
+function checkUpload(args: string[], body: any): void {
+  if (args[0] === "upload" && (args.length !== 1 || !body.upload)) throw new Error("Upload requires stdin bytes; host paths are unavailable");
+  if (args[0] !== "upload" && body.upload !== undefined) throw new Error("Unexpected upload payload");
 }
 
 export function canReadProfileFile(listener: Listener, path: string): boolean {
