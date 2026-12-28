@@ -1,0 +1,21 @@
+name: look
+on: { push: { branches: ['ci/computers-tab-look'] } }
+permissions: { contents: read }
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: bun install --frozen-lockfile
+      - run: bash scripts/vendor-cli.sh
+      - run: node vendor/playwright-cli/node_modules/playwright-core/cli.js install --with-deps chromium
+      - run: |
+          PORT=4555 bun tab-demo.ts & sleep 3
+          node look.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: shots, path: shots, retention-days: 3 }
