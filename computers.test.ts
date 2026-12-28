@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "os";
 import { join } from "path";
 import { NoAnswer } from "./client-daemon.ts";
-import { Computers, Ways, ago, checkComputerName, deviceKey, hasComputers, idThere, isTailnet, ownAddress, readComputers, sessionIdOf, shortText, updateComputers, wayProblem, type Answer, type Computer, type Message, type Reply, type SessionState, type Way } from "./computers.ts";
+import { Computers, Ways, ago, howBusy, leadsHere, checkComputerName, deviceKey, hasComputers, idThere, isTailnet, ownAddress, readComputers, sessionIdOf, shortText, updateComputers, wayProblem, type Answer, type Computer, type Message, type Reply, type SessionState, type Way } from "./computers.ts";
 import { newToken } from "./secret.ts";
 
 const dirs: string[] = [];
@@ -13,6 +13,7 @@ const folder = () => { const d = mkdtempSync(join(tmpdir(), "rech-places-")); di
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 const you = "you@example.com";
+const project = process.platform === "win32" ? "C:\\you\\app" : "/home/you/app";
 const computer = (name: string, more: Partial<Computer> = {}): Computer => ({
   id: `id-${name}`, name, key: newToken("device"), share: `s-${name}`, device: `d-${name}`, accounts: [{ email: you, remote: you }], routes: [{ webrtc: "https://signal.example/" }], ...more,
 });
@@ -52,6 +53,9 @@ function fakeOthers() {
     runs: () => got.filter(m => m.path === "/run").map(m => (m.body as any).args.join(" ")),
     instead: undefined as ((m: Sent) => Promise<Reply> | Reply | undefined) | undefined,
     profiles: [you],
+    /** What each says about itself when it is asked for figures. `ms`: how far away it is. */
+    figures: {} as Record<string, { cores?: number; cpu?: number; memory?: number; pressure?: boolean; ageMs?: number; ready?: string[]; allows?: string[]; open?: number; accepting?: boolean; ms?: number; isOld?: boolean }>,
+    asked: () => got.filter(m => m.path.includes("figures")).map(m => m.to),
     way: {
       async request(c: Computer, m: Message): Promise<Reply> {
         const sent = { ...m, to: c.name };
@@ -62,6 +66,8 @@ function fakeOthers() {
       close() {},
     } satisfies Way,
     answer(c: Computer, m: Message): Reply {
+      const { ms = 5, isOld, ...more } = others.figures[c.name] ?? {};
+      if (m.path.includes("figures")) return { status: 200, ms, body: { version: "1.70.0", profiles: others.profiles, sessions: {}, ...(isOld ? {} : { cores: 8, cpu: 0, memory: 8, pressure: false, ageMs: 0, ready: [you], allows: [], open: 0, accepting: true, ...more }) } };
       if (m.path.startsWith("/load")) return { status: 200, body: { version: "1.70.0", profiles: others.profiles, sessions: Object.fromEntries(new URLSearchParams(m.path.split("?")[1]).getAll("session").map(id => [id, states.get(id) ?? "none"])) } };
       const { args, identity } = m.body as any, name = args.find((a: string) => a.startsWith("-s="))?.slice(3) ?? "";
       const id = idThere(c, { session: identity.key, profile: identity.profile, name }), word = args.find((a: string) => !a.startsWith("-"));
@@ -76,18 +82,23 @@ function fakeOthers() {
 const away = () => { throw new NoAnswer(new Error("connect timed out"), false); };
 const lost = () => { throw new NoAnswer(new Error("closed"), true); };
 
-function world(all: Computer[] = [computer("desk"), computer("lap")]) {
+function world(all: Computer[] = [computer("desk"), computer("lap")], settings: object = {}) {
   const dir = folder(), clock = fakeClock(), others = fakeOthers(), here = new Map<string, SessionState>(), logs: string[] = [], secrets: string[] = [];
-  const write = (file: unknown) => writeFileSync(join(dir, "computers.json"), typeof file === "string" ? file : JSON.stringify({ version: 1, computers: file }));
-  write(all);
+  const write = (file: unknown) => writeFileSync(join(dir, "computers.json"), typeof file === "string" ? file : JSON.stringify({ version: 1, ...w.settings, computers: file }));
   const w = {
-    dir, clock, others, here, logs, secrets, write, account: you,
+    dir, clock, others, here, logs, secrets, write, account: you, settings,
+    /** This computer: without anything else, full. `count`: its open sessions. */
+    load: { cores: 8, cpu: 1, memory: 8, pressure: false } as { cores: number; cpu: number; memory: number; pressure: boolean } | undefined,
+    count: 0, random: 0, onlyHere: undefined as string | undefined,
+    /** Whether an `open` here leaves an open session. */
+    opensHere: false,
+    choice: () => logs.filter(l => l.startsWith("choice:")).at(-1) ?? "",
     computers: undefined as unknown as Computers,
     /** As after a start of the daemon. */
     start() {
       w.computers = new Computers({
         dir, me: { version: "1.70.0" }, way: others.way, now: clock.now, sleep: clock.sleep, log: l => logs.push(l), here: async s => here.get(s) ?? "none",
-        account: async () => w.account, mask: t => secrets.reduce((x, s) => x.replaceAll(s, "***"), t), isSecret: v => { secrets.push(v); },
+        account: async () => w.account, onlyHere: async () => w.onlyHere, load: () => w.load && { ...w.load, at: clock.now() }, count: () => w.count, random: () => w.random, mask: t => secrets.reduce((x, s) => x.replaceAll(s, "***"), t), isSecret: v => { secrets.push(v); },
       });
       w.computers.reload();
     },
@@ -97,19 +108,23 @@ function world(all: Computer[] = [computer("desk"), computer("lap")]) {
       const on = !o.on ? undefined : o.on === "address" ? { computer: "here", from: "address" } : o.on.startsWith("RECH_ON=") ? { computer: o.on.slice(8), from: "setting" } : { computer: o.on, from: "option" };
       return w.computers.route({
         session, name, args, label: "github.com/you/app#app@main", labelThere: "app", arrived: clock.now(), leaves: () => {},
-        body: { identity: { key: "/home/you/app", label: "x", profile: o.profile }, env: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: "extension-token" }, ...(on ? { on } : {}), ...o.more },
+        body: { identity: { key: `worktree:${project}`, label: "x", profile: o.profile }, env: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: "extension-token" }, ...(on ? { on } : {}), ...o.more },
       });
     },
     async run(args: string[], o: Parameters<typeof w.route>[1] = {}): Promise<Answer> {
       const got = await w.route(args, o);
       if ("status" in got) return got;
-      got.done(false);
+      const isOpen = args[0] === "open" && w.opensHere;
+      if (isOpen) here.set(`0a1b2c3d${o.name ? `-${o.name}` : ""}`, "open");
+      if (args[0] === "close") here.delete(`0a1b2c3d${o.name ? `-${o.name}` : ""}`);
+      got.done(false, args[0] === "open");
       return { status: 0, stdout: "", stderr: got.note ? `[rech] ${got.note}\n` : "", files: [], isHere: true };
     },
     bound: () => existsSync(join(dir, "computer-sessions.json")) ? JSON.parse(readFileSync(join(dir, "computer-sessions.json"), "utf8")).bindings.map((b: any) => [b.session, b.computer]) : [],
     stored: () => JSON.parse(readFileSync(join(dir, "computer-sessions.json"), "utf8")),
     owed: () => w.stored().owed as any[],
   };
+  write(all);
   w.start();
   return w;
 }
@@ -975,4 +990,626 @@ test("a way that fails before anything was sent is followed by the next, one tha
     expect([good.length, bad.length]).toEqual([1, 1]);
     ways.close();
   } finally { server.stop(true); cut.stop(true); }
+});
+
+// ---- rech chooses (design, sections 3 to 7 and 10) ----
+
+const site = "https://example.com/";
+const ON = { enabled: true };
+const why = (w: ReturnType<typeof world>, body: object = { balance: true }, args = ["open", site]) => w.computers.why({ session: "0a1b2c3d", name: "", args, body: { identity: { key: `worktree:${project}` }, ...body }, label: "", labelThere: "", arrived: w.clock.now(), leaves: () => {} });
+/** An `open` as a program's client sends it, when nothing on its side says where. */
+const opens = (w: ReturnType<typeof world>, o: { url?: string; name?: string; profile?: string; more?: object; on?: string } = {}) => w.run(["open", o.url ?? site], { name: o.name, profile: o.profile, on: o.on, more: { ...(o.on ? {} : { balance: true }), ...o.more } });
+const placeOf = (r: Answer) => r.computer ?? (r.isHere ? "here" : "error");
+
+test("rule 0: without `rech computer on` every open stays here, and nobody is asked for figures", async () => {
+  // Only `true`, which the command writes, counts.
+  for (const settings of [{}, { enabled: false }, { enabled: "true" }, { enabled: 1 }, { enabled: "yes" }, { enabled: null }, { enabled: [true] }, { ENABLED: true, lb_policy: "first" }]) {
+    const w = world(undefined, settings);
+    for (let i = 0; i < 20; i++) expect(await opens(w, { name: `s${i}` })).toMatchObject({ isHere: true, stderr: "" });
+    await w.clock.pass(120_000);
+    await w.computers.check();
+    await w.computers.list();
+    expect(await w.computers.why({ session: "0a1b2c3d", name: "", args: ["open", site], body: { balance: true }, label: "", labelThere: "", arrived: w.clock.now(), leaves: () => {} })).toEqual(["Every new session opens on this computer: rech doesn't choose. To turn that on: rech computer on"]);
+    expect(w.others.asked()).toEqual([]);
+    expect(w.others.runs()).toEqual([]);
+    expect(w.computers.isOn).toBe(false);
+    expect(w.computers.choosing).toEqual({ enabled: false });
+    expect(w.logs.filter(l => l.startsWith("choice"))).toEqual([]);
+    expect(w.stored()).toEqual({ version: 1, bindings: [], owed: [] });
+  }
+});
+
+test("while it is off, --on and what is refused there leave nothing behind for later", async () => {
+  const w = world();
+  await w.run(["open", site], { on: "desk" });
+  expect((await w.run(["state-save"])).stderr).toContain("To do it on this computer");
+  await w.run(["close"]);
+  expect(w.stored()).toEqual({ version: 1, bindings: [], owed: [] });
+  expect(w.others.asked()).toEqual([]);
+});
+
+test("a new session of a program goes to the quicker computer, says so once, and its commands follow", async () => {
+  const w = world([computer("desk")], ON);
+  w.load = { cores: 4, cpu: 0.85, memory: 8, pressure: false };
+  const first = await opens(w);
+  expect(first.stderr).toBe([
+    "[rech] this session runs on desk: about 105 ms per command there, 333 ms here (CPU 85 %)",
+    "[rech] this project was on this computer last time: website sign-ins can differ on desk",
+    `[rech] to stay here: rech close, then rech --on here open <url>   for good: RECH_ON=here in ${project}/.rechrome/.env.local`, ""].join("\n"));
+  expect(w.stored().bindings).toMatchObject([{ session: "0a1b2c3d", computer: "id-desk", on: "policy", profile: you }]);
+  expect(w.stored().projects).toMatchObject([{ profile: you, last: "id-desk", needs: [] }]);
+  expect(w.choice()).toBe("choice: desk for session 0a1b2c3d: least_time: here 333 ms (CPU 85 % of 4 cores, 8.00 GB free); desk 105 ms (CPU 0 % of 8 cores, 8.00 GB free, 5 ms away); last on this computer");
+  expect((await w.run(["snapshot"])).stderr).toBe("[rech] on desk\n");
+  await w.run(["close"]);
+  // Where it was last time: only where it is.
+  expect((await opens(w)).stderr).toBe("[rech] this session runs on desk: about 105 ms per command there, 333 ms here (CPU 85 %)\n");
+});
+
+test("a project goes back to its last computer, unless another is clearly quicker", async () => {
+  const w = world([computer("desk")], ON);
+  await opens(w);
+  await w.run(["close"]);
+  w.load!.cpu = 0;
+  await w.clock.pass(60_000);
+  expect((await opens(w)).computer).toBe("desk"); // 105 there, 100 here
+  await w.run(["close"]);
+  await w.clock.pass(60_000);
+  w.others.figures.desk = { cores: 4, cpu: 0.85 };
+  const back = await opens(w);
+  expect(back.stderr).toBe([
+    "[rech] this session runs on this computer: about 100 ms per command here, 338 ms on desk (CPU 85 %)",
+    "[rech] this project was on desk last time: website sign-ins can differ here",
+    `[rech] to stay on desk: rech close, then rech --on desk open <url>   for good: RECH_ON=desk in ${project}/.rechrome/.env.local`, ""].join("\n"));
+  // Now its last one is this one again, and that is as always.
+  await w.clock.pass(60_000);
+  w.others.figures.desk = {};
+  expect(await opens(w)).toMatchObject({ isHere: true, stderr: "" });
+  // Another project, and another account of this one, have their own.
+  expect(w.stored().projects).toHaveLength(1);
+});
+
+test("it is remembered for 30 days, also through a restart, and --on counts", async () => {
+  const w = world([computer("desk")], ON);
+  w.load!.cpu = 0;
+  await w.run(["open", site], { on: "desk" });
+  await w.run(["close"]);
+  w.start();
+  await w.clock.pass(29 * 86_400_000);
+  expect((await opens(w)).computer).toBe("desk");
+  await w.run(["close"]);
+  await w.clock.pass(29 * 86_400_000);
+  expect((await opens(w)).computer).toBe("desk"); // used since
+  await w.run(["close"]);
+  await w.clock.pass(31 * 86_400_000);
+  expect((await opens(w)).isHere).toBe(true);
+  // --on here is a decision too. An address of this computer isn't.
+  await w.run(["open", site], { on: "desk" });
+  await w.run(["close"]);
+  await opens(w, { url: "http://localhost:3000" });
+  expect(w.stored().projects).toMatchObject([{ last: "id-desk" }]);
+  await opens(w, { on: "here" });
+  expect(w.stored().projects).toMatchObject([{ last: "here" }]);
+});
+
+test("what has to be here is here, although another computer is quicker, and nobody is asked", async () => {
+  const cases: [string, Parameters<typeof opens>[1] | string[], ((w: ReturnType<typeof world>) => void)?][] = [
+    ["RECHROME_URL is exported", { on: "address" }],
+    ["its tab comes to the front", { more: { balance: false, foreground: true } }],
+    ["its tab comes to the front", { more: { foreground: true } }],
+    ["this client doesn't say", { more: { balance: undefined } }], // an older one
+    ["--on here", { on: "here" }],
+    ["RECH_ON=here", { on: "RECH_ON=here" }],
+    ["no address yet", ["open"]],
+    ["no address yet", { url: "about:blank" }],
+    ["leads to this computer or its network", { url: "http://localhost:3000" }],
+    ["leads to this computer or its network", { url: "https://login.example.com/authorize?client_id=x&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Fcallback" }],
+    ["its options", ["open", site, "--config=x.json"]],
+    ["its options", ["open", site, "--profile=/home/you/chrome"]],
+    ["its options", ["open", site, "--browser=firefox"]],
+    ["no account email", {}, w => { w.account = "qa"; }],
+    ["a managed one", {}, w => { w.onlyHere = "its profile is a managed one"; }],
+  ];
+  for (const [why, how, change] of cases) {
+    const w = world([computer("desk", { accounts: [{ email: you, remote: you }, { email: "qa", remote: "qa" }] })], ON);
+    change?.(w);
+    const r = Array.isArray(how) ? await w.run(how, { more: { balance: true } }) : await opens(w, how);
+    expect([why, placeOf(r), r.stderr]).toEqual([why, "here", ""]);
+    expect(w.choice()).toContain(why);
+    expect(w.choice()).not.toMatch(/https?:|localhost|8976/); // no page addresses in the log
+    expect(w.others.asked()).toEqual([]);
+  }
+});
+
+test("which addresses need this computer or its network", () => {
+  for (const a of ["http://localhost", "http://LOCALHOST.:3000/", "http://app.localhost/", "http://127.0.0.1", "http://127.1/", "http://2130706433/", "http://0x7f.1/", "http://0.0.0.0:1", "http://[::1]:3000/", "http://[::]/", "http://[::ffff:127.0.0.1]/", "http://[::ffff:192.168.1.5]/",
+    "http://10.1.2.3", "http://172.16.0.1", "http://172.31.9.9", "http://192.168.1.5:8080/", "http://169.254.1.1", "http://100.64.0.2", "http://100.127.1.1", "http://[fe80::1]/", "http://[fd7a:115c:a1e0::1]/", "http://[fc00::1]/",
+    "http://printer.local/", "http://nas/", "http://desk.tail1234.ts.net/", "http://router.home.arpa/", "file:///etc/hosts", "chrome://version", "ftp://example.com/", "example.com", "about:srcdoc",
+    "https://a.example/?redirect_uri=http://localhost:8976/cb", "https://a.example/?redirect_uri=http%3A%2F%2F127.0.0.1%3A8976%2Fcb", "https://a.example/#/login?next=http%253A%252F%252Flocalhost%253A1%252F",
+    "https://a.example/?continue=https%3A%2F%2Fb.example%2F%3Fr%3Dhttp%25253A%25252F%25252Flocalhost%25253A1", "https://a.example/?state=%7B%22back%22%3A%22http%3A%2F%2Flocalhost%3A1%22%7D", "https://a.example/?host=localhost:3000", "https://a.example/?host=127.0.0.1%3A3000",
+    "https://a.example/?return=vscode://x.y/did-authenticate", "https://a.example/?u=http://192.168.0.7/", "https://a.example/?u=http%3A%2F%2F[::1]:9/",
+    "https://a.example/?next=//localhost:3000/cb", "https://a.example/?next=%2F%2Flocalhost%3A3000%2Fcb", "https://a.example/?r=app.localhost:3000", "https://a.example/?r=0.0.0.0:3000", "https://a.example/?u=192.168.1.5:80", "https://a.example/?u=//192.168.1.5/", "https://a.example/?u=//nas/", "https://a.example/?r=http%3A%5C%2F%5C%2Flocalhost%3A3000", "https://a.example/?s=%7B%22r%22%3A%22%5C%2F%5C%2Flocalhost%22%7D",
+    "https://a.example/?redirect_uri=com.example.app:/oauth2redirect", "https://a.example/?redirect_uri=com.example.app%3A%2Foauth2redirect", "https://a.example/?r=http:/localhost:3000", "https://a.example/?r=mybox.local:3000", "https://a.example/?r=desk.tail1234.ts.net:3000", "https://a.example/?r=desk:3000/cb", "https://a.example/?r=desk%3A3000%2Fcb", "https://a.example/?r=//me@localhost:3000", "https://a.example/?r=//me:x@nas/"]) expect([a, leadsHere(a)]).toEqual([a, true]);
+  for (const a of ["https://example.com", "https://example.com/localhost", "https://localhost.example.com/", "https://127.example.com/", "https://10.example.com/", "http://172.32.0.1/", "http://100.128.0.1/", "http://8.8.8.8/", "http://[2001:db8::1]/",
+    "https://local.example/", "https://a.example/?q=localhost%20tricks%3F".replace("localhost%20", "mylocalhost%20"), "https://a.example/?next=https%3A%2F%2Fb.example%2F", "https://a.example/?scope=user:email&redirect_uri=urn:ietf:wg:oauth:2.0:oob", "https://a.example/?p=100%", "https://a.example/?version=10.1.2.3", "https://a.example/?u=//b.example/x", "https://a.example/?u=8.8.8.8:53", "https://a.example/?u=mylocalhost:1", "https://a.example/?u=localhost.example.com:1", "https://a.example/#part",
+    "https://a.example/?r=http:/b.example/x", "https://a.example/?r=b.example:3000/cb", "https://a.example/?r=//me@b.example/", "https://a.example/?login_hint=me@mybox.local", "https://a.example/?file=my.local", "https://a.example/?at=12:30/x", "https://a.example/?q=line:12", "https://a.example/?q=a:b/c"]) expect([a, leadsHere(a)]).toEqual([a, false]);
+  // Only this very computer: its network may be the other one's too.
+  for (const [a, is] of [["http://localhost:1", true], ["http://0.0.0.0:1", true], ["http://[::1]/", true], ["https://a.example/?r=http%3A%2F%2Flocalhost%3A1", true], ["http://192.168.1.5/", false], ["http://nas/", false], ["https://a.example/?u=//localhost:1", true], ["https://a.example/?u=192.168.1.5:80", false], ["https://a.example/?r=http:/localhost:1", true], ["https://a.example/?r=//me@localhost:1", true], ["https://a.example/?r=com.example.app:/cb", false], ["https://a.example/?r=desk:3000/cb", false], ["about:blank", false]] as const) expect([a, leadsHere(a, true)]).toEqual([a, is]);
+});
+
+test("a session that is here already stays here, whatever the figures say", async () => {
+  for (const state of ["open", "opening", "waiting", "closing"] as const) {
+    const w = world(undefined, ON);
+    w.here.set("0a1b2c3d", state);
+    expect(await opens(w)).toMatchObject({ isHere: true, stderr: "" });
+    expect(w.others.asked()).toEqual([]);
+  }
+});
+
+test("20 opens of one session at once, with figures that change between them, make one session", async () => {
+  for (const isHereFirst of [true, false]) {
+    const w = world(undefined, ON);
+    w.opensHere = true;
+    w.load!.cpu = isHereFirst ? 0 : 1;
+    let n = 0;
+    w.others.instead = m => { if (m.path.includes("figures")) w.load!.cpu = n++ % 2; return undefined; };
+    const all = await Promise.all(Array.from({ length: 20 }, async (_, i) => { if (i % 3 === 0) w.load!.cpu = (i + (isHereFirst ? 0 : 1)) % 2; return opens(w); }));
+    expect(new Set(all.map(placeOf)).size).toBe(1);
+    expect(new Set(w.others.got.filter(m => m.path === "/run").map(m => m.to)).size).toBeLessThanOrEqual(1);
+  }
+});
+
+test("the client's second try after Chrome's extension didn't answer stays on this computer", async () => {
+  const w = world(undefined, ON);
+  w.load!.cpu = 0;
+  const first = await w.route(["open", site], { more: { balance: true } }) as any;
+  first.done(true);
+  w.load!.cpu = 1;
+  expect((await w.run(["close"])).isHere).toBe(true);
+  await w.clock.pass(2_000);
+  expect((await opens(w)).isHere).toBe(true);
+  // A new one, later, gets a new choice.
+  await w.clock.pass(10_000);
+  expect((await opens(w)).computer).toBeString();
+});
+
+test("ten sessions at once are spread: one that has just started counts before the figures show it", async () => {
+  const w = world([computer("desk"), computer("lap")], ON);
+  w.others.figures = { desk: { cores: 6 }, lap: { cores: 6 } };
+  await Promise.all(Array.from({ length: 10 }, (_, i) => opens(w, { name: `s${i}` })));
+  const to = (name: string) => w.stored().bindings.filter((b: any) => b.computer === `id-${name}`).length;
+  expect([to("desk"), to("lap")].sort()).toEqual([5, 5]);
+});
+
+test("a free computer asks nobody, and an open waits at most 0.3 s for the others", async () => {
+  const w = world([computer("desk")], ON);
+  w.load!.cpu = 0;
+  expect((await opens(w)).isHere).toBe(true);
+  expect(w.others.asked()).toEqual([]);
+  expect(w.choice()).toContain("not asked: it couldn't be clearly quicker");
+  w.load!.cpu = 1;
+  let answer = () => {};
+  w.others.instead = m => m.path.includes("figures") ? new Promise(go => { answer = () => go(w.others.answer(computer("desk"), m)); }) : undefined;
+  const slow = opens(w, { name: "a" });
+  await w.clock.pass(290);
+  expect(await Promise.race([slow, "waits"])).toBe("waits");
+  await w.clock.pass(20);
+  expect((await slow).isHere).toBe(true);
+  expect(w.choice()).toContain("desk: didn't answer in time");
+  expect(w.logs.join()).not.toContain("desk: doesn't answer"); // slow isn't away
+  // Its answer is for the next one, which asks nobody again for 5 s.
+  w.others.instead = undefined;
+  answer();
+  await tick();
+  const n = w.others.asked().length;
+  expect((await opens(w, { name: "b" })).computer).toBe("desk");
+  expect(w.others.asked()).toHaveLength(n);
+});
+
+test("old figures are none, and a computer that can't measure isn't chosen by them", async () => {
+  for (const [figures, why] of [[{ ageMs: 16_000 }, "has no current figures"], [{ cpu: 7 }, "has no current figures"], [{ isOld: true }, "too old to say"], [{ accepting: false }, "its daemon is restarting"], [{ ready: [] }, "Try it once: rech --on desk open <url>"]] as const) {
+    const w = world([computer("desk")], ON);
+    w.others.figures.desk = figures as any;
+    expect((await opens(w)).isHere).toBe(true);
+    expect(w.choice()).toContain(why);
+  }
+  // This one without figures counts as free.
+  const w = world([computer("desk")], ON);
+  w.load = undefined;
+  expect((await opens(w)).isHere).toBe(true);
+});
+
+// ---- when it doesn't work there ----
+
+const onRun = (name: string, what: (m: Sent) => Reply | never) => (m: Sent) => m.to === name && m.path === "/run" ? what(m) : undefined;
+const restarting = () => ({ status: 503, body: { status: 1, restarting: true } });
+const best = { desk: { ms: 1 }, lap: { ms: 90 } };
+
+test("an open that certainly didn't run goes to the next computer, and one that may have run doesn't", async () => {
+  for (const [what, to] of [[away, "lap"], [restarting, "lap"], [() => ({ status: 403, body: { status: 1, stderr: "not shared" } }), "lap"], [() => ({ status: 401, body: {} }), "lap"], [lost, "desk"], [() => ({ status: 502, body: undefined }), "desk"]] as const) {
+    const w = world(undefined, ON);
+    w.others.figures = best;
+    w.others.instead = onRun("desk", what as any);
+    const r = await opens(w);
+    expect(placeOf(r)).toBe(to);
+    expect(w.others.got.filter(m => m.path === "/run").map(m => m.to)).toEqual(to === "lap" ? ["desk", "lap"] : ["desk"]);
+    expect(w.bound()).toEqual([["0a1b2c3d", `id-${to}`]]);
+    if (to === "desk") expect(r.stderr).toContain("It may have run; it was not repeated");
+    else expect(r.stderr).toContain("this session runs on lap");
+  }
+});
+
+test("when no other one takes it, it opens here, after the retries of the file", async () => {
+  for (const [lb_retries, sent] of [[2, 3], [1, 2], [0, 1]] as const) {
+    const w = world(["a", "b", "c", "d"].map(n => computer(n)), { ...ON, lb_retries });
+    w.others.instead = m => m.path === "/run" ? away() : undefined;
+    expect(await opens(w)).toMatchObject({ isHere: true, stderr: "" });
+    expect(w.others.runs()).toHaveLength(sent);
+    expect(w.bound()).toEqual([]);
+  }
+  // The time counts too: each try can take 3 s, and the client waits for 70 s in all.
+  const w = world(["a", "b", "c", "d"].map(n => computer(n)), { ...ON, lb_retries: 9 });
+  w.others.instead = m => m.path === "/run" ? w.clock.sleep(m.sendBy - w.clock.now()).then(away) : undefined;
+  const start = w.clock.now(), r = opens(w);
+  await w.clock.pass(20_000);
+  expect((await r).isHere).toBe(true);
+  expect(w.others.got.filter(m => m.path === "/run").at(-1)!.sendBy - start).toBeLessThanOrEqual(8_000);
+  expect(w.others.runs()).toHaveLength(2);
+});
+
+test("20 opens of one session while its computer goes away: one session, and no error", async () => {
+  const w = world(undefined, ON);
+  w.others.figures = best;
+  w.others.instead = onRun("desk", away);
+  const all = Promise.all(Array.from({ length: 20 }, () => opens(w)));
+  await w.clock.pass(3_000);
+  expect((await all).map(placeOf)).toEqual(Array(20).fill("lap"));
+  expect(w.bound()).toEqual([["0a1b2c3d", "id-lap"]]);
+});
+
+test("a session that has been there isn't moved when its computer is away", async () => {
+  const w = world(undefined, ON);
+  w.others.figures = best;
+  await opens(w);
+  w.others.instead = m => m.to === "desk" ? away() : undefined;
+  const again = opens(w);
+  await w.clock.pass(10_000);
+  expect((await again).stderr).toContain("desk doesn't answer");
+  expect(w.bound()).toEqual([["0a1b2c3d", "id-desk"]]);
+});
+
+test("a computer that couldn't be reached is left out for fail_duration, one that refuses until it is added anew", async () => {
+  const w = world([computer("desk")], { ...ON, fail_duration: "20s" });
+  w.others.instead = away;
+  await opens(w);
+  const n = w.others.got.length;
+  await w.clock.pass(10_000);
+  await opens(w, { name: "a" });
+  expect(w.others.got).toHaveLength(n);
+  expect(w.choice()).toContain("desk: doesn't answer");
+  await w.clock.pass(15_000);
+  w.others.instead = undefined;
+  expect((await opens(w, { name: "b" })).computer).toBe("desk");
+  w.others.instead = () => ({ status: 401, body: {} });
+  await w.clock.pass(31_000);
+  await w.computers.check();
+  const m = w.others.got.length;
+  for (let i = 0; i < 5; i++) { await w.clock.pass(31_000); await w.computers.check(); expect((await opens(w, { name: "c" })).isHere).toBe(true); }
+  expect(w.others.got).toHaveLength(m);
+  expect(w.choice()).toContain("desk: refuses this computer");
+});
+
+test("a computer whose Chrome doesn't answer costs one open, not one every 30 s", async () => {
+  const w = world([computer("desk")], ON);
+  w.others.figures.desk = { ready: [you] };
+  // As the client does it: `open`, then `close` and `open` again.
+  w.others.instead = m => {
+    if (m.path !== "/run" || !(m.body as any).args.includes("open")) return;
+    w.others.figures.desk = { ready: [] }; // what the daemon there says from then on
+    return { status: 200, body: { status: 1, stdout: "", stderr: "Error: Extension connection timeout.\n", files: [] } };
+  };
+  expect((await opens(w)).advice).toContain("Repair it on desk");
+  await w.run(["close"]);
+  expect((await opens(w)).computer).toBe("desk");
+  const n = w.others.runs().length;
+  for (let i = 0; i < 6; i++) { await w.clock.pass(31_000); await w.computers.check(); expect((await opens(w, { name: `s${i}` })).isHere).toBe(true); }
+  expect((await opens(w)).isHere).toBe(true); // the failed session itself, too
+  expect(w.others.runs()).toHaveLength(n);
+  w.others.figures.desk = { ready: [you] };
+  await w.clock.pass(31_000);
+  expect((await opens(w, { name: "later" })).computer).toBe("desk");
+});
+
+test("what changes in computers.json while an open waits for figures counts for it", async () => {
+  const desk = computer("desk");
+  const cases: [string, (w: ReturnType<typeof world>) => void, string][] = [
+    ["off", w => { w.settings = { enabled: false }; w.write([desk]); }, "rech was told meanwhile not to choose"],
+    ["drain", w => w.write([{ ...desk, drain: true }]), "desk: drained"],
+    ["account", w => w.write([{ ...desk, accounts: [{ email: "me@example.com", remote: "me@example.com" }] }]), `desk: ${you} isn't accepted for it`],
+    ["rm", w => w.write([computer("lap")]), "least_time: here"],
+    ["rm of the last one", w => w.write([]), "rech was told meanwhile not to choose"],
+    ["no file", w => rmSync(join(w.dir, "computers.json")), "rech was told meanwhile not to choose"],
+  ];
+  for (const [what, change, reason] of cases) {
+    const w = world([desk], ON);
+    w.others.figures.desk = { ms: 5 };
+    // It was there last time, so that a removed one would be named.
+    expect((await opens(w, { name: "a" })).computer).toBe("desk");
+    await w.clock.pass(60_000);
+    let answer = () => {};
+    w.others.instead = m => m.path.includes("figures") ? new Promise(go => { answer = () => go(w.others.answer(desk, m)); }) : undefined;
+    const n = w.others.runs().length, waiting = opens(w, { name: "b" });
+    await tick();
+    change(w);
+    w.computers.reload();
+    answer();
+    await tick();
+    expect([what, placeOf(await waiting), w.others.runs().length]).toEqual([what, "here", n]);
+    expect(w.choice()).toContain(reason);
+    if (what !== "drain" && what !== "account") expect(w.choice()).not.toContain("desk");
+    expect(w.bound().filter((b: string[]) => b[0]!.endsWith("-b"))).toEqual([]);
+  }
+});
+
+test("`--on <name> open` ends what was remembered as refused, also while rech doesn't choose", async () => {
+  const w = world([computer("desk")], ON);
+  await opens(w);
+  expect((await w.run(["state-save"])).stderr).toContain("until `rech --on desk open <url>`");
+  await w.run(["close"]);
+  w.settings = { enabled: false };
+  w.write([computer("desk")]);
+  w.computers.reload();
+  expect((await w.run(["open", site], { on: "desk" })).status).toBe(0);
+  await w.run(["close"]);
+  expect(w.stored().projects.map((p: any) => p.needs)).toEqual([[]]);
+  w.settings = ON;
+  w.write([computer("desk")]);
+  w.computers.reload();
+  await w.clock.pass(60_000);
+  expect((await opens(w)).computer).toBe("desk");
+});
+
+test("a project that needs run-code fails once, then opens where it is allowed", async () => {
+  const w = world(undefined, ON);
+  w.others.figures = best;
+  await opens(w);
+  w.others.instead = m => m.path === "/run" && (m.body as any).args.includes("run-code") ? { status: 403, body: { status: 1, stderr: "run-code needs --run-code\n" } } : undefined;
+  const refused = await w.run(["run-code", "async page => 1"]);
+  expect(refused.stderr).toBe("[rech] Nothing ran: desk doesn't allow run-code. New sessions of this project now open where that is possible, for 30 days or until `rech --on desk open <url>`. Close this one and open it again: `rech close`, then `rech open <url>`\n[rech] On desk:\nrun-code needs --run-code\n");
+  await w.run(["close"]);
+  await w.clock.pass(60_000);
+  expect((await opens(w)).isHere).toBe(true);
+  expect(w.choice()).toContain("desk: doesn't allow run-code, which this project needs");
+  await w.clock.pass(60_000);
+  w.others.figures.lap = { ms: 90, allows: ["run-code"] } as any;
+  expect((await opens(w, { name: "b" })).computer).toBe("lap");
+});
+
+test("what no other computer can do keeps the project's next sessions here", async () => {
+  for (const [args, need] of [[["state-save"], "state-save"], [["goto", "http://localhost:3000"], "an address of this computer"], [["goto", "https://a.example/?r=http%3A%2F%2Flocalhost%3A1"], "an address of this computer"]] as const) {
+    const w = world([computer("desk")], ON);
+    await opens(w);
+    const n = w.others.runs().length, r = await w.run([...args]);
+    expect([args[0], r.status, w.others.runs().length]).toEqual([args[0], 1, n]);
+    expect(r.stderr).toContain("New sessions of this project now open");
+    await w.run(["close"]);
+    await w.clock.pass(60_000);
+    expect((await opens(w)).isHere).toBe(true);
+    expect(w.choice()).toContain(`this project needs ${need}`);
+    expect((await why(w)).join("\n")).toContain(`this project needs ${need}.\nThat it needs ${need} is remembered for 30 days after it was refused. To end that: rech --on <name> open <url>`);
+    // Whoever says that it goes there again ends that.
+    await w.run(["close"]);
+    expect((await w.run(["open", site], { on: "desk" })).status).toBe(0);
+    await w.run(["close"]);
+    await w.clock.pass(60_000);
+    expect((await opens(w)).computer).toBe("desk");
+  }
+});
+
+test("an option that only has to be written differently keeps no project here", async () => {
+  for (const args of [["screenshot", "--filename=/home/you/x.png"], ["click", "e1", "--nonsense"]]) {
+    const w = world([computer("desk")], ON);
+    await opens(w);
+    const r = await w.run(args);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toStartWith("[rech] Nothing ran. ");
+    await w.run(["close"]);
+    await w.clock.pass(60_000);
+    expect((await opens(w)).computer).toBe("desk");
+    expect(w.stored().projects).toMatchObject([{ needs: [] }]);
+  }
+});
+
+// ---- how far away, and what counts ----
+
+test("until it is known how far away it is, a computer isn't chosen", async () => {
+  const w = world([computer("desk")], ON);
+  w.load = { cores: 4, cpu: 0.85, memory: 8, pressure: false };
+  w.others.figures.desk = { ms: 250 };
+  let n = 0, second = () => {};
+  w.others.instead = m => {
+    if (!m.path.includes("figures")) return;
+    const answer = w.others.answer(computer("desk"), m);
+    if (n++) return new Promise<Reply>(go => { second = () => go(answer); });
+    return { ...answer, ms: undefined }; // it had to connect
+  };
+  const first = opens(w);
+  await tick();
+  expect(n).toBe(2);
+  await w.clock.pass(310);
+  expect((await first).isHere).toBe(true);
+  expect(w.choice()).toContain("desk: didn't answer in time");
+  second();
+  await tick();
+  await opens(w, { name: "b" });
+  expect(w.choice()).toMatch(/desk 350 ms .*250 ms away/);
+});
+
+test("least_conn: opens that waited for the same figures see each other", async () => {
+  const w = world(undefined, { ...ON, lb_policy: "least_conn" });
+  const all = await Promise.all(Array.from({ length: 21 }, (_, i) => w.route(["open", site], { name: `s${i}`, more: { balance: true, identity: { key: `/p${i}` } } })));
+  const count = (name?: string) => all.filter(r => ("status" in r ? r.computer : undefined) === name).length;
+  expect([count(), count("desk"), count("lap")]).toEqual([7, 7, 7]);
+  expect(w.choice()).toMatch(/here \d+ ms \(.*\d+ open sessions.*desk \d+ ms \(.*\d+ open sessions/);
+});
+
+/** Hands on what it gets after `ms`, connecting included. */
+function farAway(port: number, ms: number) {
+  const made = { count: 0 };
+  const server = Bun.listen<{ to?: Bun.Socket; queue: Promise<unknown> }>({ hostname: "127.0.0.1", port: 0, socket: {
+    open(s) {
+      made.count++;
+      s.data = { queue: Bun.sleep(2 * ms).then(() => Bun.connect({ hostname: "127.0.0.1", port, socket: { data: (_, d) => { const copy = Buffer.from(d); setTimeout(() => s.write(copy), ms); }, close: () => { s.end(); } } })).then(to => { s.data.to = to; }) };
+    },
+    data(s, d) { const copy = Buffer.from(d); s.data.queue = s.data.queue.then(() => Bun.sleep(ms)).then(() => { s.data.to?.write(copy); }); },
+    close(s) { s.data.to?.end(); },
+  } });
+  return { made, port: server.port, stop: () => server.stop(true) };
+}
+
+test("on a connection that was silent, a question for figures is the look itself; a command is still looked for first", async () => {
+  const seen: string[] = [];
+  let isDead = false;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 60, async fetch(r) { seen.push(new URL(r.url).pathname + new URL(r.url).search); if (isDead) { isDead = false; await Bun.sleep(4_000); } return Response.json({ ok: 1 }); } });
+  const far = farAway(server.port!, 40), ways = new Ways(() => {}, {}), c = computer("desk", { routes: [{ http: `http://127.0.0.1:${far.port}/` }] });
+  const ask = (method: "GET" | "POST", path: string) => ways.request(c, { method, path, ...(method === "POST" ? { body: {} } : {}), sendBy: Date.now() + 8_000, until: Date.now() + 8_000 });
+  try {
+    expect((await ask("GET", "/load?figures=1")).ms).toBeUndefined();
+    await Bun.sleep(5_200);
+    expect((await ask("GET", "/load?figures=1")).ms).toBeGreaterThan(70);
+    expect(seen).toEqual(["/load?figures=1", "/load?figures=1"]);
+    expect(far.made.count).toBe(1);
+    await Bun.sleep(5_200);
+    await ask("POST", "/run");
+    expect(seen.slice(2)).toEqual(["/load", "/run"]);
+    // One that only looks open is given up after 2 s, and the question goes over a new one.
+    await Bun.sleep(5_200);
+    isDead = true;
+    const start = Date.now();
+    expect((await ask("GET", "/load?figures=1")).body).toEqual({ ok: 1 });
+    expect(Date.now() - start).toBeLessThan(3_800);
+  } finally { ways.close(); far.stop(); server.stop(true); }
+}, 40_000);
+
+// ---- settings ----
+
+test("turning it on and off loses no session", async () => {
+  const w = world([computer("desk")], ON), set = (settings: object) => { w.settings = settings; w.write([computer("desk", { key: w.computers.all[0]!.key })]); w.computers.reload(); };
+  await opens(w, { name: "a" });
+  set({ enabled: false });
+  expect((await w.run(["snapshot"], { name: "a" })).computer).toBe("desk");
+  expect((await opens(w, { name: "b" })).isHere).toBe(true);
+  set(ON);
+  expect((await w.run(["snapshot"], { name: "a" })).computer).toBe("desk");
+  expect((await opens(w, { name: "a" })).computer).toBe("desk");
+  expect((await opens(w, { name: "c" })).computer).toBe("desk");
+  set({});
+  expect((await w.run(["close"], { name: "a" })).computer).toBe("desk");
+  expect(w.bound()).toEqual([["0a1b2c3d-c", "id-desk"]]);
+});
+
+test("drain, speed and the policies", async () => {
+  const at = async (all: Computer[], settings: object, o: { count?: number; figures?: object; cpu?: number; n?: number } = {}) => {
+    const w = world(all, { ...ON, ...settings });
+    w.count = o.count ?? 0;
+    w.load!.cpu = o.cpu ?? 0;
+    w.others.figures = (o.figures ?? {}) as any;
+    const got: string[] = [];
+    for (let i = 0; i < (o.n ?? 1); i++) got.push(placeOf(await opens(w, { name: `s${i}`, more: { identity: { key: `/p${i}` } } })));
+    return got;
+  };
+  const both = [computer("desk"), computer("lap")];
+  expect(await at([computer("desk", { drain: true })], {}, { cpu: 1 })).toEqual(["here"]);
+  expect(await at([computer("desk", { speed: 2 })], {})).toEqual(["desk"]);
+  expect(await at([computer("desk", { speed: 2 })], { here: { speed: 2 } })).toEqual(["here"]);
+  expect(await at(both, { lb_policy: "first" })).toEqual(["desk"]);
+  expect(await at([computer("desk", { drain: true }), computer("lap")], { lb_policy: "first" })).toEqual(["lap"]);
+  expect(await at(both, { lb_policy: "round_robin" }, { n: 4 })).toEqual(["desk", "lap", "here", "desk"]);
+  expect(await at(both, { lb_policy: "least_conn" }, { count: 3, figures: { desk: { open: 2 }, lap: { open: 1 } } })).toEqual(["lap"]);
+  expect(await at(both, { lb_policy: "least_conn" }, { count: 0, figures: { desk: { open: 2 }, lap: { open: 1 } } })).toEqual(["here"]);
+  // --on reaches a drained one.
+  const w = world([computer("desk", { drain: true })], ON);
+  expect((await w.run(["open", site], { on: "desk" })).computer).toBe("desk");
+  // A policy without figures has none to show.
+  const f = world([computer("desk")], { ...ON, lb_policy: "first" });
+  expect((await opens(f)).stderr).toStartWith("[rech] this session runs on desk (policy first)\n");
+});
+
+test("odd settings are errors, unknown ones are named, and the last good file stays in force", async () => {
+  const all = [computer("desk")];
+  for (const [wrong, says] of [[{ lb_policy: "fastest" }, "There is: least_time, first, least_conn, random, round_robin"], [{ dial_timeout: 3 }, "dial_timeout is a time such as 3s"], [{ health_interval: "0s" }, "health_interval"], [{ lb_retries: -1 }, "lb_retries"], [{ max_fails: 0 }, "max_fails"], [{ here: { speed: 0 } }, "speed is a number"]] as const) {
+    const w = world(all, ON);
+    w.settings = { ...ON, ...wrong };
+    w.write(all);
+    expect(w.computers.reload()).toBe(true);
+    expect(w.logs.join("\n")).toContain(says);
+    expect((await opens(w)).computer).toBe("desk");
+    // After a start with it, there is none.
+    w.start();
+    expect((await opens(w, { name: "b" })).stderr).toContain("computers.json can't be used, so this session is on this computer");
+  }
+  await expect(updateComputers(f => { f.computers.push(computer("x", { speed: 1000 })); }, join(folder(), "computers.json"))).rejects.toThrow("speed is a number");
+  const w = world(all, { ...ON, lb_polcy: "first" });
+  expect(w.logs).toContain("computers.json: this version doesn't know lb_polcy");
+});
+
+test("while it is on, all computers are asked from time to time, and `rech computer` shows what they say", async () => {
+  const w = world(undefined, ON);
+  w.others.figures = { desk: { cpu: 0.25, memory: 12.34 }, lap: { ready: [] } };
+  await w.computers.check();
+  expect(w.others.asked().sort()).toEqual(["desk", "lap"]);
+  await w.clock.pass(29_000);
+  await w.computers.check();
+  expect(w.others.asked()).toHaveLength(2);
+  await w.clock.pass(2_000);
+  await w.computers.check();
+  expect(w.others.asked()).toHaveLength(4);
+  expect(await w.computers.list()).toMatchObject([{ name: "desk", state: "up", cores: 8, cpu: 0.25, memory: 12.34, pressure: false, ready: [you] }, { name: "lap", ready: [] }]);
+  expect(w.computers.choosing).toMatchObject({ enabled: true, policy: "least_time", here: { cores: 8, cpu: 1, speed: 1 } });
+  expect(howBusy({ cores: 8, cpu: 0.834, memory: 0.5, pressure: true, at: 0 })).toBe("CPU 83 %, 0.50 GB free, memory pressure");
+});
+
+test("`rech computer why` says what decides, and opens nothing", async () => {
+  const w = world(undefined, ON);
+  w.others.figures = { desk: {}, lap: { ready: [] } };
+  const lines = (await why(w)).join("\n");
+  expect(lines).toContain("A new session of a program opens on desk (least_time)");
+  expect(lines).toContain("here 2000 ms (CPU 100 % of 8 cores, 8.00 GB free)");
+  expect(lines).toContain("lap: no session has opened in you@example.com since its rechrome was started");
+  expect(w.others.runs()).toEqual([]);
+  expect(w.bound()).toEqual([]);
+  expect((await why(w, { on: { computer: "here", from: "setting" } })).join()).toContain("on this computer: RECH_ON=here.");
+  expect((await why(w, { on: { computer: "lap", from: "setting" } })).join()).toContain("RECH_ON=lap decides: a new session opens on lap.");
+  expect((await why(w, { on: { computer: "here", from: "address" } })).join()).toContain("RECHROME_URL is exported and leads here");
+  expect((await why(w, undefined, ["open", "http://localhost:3000"])).join()).toContain("the address leads to this computer or its network");
+  await opens(w);
+  expect((await why(w))[0]).toBe("This project's session is on desk, and stays there until `rech close`. For a new one:");
+});
+
+test("`rech computer why` promises nothing that `open` then refuses", async () => {
+  const w = world([computer("desk")], ON), set = (name: string) => ({ on: { computer: name, from: "setting" } });
+  for (const [name, args, says] of [["nope", ["open", site], 'There is no computer "nope" here'], ["desk", ["open", "http://localhost:3000"], "http://localhost:3000 would be desk's own (RECH_ON=desk)"], ["desk", ["open", site, "--config=x.json"], "Nothing ran"]] as const) {
+    const said = (await why(w, set(name), [...args])).join("\n");
+    expect(said).toContain(says);
+    expect(said).not.toContain("decides");
+    expect((await w.run([...args], { on: `RECH_ON=${name}` })).stderr).toContain(said.split("\n")[0]!);
+  }
+  w.account = "other@example.com";
+  expect((await why(w, set("desk"))).join()).toContain("other@example.com isn't accepted for desk");
+  expect(w.bound()).toEqual([]);
+});
+
+test("`rech computer why` when the file can't be used, and where chance decides", async () => {
+  const broken = world([computer("desk")], { ...ON, lb_policy: "fastest" });
+  expect((await why(broken)).join()).toContain('computers.json can\'t be used, so every new session opens on this computer: there is no policy "fastest"');
+  const random = world(undefined, { ...ON, lb_policy: "random" });
+  expect((await why(random))[0]).toStartWith("A new session of a program opens on one of: desk, lap, this computer (random)");
+  const same = world([computer("desk"), computer("lap"), computer("slow")], ON);
+  same.others.figures.slow = { ms: 200 };
+  expect((await why(same))[0]).toStartWith("A new session of a program opens on one of: desk, lap (least_time)");
+  same.others.figures = { desk: { ms: 350 }, lap: { ready: [] }, slow: { ready: [] } };
+  await same.clock.pass(60_000);
+  for (let i = 0; i < 3; i++) { await why(same); await same.clock.pass(1_000); } // the best of the last three counts
+  const said = await why(same);
+  expect(said[0]).toStartWith("A new session of a program opens on desk (least_time)");
+  expect(said.join("\n")).toContain("350 ms away, and a new session waits only 300 ms for its figures");
 });

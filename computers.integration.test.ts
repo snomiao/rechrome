@@ -1,9 +1,10 @@
 // Several computers (computers.ts) with two real daemons and the real CLI in temporary HOMEs, over WebRTC and over http. A
 // stand-in for playwright-cli writes down everything that it is told to do. The rules themselves are in computers.test.ts.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, readFileSync, readdirSync, statSync } from "fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
 import { join } from "path";
+import { AGENT_KEYS } from "./rechrome.ts";
 import { bearerOf, newToken } from "./secret.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 
@@ -11,7 +12,7 @@ const relay = startSignalRelay({ port: 0 });
 const cleanups: Array<() => unknown> = [() => relay.stop(true)];
 afterAll(async () => { for (const c of cleanups.reverse()) { try { await c(); } catch {} } });
 
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "computer-share.ts", "computers.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "token-handover.ts", "desktop-apps.ts", "desktop-apps.json", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "computer-share.ts", "computers.ts", "computer-load.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "token-handover.ts", "desktop-apps.ts", "desktop-apps.json", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const reserve = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };
 const you = "you@example.com";
 const isWindows = process.platform === "win32";
@@ -55,6 +56,9 @@ async function startComputer(o: { profiles: Record<string, string>; env?: Record
   await writeFile(join(root, "package.json"), JSON.stringify({ name: "rechrome", version: "1.70.0", type: "module" }));
   await writeFile(join(root, "fake-cli.ts"), FAKE_CLI);
   await writeFile(join(root, "page.txt"), "nothing\n");
+  /** How busy its daemon says that this computer is. */
+  const load = (figures: object = {}) => writeFile(join(root, "load.json"), JSON.stringify({ cores: 8, cpu: 0, memory: 8, pressure: false, ...figures }));
+  await load();
   for (const f of ["cli.log", "pids"]) await writeFile(join(root, f), "");
   cleanups.push(() => { for (const p of readFileSync(join(root, "pids"), "utf8").split("\n").filter(Boolean)) { try { process.kill(Number(p)); } catch {} } });
   const registry = (profiles: Record<string, string>) => writeFile(join(root, ".rechrome", "profiles.yaml"), JSON.stringify(Object.fromEntries(Object.entries(profiles).map(([email, dir]) => [email, { profileDir: dir, extensionId: "a".repeat(32), token: `token-${dir}` }]))));
@@ -66,7 +70,7 @@ async function startComputer(o: { profiles: Record<string, string>; env?: Record
   await writeFile(join(root, ".rechrome", ".env.local"), `RECHROME_URL=${address}\n`);
   const env: Record<string, string> = {
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PLAYWRIGHT_") && !k.startsWith("RECH"))) as Record<string, string>,
-    HOME: root, USERPROFILE: root, RECH_ICE_SERVERS: "[]", RECH_TRAY: "0", RECH_NO_CLIENT_DAEMON: "1", RECH_SIGNAL: `http://127.0.0.1:${relay.port}/`, RECH_COMPUTERS_CHECK_MS: "700",
+    HOME: root, USERPROFILE: root, RECH_ICE_SERVERS: "[]", RECH_TRAY: "0", RECH_NO_CLIENT_DAEMON: "1", RECH_SIGNAL: `http://127.0.0.1:${relay.port}/`, RECH_COMPUTERS_CHECK_MS: "700", RECH_TEST_LOAD: join(root, "load.json"),
     PLAYWRIGHT_SOCKETS_DIR: join(root, "s"), PLAYWRIGHT_CLI: `${process.execPath} ${join(root, "fake-cli.ts")}`, PLAYWRIGHT_MCP_EXECUTABLE_PATH: join(root, "no-chrome"), ...o.env,
   };
   let daemon: Bun.Subprocess | undefined;
@@ -78,15 +82,15 @@ async function startComputer(o: { profiles: Record<string, string>; env?: Record
   };
   cleanups.push(() => stop("SIGKILL"));
   await start();
-  const rech = async (args: string[], more: { cwd?: string; stdin?: string; env?: Record<string, string> } = {}) => {
-    const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...args], { cwd: join(root, more.cwd ?? "app"), env: { ...env, ...more.env }, stdin: more.stdin === undefined ? "ignore" : new Blob([more.stdin]), stdout: "pipe", stderr: "pipe" });
+  const rech = async (args: string[], more: { cwd?: string; stdin?: string; env?: Record<string, string>; client?: string[] } = {}) => {
+    const proc = Bun.spawn([...more.client ?? [process.execPath, join(root, "rechrome.ts")], ...args], { cwd: join(root, more.cwd ?? "app"), env: { ...env, ...more.env }, stdin: more.stdin === undefined ? "ignore" : new Blob([more.stdin]), stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     return { code, stdout, stderr, all: stdout + stderr };
   };
   /** At a terminal: `replies` are typed when what they wait for has been printed. */
   const terminal = async (args: string[], replies: [string, string][]) => {
     let text = "";
-    const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...args], { cwd: join(root, "app"), env, terminal: { cols: 250, rows: 50, data(_, d) { text += Buffer.from(d).toString(); } } });
+    const proc = Bun.spawn([process.execPath, join(root, "rechrome.ts"), ...args], { cwd: join(root, "app"), env: Object.fromEntries(Object.entries(env).filter(([key]) => !AGENT_KEYS.includes(key))), terminal: { cols: 250, rows: 50, data(_, d) { text += Buffer.from(d).toString(); } } });
     for (const [question, reply] of replies) { await until(question, () => text.includes(question)); proc.terminal!.write(reply); }
     return { code: await proc.exited, text };
   };
@@ -99,7 +103,7 @@ async function startComputer(o: { profiles: Record<string, string>; env?: Record
     await Bun.sleep(1_500); // the daemon opens the room
     return { ...made, links };
   };
-  return { root, port, farPort, address, env, get, start, stop, rech, terminal, ran, file, log, invite, registry };
+  return { root, port, farPort, address, env, get, start, stop, rech, terminal, ran, file, log, invite, registry, load };
 }
 const until = async (what: string, ok: () => unknown, ms = 30_000) => { for (const end = Date.now() + ms; !await ok(); await Bun.sleep(100)) if (Date.now() > end) throw new Error(`not in ${ms / 1000} s: ${what}`); };
 const SAID = /\[rech\] this session is on desk\n/;
@@ -150,7 +154,7 @@ test("another computer by name, over WebRTC: add, use, look, and remove", async 
 
   const added = await lap.rech(["computer", "add", "-", "--name", "desk", "--yes"], { stdin: link, env: { RECH_ON: "here" } });
   expect(added.stdout).toContain("RECH_ON=here is set here");
-  expect(added.stdout).toMatch(/Added "desk" \(\d+ ms, over WebRTC\), for you@example\.com\.\nUse it with: rech --on desk open <url>\nWithout --on, everything opens on this computer, as before\.\n$/);
+  expect(added.stdout).toMatch(/Added "desk" \(\d+ ms, over WebRTC\), for you@example\.com\.\nUse it with: rech --on desk open <url>\nWithout --on, everything opens on this computer, as before\.\nTo let rech choose the quicker computer for new sessions of programs: rech computer on\n$/);
   expect(added.code).toBe(0);
   const { key } = lap.file("computers.json").computers[0];
   expect(key).toStartWith("rech1_device_");
@@ -496,3 +500,205 @@ test("a computer in other hands: gets no key without Tailscale here, can't hide 
   expect((await lap.get("/files/@id1/a.yml")).status).toBe(413);
   expect(sent).toBeLessThan(200);
 }, 120_000);
+
+test("rech chooses only after `rech computer on`, only for programs, and the session is where it says", async () => {
+  const [desk, tower, lap] = await Promise.all([
+    startComputer({ profiles: { [you]: "One" } }),
+    startComputer({ profiles: { [you]: "Two" } }),
+    startComputer({ profiles: { [you]: "Mine" } }),
+  ]);
+  // Between lap and desk: writes down what is asked.
+  const asked: string[] = [];
+  const front = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 120, async fetch(req) {
+    const url = new URL(req.url);
+    asked.push(url.pathname + url.search);
+    return fetch(`http://127.0.0.1:${desk.farPort}${url.pathname}${url.search}`, { method: req.method, headers: req.headers, body: req.method === "GET" ? undefined : await req.arrayBuffer() }).catch(() => new Response("", { status: 502 }));
+  } });
+  cleanups.push(() => front.stop(true));
+  const url = "https://example.com/", figures = () => asked.filter(path => path.includes("figures")), choices = () => lap.log().split("\n").filter(l => l.includes("choice: "));
+  const sessions = (c: typeof lap) => new Set(c.ran("open").map(r => r.session)).size;
+  // The way between two questions for figures (30 s) stays open.
+  let cutAt = Infinity;
+  const line = await Bun.connect({ hostname: "127.0.0.1", port: desk.farPort, socket: { data() {}, close() { cutAt = Math.min(cutAt, Date.now()); } } }), since = Date.now();
+  line.write("GET /ping HTTP/1.1\r\nHost: x\r\n\r\n");
+  // Somebody has used Chrome there before. lap is as busy as can be, so it isn't chosen for its figures.
+  for (const c of [desk, tower]) expect((await c.rech(["open", url])).code).toBe(0);
+  await lap.load({ cpu: 1 });
+
+  expect((await lap.rech(["computer", "on"])).stderr).toContain("There are no other computers yet");
+  expect(existsSync(join(lap.root, ".rechrome", "computers.json"))).toBe(false);
+  const { links } = await desk.invite("--tailscale");
+  expect((await lap.rech(["computer", "add", "-", "--name", "desk", "--yes"], { stdin: links.find(l => l.includes(`:${desk.farPort}/`))! })).stdout).toContain("rech computer on");
+  const path = join(lap.root, ".rechrome", "computers.json"), config = lap.file("computers.json");
+  expect("enabled" in config).toBe(false);
+  config.computers[0].routes = [{ http: `http://127.0.0.1:${front.port}/` }];
+  await writeFile(path, JSON.stringify(config));
+  await Bun.sleep(1_500);
+
+  // --- rule 0: off after `add` ---
+  for (let i = 0; i < 20; i += 5) for (const r of await Promise.all([0, 1, 2, 3, 4].map(n => lap.rech([`-s=off${i + n}`, "open", url])))) expect([r.code, r.stderr.includes("[rech] this session")]).toEqual([0, false]);
+  expect([sessions(lap), sessions(desk)]).toEqual([20, 1]);
+  const off = await lap.rech(["computer"]);
+  expect(off.stdout).toContain("To let rech choose the quicker one for new sessions of programs: rech computer on");
+  expect(off.stdout).not.toContain("CPU");
+  expect(JSON.parse((await lap.rech(["computer", "--json"])).stdout)).toMatchObject({ enabled: false, computers: [{ name: "desk", state: "up" }] });
+  expect((await lap.rech(["computer", "why", url])).stdout).toContain("rech doesn't choose. To turn that on: rech computer on");
+  expect((await lap.rech(["status"])).stdout).toMatch(/computers: 1, 1 up\n/);
+  expect(asked.length).toBeGreaterThan(0);
+  expect(figures()).toEqual([]);
+  expect(choices()).toEqual([]);
+  expect(lap.log()).not.toContain("measures how busy");
+  expect(desk.log()).toContain("measures how busy"); // somebody could ask it
+  // Nothing in a project turns it on.
+  await mkdir(join(lap.root, "app", ".rechrome"), { recursive: true });
+  await writeFile(join(lap.root, "app", ".rechrome", ".env.local"), "RECH_COMPUTER=on\nRECH_BALANCE=1\nRECH_ENABLED=true\n");
+  expect((await lap.rech(["-s=off", "open", url])).stderr).not.toContain("[rech] this session");
+  expect(figures()).toEqual([]);
+
+  // --- on ---
+  const on = await lap.rech(["computer", "on"]);
+  expect(on.stdout).toContain("On: rech chooses the computer for new sessions of programs, in every project here");
+  expect(lap.file("computers.json").enabled).toBe(true);
+  await until("desk was asked", () => figures().length > 1);
+  expect(lap.log()).toContain("measures how busy");
+  expect((await lap.rech(["computer", "why", url])).stdout).toContain("A new session of a program opens on desk (least_time)");
+  expect((await lap.rech(["computer", "why", "--profile", you])).stdout).toContain("opens on desk (least_time)");
+  expect((await lap.rech(["computer", "why", "http://localhost:3000"])).stdout).toContain("opens on this computer: the address leads to this computer or its network.");
+  expect((await lap.rech(["computer", "why", url], { env: { RECHROME_URL: lap.address } })).stdout).toContain("RECHROME_URL is exported and leads here");
+  expect((await lap.rech(["computer", "why", url], { env: { RECH_ON: "desk" } })).stdout).toContain("RECH_ON=desk decides");
+  const table = (await lap.rech(["computers"])).stdout;
+  expect(table).toMatch(/COMPUTER +STATE +DELAY +CPU +MEMORY +SESSIONS/);
+  expect(table).toMatch(/here +up +- +100 % of 8 +8\.0 GB free/);
+  expect(table).toMatch(/desk +up +\d+ ms +0 % of 8 +8\.0 GB free/);
+  expect(JSON.parse((await lap.rech(["computer", "--json"])).stdout)).toMatchObject({ enabled: true, policy: "least_time", here: { cpu: 1 }, computers: [{ name: "desk", cpu: 0, memory: 8, ready: [you] }] });
+  expect((await lap.rech(["status"])).stdout).toContain("computers: 1, 1 up; rech chooses (least_time)");
+
+  // Without the daemon, the file says that it is on.
+  await lap.stop();
+  expect(JSON.parse((await lap.rech(["computer", "--json"])).stdout)).toMatchObject({ enabled: true, policy: "least_time", problem: expect.any(String) });
+  expect((await lap.rech(["computer"])).stdout).toContain("rech chooses the computer for new sessions of programs (policy least_time)");
+  await lap.start();
+  await until("desk can be chosen", async () => JSON.parse((await lap.rech(["computer", "--json"])).stdout).computers[0].ready?.length);
+
+  // The real clients, with what they send after an ordinary setup. The Rust one only where it has been built.
+  const rust = join(import.meta.dir, "rs", "target", "debug", `rechrome${isWindows ? ".exe" : ""}`);
+  const clients: [string, { client?: string[]; env?: Record<string, string> }][] = [["ts", {}], ...existsSync(rust) ? [["rs", { client: [rust], env: { RECHROME_PACKAGE_ROOT: import.meta.dir } }] as [string, object]] : []];
+  for (const [name, how] of clients) {
+    const mine = sessions(lap), theirs = sessions(desk), opened = await lap.rech([`-s=${name}`, "open", url], how);
+    expect([opened.code, opened.stderr]).toEqual([0, expect.any(String)]);
+    expect(opened.stderr).toMatch(/^\[rech\] this session runs on desk: about \d+ ms per command there, 2000 ms here \(CPU 100 %\)$/m);
+    expect(opened.stderr.includes("website sign-ins can differ on desk")).toBe(name === "ts"); // the first of this project there
+    if (name === "ts") expect(opened.stderr).toContain(`for good: RECH_ON=here in ${realpathSync(join(lap.root, "app"))}/.rechrome/.env.local\n`);
+    expect(opened.stdout).not.toContain("this session runs");
+    expect([sessions(lap), sessions(desk)]).toEqual([mine, theirs + 1]);
+    expect((await lap.rech([`-s=${name}`, "snapshot"], how)).stderr).toContain("[rech] on desk\n");
+    expect((await lap.rech([`-s=${name}`, "close"], how)).code).toBe(0);
+  }
+  expect(choices().at(-1)).toMatch(/choice: desk for session \S+: least_time: here 2000 ms \(CPU 100 % of 8 cores, 8\.00 GB free\); desk \d+ ms \(CPU 0 % of 8 cores/);
+
+  // --- what stays here ---
+  const theirs = sessions(desk);
+  if (!isWindows) expect((await lap.terminal(["-s=person", "open", url], [])).text).not.toContain("[rech] this session runs");
+  for (const [name, args, env] of [["exported", [url], { RECHROME_URL: lap.address }], ["own", ["http://localhost:3000/"], {}], ["login", ["https://login.example.com/?redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Fcallback"], {}], ["blank", [], {}], ["setting", [url], { RECH_ON: "here" }]] as const)
+    expect([name, (await lap.rech([`-s=${name}`, "open", ...args], { env })).stderr.includes("[rech] this session")]).toEqual([name, false]);
+  expect((await lap.rech(["--on", "here", "-s=option", "open", url])).stderr).not.toContain("[rech] this session");
+  expect(sessions(desk)).toBe(theirs);
+  expect(choices().join("\n")).not.toMatch(/https?:|redirect/);
+
+  // --- the way back, and off and on with a session there ---
+  expect((await lap.rech(["-s=stays", "open", url])).stderr).toContain("runs on desk");
+  await lap.load();
+  await desk.load({ cpu: 1 });
+  await Bun.sleep(6_000); // older figures are asked for anew
+  expect((await lap.rech(["-s=back", "open", url])).stderr).toMatch(/runs on this computer: about \d+ ms per command here, \d+ ms on desk \(CPU 100 %\)/);
+  await lap.load({ cpu: 1 });
+  await desk.load();
+  expect((await lap.rech(["computer", "off"])).stdout).toContain("Off: every new session opens on this computer");
+  const n = figures().length;
+  expect((await lap.rech(["-s=stays", "snapshot"])).stderr).toContain("[rech] on desk\n");
+  expect((await lap.rech(["-s=off", "open", url])).stderr).not.toContain("[rech] this session");
+  await Bun.sleep(1_500);
+  expect(figures()).toHaveLength(n);
+  expect(lap.log()).toContain("no longer measures");
+  await lap.rech(["computer", "on"]);
+  expect((await lap.rech(["-s=stays", "close"])).stderr).toContain("[rech] on desk\n");
+
+  // --- 20 opens of one session at once, as the client sends them ---
+  const had = [sessions(lap), sessions(desk)];
+  let isBusy = true;
+  const changes = setInterval(() => { isBusy = !isBusy; void lap.load({ cpu: isBusy ? 1 : 0 }); void desk.load({ cpu: isBusy ? 0 : 1 }); }, 20);
+  const env = { PLAYWRIGHT_MCP_EXTENSION_TOKEN: "token-Mine", PLAYWRIGHT_MCP_EXTENSION_ID: "a".repeat(32), PLAYWRIGHT_MCP_PROFILE_DIRECTORY: you };
+  const many = await Promise.all(Array.from({ length: 20 }, () => lap.get("/run", { args: ["-s=many", "open", url], identity: { key: "/home/you/app", label: "app", profile: you }, env, balance: true }).then(r => r.json() as any)));
+  clearInterval(changes);
+  await Bun.sleep(300);
+  expect(new Set(many.map(r => r.computer ?? "here")).size).toBe(1);
+  expect(sessions(lap) + sessions(desk)).toBe(had[0]! + had[1]! + 1);
+  await lap.load({ cpu: 1 });
+  await desk.load();
+  await Bun.sleep(1_500);
+
+  // --- off, also while there is no other one: the next that is added finds it off ---
+  const kept = lap.file("computers.json").computers;
+  await writeFile(path, JSON.stringify({ ...lap.file("computers.json"), computers: [] }));
+  expect(JSON.parse((await lap.rech(["computer", "--json"])).stdout)).toEqual({ enabled: true, computers: [] });
+  expect((await lap.rech(["computer"])).stdout).toContain("rech computer is on: rech will also choose those that you add");
+  expect((await lap.rech(["computer", "off"])).stdout).toBe("Off: there are no other computers.\n");
+  expect(JSON.parse((await lap.rech(["computer", "--json"])).stdout)).toEqual({ enabled: false, computers: [] });
+  await writeFile(path, JSON.stringify({ ...lap.file("computers.json"), computers: kept }));
+  await Bun.sleep(1_500);
+  expect((await lap.rech(["-s=none", "open", url])).stderr).not.toContain("[rech] this session");
+  await lap.rech(["computer", "on"]);
+  await until("desk can be chosen", async () => JSON.parse((await lap.rech(["computer", "--json"])).stdout).computers[0].ready?.length);
+
+  // --- settings ---
+  expect((await lap.rech(["computer", "policy", "fastest"])).stderr).toContain("There is: least_time, first");
+  expect((await lap.rech(["computer", "set", "desk", "--speed", "0"])).stderr).toContain("speed is a number");
+  expect((await lap.rech(["computer", "set", "desk", "--speed", "2x"])).stderr).toContain('got "2x"');
+  expect((await lap.rech(["computer", "set", "desk", "--speed", "2", "--drain"])).stdout).toContain("desk: speed 2, no new sessions, except with --on");
+  expect((await lap.rech(["computer", "set", "here", "--speed", "0.5"])).stdout).toContain("speed 0.5");
+  expect((await lap.rech(["-s=drained", "open", url])).stderr).not.toContain("[rech] this session runs on desk");
+  expect((await lap.rech(["computer"])).stdout).toContain("Speed: here 0.5, desk 2");
+  await lap.rech(["computer", "set", "desk", "--no-drain"]);
+  expect((await lap.rech(["computer", "policy", "first"])).stdout).toContain("The policy is first now.");
+  expect((await lap.rech(["-s=first", "open", url])).stderr).toContain("[rech] this session runs on desk (policy first)\n");
+  await lap.rech(["computer", "policy", "least_time"]);
+  expect(lap.file("computers.json")).toMatchObject({ enabled: true, lb_policy: "least_time", here: { speed: 0.5 }, computers: [{ name: "desk", speed: 2, drain: false }] });
+  const audit = readFileSync(join(lap.root, ".rechrome", "audit.jsonl"), "utf8");
+  for (const said of ['"on"', '"off"', "policy first", "speed 2", "no new sessions", "this computer, speed 0.5"]) expect(audit).toContain(said);
+
+  // --- its Chrome doesn't answer: one open is lost, not one after the other ---
+  await writeFile(join(desk.root, "timeout"), "");
+  const lost = await lap.rech(["-s=lost", "open", url]);
+  expect(lost.all).toContain("on desk");
+  const failed = readFileSync(join(lap.root, ".rechrome", "audit.jsonl"), "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)).filter(e => e.cmd === "open" && e.computer === "desk" && e.result === "error");
+  expect(failed.length).toBeGreaterThan(0);
+  for (const e of failed) expect(e.reason).toBe("Extension connection timeout.");
+  expect(Date.now() - since).toBeGreaterThan(15_000);
+  expect(cutAt - since).toBeGreaterThan(60_000);
+  line.end();
+  const tries = desk.ran("open").length;
+  await Bun.sleep(3_000);
+  for (const name of ["next1", "next2"]) expect((await lap.rech([`-s=${name}`, "open", url])).stderr).not.toContain("runs on desk");
+  expect(desk.ran("open")).toHaveLength(tries);
+  await rm(join(desk.root, "timeout"));
+  expect((await desk.rech(["-s=repaired", "open", url])).code).toBe(0);
+  await Bun.sleep(1_500);
+  expect((await lap.rech(["-s=next3", "open", url])).stderr).toContain("runs on desk");
+
+  // --- a third one, over WebRTC, takes what desk can't ---
+  expect((await lap.rech(["computer", "add", "-", "--name", "tower", "--yes"], { stdin: (await tower.invite()).links[0]! })).stdout).toContain("rech computer is on, so rech may also choose it");
+  await tower.load({ cpu: 0.3 });
+  await until("both are up", async () => JSON.parse((await lap.rech(["computer", "--json"])).stdout).computers.every((c: any) => c.state === "up" && c.ready?.length));
+  front.stop(true); // desk is off
+  await desk.stop("SIGKILL");
+  const moved = await lap.rech(["-s=third", "open", url]);
+  expect(moved.stderr).toContain("runs on tower");
+  expect(moved.code).toBe(0);
+  expect(sessions(tower)).toBe(2);
+  // It is still on after a restart, and a session is where it was.
+  await lap.stop("SIGKILL");
+  await lap.start();
+  expect((await lap.rech(["-s=third", "snapshot"])).stderr).toContain("[rech] on tower\n");
+  await until("tower is up", async () => JSON.parse((await lap.rech(["computer", "--json"])).stdout).computers[1].ready?.length);
+  expect((await lap.rech(["-s=fourth", "open", url])).stderr).toContain("runs on tower");
+}, 600_000);

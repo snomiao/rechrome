@@ -22,6 +22,19 @@ jobs:
       - run: bash scripts/check-vendor-src.sh
       - run: bun install
       - run: bun run test
+  # How busy a computer is, each system says in its own way (computer-load.ts). The suite has it for Linux.
+  figures:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      # It imports nothing from node_modules.
+      - run: bun test ./computer-load.test.ts
   # With the Chromium that Playwright pins, and with the newest Chrome: most people have that one, and it changes without us.
   tabs:
     strategy:

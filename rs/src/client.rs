@@ -1159,6 +1159,11 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
     if gate::exists(&rech_dir.join("listeners.json"))? {
         return Err(Stop::HandBack);
     }
+    // With other computers, the client says whether the daemon may choose one
+    // for a new session: who asks, and where the address is from.
+    if gate::exists(&rech_dir.join("computers.json"))? {
+        return Err(Stop::HandBack);
+    }
     if url.host == "127.0.0.1" && (gate::exists(&rech_dir.join("profiles.yaml"))? || gate::exists(&rech_dir.join("profiles.json"))?) {
         return Err(Stop::HandBack);
     }

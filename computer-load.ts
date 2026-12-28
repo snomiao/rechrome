@@ -8,11 +8,12 @@
 // free cores, and twice as long with half of that. Memory only counts once less than 1 GB is available. The way there is
 // added, not multiplied: otherwise 0.1 ms here against 5 ms would decide everything.
 import { execFile } from "child_process";
+import { readFileSync } from "fs";
 import { readFile } from "node:fs/promises";
-import { cpus, freemem } from "os";
+import { availableParallelism, cpus, freemem } from "os";
 import { posix } from "path";
 
-/** `cpu` from 0 to 1. `memory`: what programs can still get, in GB. `at`: when it was measured, by the clock of the reader. */
+/** `cores`: how many programs here can use. `cpu`: how much of them is busy, from 0 to 1. `memory`: what programs can still get, in GB. `at`: when it was measured, by the clock of the reader. */
 export type Load = { cores: number; cpu: number; memory: number; pressure: boolean; at: number };
 /** What a computer tells another one. An age, not a time: their clocks can differ. */
 export type ToldLoad = { cores: number; cpu: number; memory: number; pressure: boolean; ageMs: number };
@@ -35,6 +36,19 @@ export function cpuTimes(list: { times: { user: number; nice: number; sys: numbe
   return { cores: list.length, busy: total - idle, total };
 }
 
+/** Linux, from /proc/stat. os.cpus() leaves out two of the columns there: the time in which it only waited for a disk, which is
+ *  free, and what a virtual computer didn't get from its host, which isn't. */
+export function linuxCpuTimes(stat: string): CpuTimes | undefined {
+  const [user, nice, system, idle, iowait, irq, softirq, steal = 0] = stat.match(/^cpu +(.*)$/m)?.[1]!.trim().split(/ +/).map(Number) ?? [];
+  const busy = user! + nice! + system! + irq! + softirq! + steal, total = busy + idle! + iowait!, cores = stat.match(/^cpu\d/gm)?.length;
+  return cores && Number.isFinite(total) ? { cores, busy, total } : undefined;
+}
+
+function readCpu(): CpuTimes {
+  if (process.platform === "linux") try { const times = linuxCpuTimes(readFileSync("/proc/stat", "utf8")); if (times) return times; } catch { /* as elsewhere */ }
+  return cpuTimes(cpus());
+}
+
 /** The share that was busy between two readings. Undefined when they don't tell, as after a core was switched off. */
 export function cpuBetween(before: CpuTimes, after: CpuTimes): number | undefined {
   const total = after.total - before.total, busy = after.busy - before.busy;
@@ -52,7 +66,8 @@ export function macMemory(vmStat: string, level: string): Memory | undefined {
   const size = Number(vmStat.match(/page size of (\d+) bytes/)?.[1] ?? NaN);
   // "File-backed" includes the speculative pages, which "free" leaves out.
   const memory = (pages("Pages free") + pages("File-backed pages") + pages("Pages purgeable")) * size / GB;
-  return Number.isFinite(memory) ? { memory, pressure: Number(level) >= 2 } : undefined;
+  // Only critical counts: at "warning", a Mac in normal use stays all day.
+  return Number.isFinite(memory) ? { memory, pressure: Number(level) >= 4 } : undefined;
 }
 
 /** Linux: MemAvailable of /proc/meminfo, in GB. */
@@ -63,11 +78,11 @@ export function linuxMemory(meminfo: string): number | undefined {
 
 /** Where the limits of a process stand, from its /proc/self/cgroup: its own group and those above it, which count too. In a
  *  container the path can be the host's: the folders that aren't there are skipped. */
-export function cgroupFolders(cgroup: string): { version: 1 | 2; folders: string[] } | undefined {
+export function cgroupFolders(cgroup: string, controller: "memory" | "cpu" = "memory"): { version: 1 | 2; folders: string[] } | undefined {
   const lines = cgroup.split("\n").map(line => line.match(/^\d+:([^:]*):(.*)$/)).filter(m => m !== null);
-  const v1 = lines.find(m => m[1].split(",").includes("memory")), found = v1 ?? lines.find(m => m[1] === "");
+  const v1 = lines.find(m => m[1].split(",").includes(controller)), found = v1 ?? lines.find(m => m[1] === "");
   if (!found) return;
-  const root = v1 ? "/sys/fs/cgroup/memory" : "/sys/fs/cgroup";
+  const root = v1 ? `/sys/fs/cgroup/${controller}` : "/sys/fs/cgroup";
   const parts = found[2].split("/").filter(part => part && part !== "..");
   return { version: v1 ? 1 : 2, folders: Array.from({ length: parts.length + 1 }, (_, i) => posix.join(root, ...parts.slice(0, parts.length - i))) };
 }
@@ -85,6 +100,25 @@ export function cgroupMemory(limits: (string | undefined)[], used: string | unde
   // Version 1 has the groups below it only in the lines with "total_".
   const count = (name: string) => Number((stat?.match(new RegExp(`^total_${name} (\\d+)$`, "m")) ?? stat?.match(new RegExp(`^${name} (\\d+)$`, "m")))?.[1] ?? 0);
   return Math.max(0, limit - Number(used) + count("active_file") + count("inactive_file")) / GB;
+}
+
+/** How many cores a group may use at once, and how many ms it has used so far. */
+export type CpuLimit = { cores: number; usedMs: number };
+
+/** Version 2: cpu.max ("200000 100000") and cpu.stat. Version 1: the quota, the period, and cpuacct.usage. Undefined: no limit. */
+export function cgroupCpu(version: 1 | 2, texts: (string | undefined)[]): CpuLimit | undefined {
+  const [quota, period] = version === 2 ? (texts[0] ?? "").trim().split(/\s+/).map(Number) : texts.slice(0, 2).map(text => Number(text?.trim() || NaN));
+  const used = version === 2 ? Number(texts[1]?.match(/^usage_usec (\d+)$/m)?.[1] ?? NaN) / 1e3 : Number(texts[2]?.trim() || NaN) / 1e6;
+  return quota! > 0 && period! > 0 && Number.isFinite(used) ? { cores: quota! / period!, usedMs: used } : undefined;
+}
+
+/** Of a computer with `host.cores` cores, programs here may use only some: then these count, and how busy they are. What the
+ *  others leave free counts too. `used`: how many of the allowed ones were busy, where that is known. */
+export function withinLimit(host: { cores: number; cpu: number }, limits: { cores: number; used?: number }[]): { cores: number; cpu: number } {
+  const cores = Math.min(host.cores, ...limits.map(l => l.cores));
+  if (cores === host.cores) return host;
+  const free = Math.min(cores, host.cores * (1 - host.cpu), ...limits.map(l => l.used === undefined ? Infinity : l.cores - l.used));
+  return { cores, cpu: Math.min(1, 1 - Math.max(0, free) / cores) };
 }
 
 const textOf = (file: string) => readFile(file, "utf8").catch(() => undefined);
@@ -116,7 +150,26 @@ export async function readMemory(): Promise<Memory> {
   return { memory, pressure: false };
 }
 
-type MeterOptions = { log?: (line: string) => void; everyMs?: number; now?: () => number; cpus?: () => CpuTimes; memory?: () => Promise<Memory> };
+/** The CPU limits of the container or the service that this runs in, by group. */
+async function readCpuLimits(): Promise<Map<string, CpuLimit>> {
+  const found = new Map<string, CpuLimit>();
+  if (process.platform !== "linux") return found;
+  const groups = cgroupFolders(await textOf("/proc/self/cgroup") ?? "", "cpu");
+  for (const folder of groups?.folders ?? []) {
+    const files = groups!.version === 2 ? ["cpu.max", "cpu.stat"].map(name => posix.join(folder, name))
+      : [posix.join(folder, "cpu.cfs_quota_us"), posix.join(folder, "cpu.cfs_period_us"), posix.join(folder.replace("/cgroup/cpu", "/cgroup/cpuacct"), "cpuacct.usage")];
+    const limit = cgroupCpu(groups!.version, await Promise.all(files.map(textOf)));
+    if (limit) found.set(folder, limit);
+  }
+  return found;
+}
+
+type MeterOptions = {
+  log?: (line: string) => void; everyMs?: number; now?: () => number; cpus?: () => CpuTimes; memory?: () => Promise<Memory>;
+  limits?: () => Promise<Map<string, CpuLimit>>;
+  /** How many cores this process may run on. */
+  allowed?: () => number;
+};
 
 /** Measures this computer every 3 s, from start() to stop(). The first figures are there after the first 3 s. */
 export class LoadMeter {
@@ -125,25 +178,28 @@ export class LoadMeter {
   #load?: Load;
   #problem = "";
   constructor(o: MeterOptions = {}) {
-    this.#o = { log: () => {}, everyMs: MEASURE_MS, now: Date.now, cpus: () => cpuTimes(cpus()), memory: readMemory, ...o };
+    this.#o = { log: () => {}, everyMs: MEASURE_MS, now: Date.now, cpus: readCpu, memory: readMemory, limits: readCpuLimits, allowed: availableParallelism, ...o };
   }
 
   /** The last figures, however old. */
   get load() { return this.#load; }
+  get isOn() { return !!this.#timer; }
 
   start() {
     if (this.#timer) return;
-    let before: { times: CpuTimes; at: number } | undefined, cpu: number | undefined, isMeasuring = false;
+    let before: { times: CpuTimes; at: number; limits: Map<string, CpuLimit> } | undefined, cpu: number | undefined, isMeasuring = false;
     const measure = async () => {
       if (isMeasuring) return; // The last one still waits for its tools.
       isMeasuring = true;
       try {
-        const at = this.#o.now(), times = this.#o.cpus();
-        const busy = before && cpuBetween(before.times, times);
-        if (busy !== undefined) cpu = smoothed(cpu, busy, at - before!.at);
-        before = { times, at };
-        if (busy === undefined) return;
-        const load = { cores: times.cores, cpu: cpu!, ...await this.#o.memory(), at };
+        const limits = await this.#o.limits(), at = this.#o.now(), times = this.#o.cpus(), last = before;
+        const host = last && cpuBetween(last.times, times);
+        before = { times, at, limits };
+        if (!last || host === undefined) return;
+        const passed = at - last.at, used = (folder: string, usedMs: number) => { const then = last.limits.get(folder)?.usedMs; return then === undefined || passed <= 0 ? undefined : Math.max(0, usedMs - then) / passed; };
+        const now = withinLimit({ cores: times.cores, cpu: host }, [{ cores: this.#o.allowed() }, ...[...limits].map(([folder, l]) => ({ cores: l.cores, used: used(folder, l.usedMs) }))]);
+        cpu = smoothed(cpu, now.cpu, passed);
+        const load = { cores: now.cores, cpu, ...await this.#o.memory(), at };
         if (this.#timer !== timer) return;
         this.#load = load;
         this.#problem = "";
@@ -170,7 +226,7 @@ export const isCurrent = (load: Load | undefined, now: number): load is Load => 
 
 /** For another computer: rounded, because it needs no more than that. The CPU only to 0.01 %: of 64 cores, 5 % are 3. */
 export const tellLoad = ({ cores, cpu, memory, pressure, at }: Load, now: number): ToldLoad =>
-  ({ cores, cpu: Math.round(cpu * 10_000) / 10_000, memory: Math.round(memory * 10) / 10, pressure, ageMs: Math.max(0, now - at) });
+  ({ cores, cpu: Math.round(cpu * 10_000) / 10_000, memory: Math.round(memory * 100) / 100, pressure, ageMs: Math.max(0, now - at) });
 
 /** What another computer told. Undefined when it isn't what it should be: it is another program, maybe of another version. */
 export function hearLoad(told: unknown, now: number): Load | undefined {

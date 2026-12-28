@@ -292,7 +292,25 @@ invite + devices. Sessions stay playwright-cli `-s=` sessions, namespaced per sh
   - A computer whose access was revoked keeps its WebRTC room for 30 days, which only says so. Without a room, it looks like a
     computer that is switched off.
   - `/load` is a GET, so asking doesn't count as use and holds back no restart.
-  Test with `computers.test.ts` (the rules, with a clock of its own) and `computers.integration.test.ts` (two daemons).
+  - rech chooses by itself only when the file says `enabled: true`, which only `rech computer on` writes (`isOn`). No variable, project
+    file, invite or answer of B may turn it on. While it is off nothing is asked with `/load?figures=1`, measured for oneself, or remembered.
+  - Whether a program asks, and where `RECHROME_URL` is from, only the client knows: it sends `balance`. Without that (an older
+    client, a person, an exported address) a session opens here. The Rust client hands over as soon as the file exists.
+  - The choice (`weigh`) waits for nothing between reading the figures and `startedOn`: ten opens at once must see each other, or
+    all go to the same computer. One that stays here counts at once too (`coming`). And it runs in `inTurn`, so that 20 opens of one session make one choice.
+    After the wait for figures it looks at `isOn` and at each computer anew: `off`, `--drain` or `rm` may have come meanwhile.
+  - Another computer is tried only after `NotRun`, only for a session that rech placed (`on: "policy"`), and only while nothing ran
+    there (`hasRun`). A profile where Chrome's extension didn't answer isn't `ready` until its link comes up anew or an `open`
+    works: time alone doesn't cure it.
+  - An `open` waits 0.3 s for figures, so asking for them may take one way there and back, not two: `Ways` sends no look before a
+    `/load`, and the listeners keep connections open for 120 s (`idleTimeout`). Until the way was measured on an open connection,
+    a computer isn't chosen (`isFresh`): it would count as next door.
+  - What another computer refused keeps a project away for 30 days (`needs`). So only whole commands count (`COMPUTER_REFUSED`,
+    run-code) and addresses of this computer, never an option that can be written differently. `--on` ends it, also while rech is off.
+  - What has to be here is in `staysHere` and `leadsHere`: also an address inside the address, as a login that returns to localhost or to an app (`com.example.app:/cb`).
+    The log has the numbers of each choice, never the page's address.
+  - For tests, `RECH_TEST_LOAD=<file>` gives the daemon its figures.
+  Test with `computers.test.ts` (the rules, with a clock of its own), `computer-load.test.ts` (figures and cost) and `computers.integration.test.ts` (real daemons).
 - **Signal servers are untrusted** (`signal-relay.ts`, `signal/cloudflare/`, protocol in
   `docs/signal-selfhost.md`). Deploying the default one (rechrome.pages.dev) touches the user's
   Cloudflare account: ask first.
