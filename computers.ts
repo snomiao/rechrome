@@ -1099,7 +1099,8 @@ export class Computers {
     const status = Number.isInteger(answer.status) ? answer.status as number : 1, stderr = text(answer.stderr || answer.error);
     const isSaid = o.isOpen && !!o.note?.startsWith("this session runs on "); // by lines()
     const where = status !== 0 ? `on ${c.name}${stderr ? ":" : ""}` : isSaid ? "" : o.isOpen ? `this session is on ${c.name}` : `on ${c.name}`;
-    const files = Array.isArray(answer.files) ? answer.files.filter((f: unknown): f is string => typeof f === "string" && isPlainPath(f)).map((f: string) => `@${c.id}/${f}`) : [];
+    const files = Array.isArray(answer.files) ? answer.files.filter((f: unknown) => typeof f === "string").map((f: string) => f.split("/").filter(part => part !== ".").join("/")) // the CLI writes ./shot.png
+      .filter(isPlainPath).map((f: string) => `@${c.id}/${f}`) : [];
     const { closed, left } = answer.tabs ?? {};
     return {
       status, stdout: text(answer.stdout), stderr: `${o.note ? `[rech] ${o.note}\n` : ""}${where && `[rech] ${where}\n`}${stderr}`, files, computer: c.name,
