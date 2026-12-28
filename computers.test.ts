@@ -858,10 +858,12 @@ test("closeAll ends every session there, and counts what is left", async () => {
   const w = world();
   for (const name of ["a", "b"]) await w.run(["open", "https://example.com"], { on: "desk", name });
   await w.run(["open", "https://example.com"], { on: "lap" });
-  expect(await w.computers.closeAll("desk")).toBe(0);
+  expect(await w.computers.closeAll("id-desk")).toBe(0);
   expect(w.bound()).toEqual([["0a1b2c3d", "id-lap"]]);
   w.others.instead = lost;
   expect(await w.computers.closeAll("lap")).toBe(1);
+  // "None left" would let `rm --close` leave them open there.
+  await expect(w.computers.closeAll("tower")).rejects.toThrow('no computer "tower"');
 });
 
 test("`rech computer` sends what is owed before it counts", async () => {
@@ -1612,4 +1614,87 @@ test("`rech computer why` when the file can't be used, and where chance decides"
   const said = await why(same);
   expect(said[0]).toStartWith("A new session of a program opens on desk (least_time)");
   expect(said.join("\n")).toContain("350 ms away, and a new session waits only 300 ms for its figures");
+});
+
+test("the settings window's view comes from memory: it asks nobody, and holds no key and no address", async () => {
+  const w = world([computer("desk", { routes: [{ http: "http://100.64.0.7:4001/", from: "100.64.0.8" }, { webrtc: "https://signal.example/" }] }), computer("lap", { drain: true, speed: 2 })]);
+  expect(w.computers.view).toMatchObject({ enabled: false, policy: "least_time", here: { speed: 1 }, computers: [{ name: "desk", state: "unknown", routes: ["http", "webrtc"], speed: 1, drain: false }, { name: "lap", speed: 2, drain: true }] });
+  expect(w.others.got).toEqual([]);
+  await w.computers.list("id-desk");
+  expect(new Set(w.others.got.map(m => m.to))).toEqual(new Set(["desk"])); // only that one
+  await opens(w, { on: "desk" });
+  const n = w.others.got.length, view = w.computers.view, text = JSON.stringify(view);
+  expect(w.others.got).toHaveLength(n);
+  expect(view.computers[0]).toMatchObject({ state: "up", version: "1.70.0", offers: [you], sessions: 1, owed: 0 });
+  expect(view.sessions).toMatchObject([{ computer: "desk", profile: you, name: "default" }]);
+  for (const secret of [...(await readComputers(join(w.dir, "computers.json")))!.computers.map(c => c.key), "100.64.0.7", "signal.example", site]) expect(text).not.toContain(secret);
+});
+
+test("the view keeps what was known when the file changes, and says why one isn't chosen", async () => {
+  const w = world(undefined, ON);
+  w.others.figures = { desk: { cpu: 0.5 }, lap: { ready: [] } };
+  await w.computers.check();
+  const of = (name: string) => w.computers.view.computers.find(c => c.name === name)!;
+  expect(of("desk")).toMatchObject({ state: "up", cpu: 0.5, accounts: [{ email: you }] });
+  expect(of("desk").accounts[0]).not.toHaveProperty("why");
+  expect(of("lap").accounts[0]!.why).toContain("no session has opened");
+  await updateComputers(f => { f.computers[0]!.speed = 3; }, join(w.dir, "computers.json"));
+  w.computers.reload();
+  expect(of("desk")).toMatchObject({ state: "up", speed: 3 });
+  w.write("{ broken");
+  w.computers.reload();
+  expect(w.computers.view).toMatchObject({ enabled: true, computers: [{ name: "desk" }, { name: "lap" }] });
+  expect(w.computers.view.problem).toContain("what it said before counts");
+});
+
+test("a session on another computer is closed from the settings window, and only that one", async () => {
+  const w = world();
+  await opens(w, { on: "desk" });
+  const [session] = w.computers.view.sessions;
+  expect(await w.computers.closeSession("nope", "id-desk")).toBeUndefined();
+  expect((await w.computers.closeSession(session!.id, "id-desk"))?.status).toBe(0);
+  expect(w.computers.view.sessions).toEqual([]);
+});
+
+test("a session that is on this computer and on another one is closed only where it was asked for", async () => {
+  const w = world();
+  await opens(w, { on: "desk" });
+  const [session] = w.computers.view.sessions;
+  expect(session!.computerId).toBe("id-desk");
+  expect(await w.computers.closeSession(session!.id, "id-lap")).toBeUndefined();
+  expect(w.computers.view.sessions).toHaveLength(1);
+});
+
+test("the view says so when a computer that was up gives no answer, until it answers again", async () => {
+  for (const file of [undefined, ON]) {
+    const w = world(undefined, file), desk = () => w.computers.view.computers[0]!;
+    await w.computers.list("id-desk");
+    expect(desk()).toMatchObject({ state: "up" });
+    const seen = desk().lastSeen;
+    await w.clock.pass(60_000);
+    w.others.instead = lost; // sent, and then nothing
+    await w.computers.list("id-desk");
+    expect(desk()).toMatchObject({ state: "down", lastSeen: seen, asked: w.clock.now() });
+    expect(desk()).not.toHaveProperty("ms");
+    w.others.instead = undefined;
+    await w.computers.list("id-desk");
+    expect(desk()).toMatchObject({ state: "up", lastSeen: w.clock.now() });
+  }
+  const never = world();
+  never.others.instead = lost;
+  await never.computers.list("id-desk");
+  expect(never.computers.view.computers[0]).toMatchObject({ state: "down" });
+});
+
+test("a key in the wrong field of computers.json is not shown: not in the view, the log or an error", async () => {
+  const good = computer("desk"), key = good.key;
+  const wrong: [object, object][] = [[{ ...good, name: key, key: "desk" }, {}], [{ ...good, speed: key }, {}], [good, { lb_policy: key }], [good, { health_interval: key }], [{ ...good, id: key }, {}], [{ ...good, accounts: [{ email: key, remote: you }] }, {}]];
+  for (const [c, more] of wrong) {
+    const w = world([c as any], more), said = [JSON.stringify(w.computers.view), w.logs.join(), (await why(w)).join(), await readComputers(join(w.dir, "computers.json")).then(() => "", e => String(e))];
+    expect(w.computers.view.problem).toContain("can't be used");
+    for (const text of said) expect(text).not.toContain(key.slice(-28));
+  }
+  const unknown = world([good], { [key]: 1 });
+  expect(unknown.logs.join()).toContain("doesn't know");
+  expect(unknown.logs.join()).not.toContain(key.slice(-28));
 });

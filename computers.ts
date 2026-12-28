@@ -15,6 +15,7 @@ import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { isIP } from "net";
 import { homedir, networkInterfaces } from "os";
 import { isAbsolute, join } from "path";
+import { appendAudit, type AuditMeta } from "./audit.ts";
 import { NoAnswer, PersistentTransportPool, TOO_LARGE, type ClientDaemonRunRequest } from "./client-daemon.ts";
 import { choose, cost, hasToAsk, hearLoad, HERE, isCurrent, POLICIES, START_MS, type Load, type OtherComputer, type Policy, type Situation } from "./computer-load.ts";
 import { COMPUTER_COMMANDS, COMPUTER_OWN_COMMANDS, COMPUTER_REFUSED, computerWire } from "./computer-share.ts";
@@ -49,10 +50,16 @@ export function checkComputerName(name: string): string {
 }
 
 const isText = (v: unknown): v is string => typeof v === "string" && v !== "";
+/** For words that are shown: they can quote a key that stands in the wrong field, or a link. */
+export const withoutKeys = (text: string) => text.replace(/rech1_\w+/g, "rech1_…");
+/** Of what is shown in lists. */
+const isShown = (v: unknown): v is string => isText(v) && withoutKeys(v) === v;
 
 const TIMES = { lb_try_duration: "5s", dial_timeout: "3s", health_interval: "30s", health_timeout: "5s", fail_duration: "30s" };
+/** The settings that only the file and the settings window have, with what counts when they aren't there. */
+export const FINE_SETTINGS = { lb_retries: 2, max_fails: 1, ...TIMES };
 const UNITS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
-const KNOWN_KEYS = new Set(["version", "enabled", "lb_policy", "lb_retries", "max_fails", "here", "computers", ...Object.keys(TIMES)]);
+const KNOWN_KEYS = new Set(["version", "enabled", "lb_policy", "here", "computers", ...Object.keys(FINE_SETTINGS)]);
 /** `typed`: as it was written, for the error. */
 export const checkSpeed = (v: unknown, typed = v): number => {
   if (typeof v !== "number" || !(v >= 0.01 && v <= 100)) throw new Error(`speed is a number from 0.01 to 100: 2 counts as twice as fast; got ${JSON.stringify(typed)}`);
@@ -70,14 +77,14 @@ function settingsOf(file?: ComputersFile) {
     if (!unit || !Number(n)) throw new Error(`${key} is a time such as ${TIMES[key]}`);
     return Number(n) * UNITS[unit]!;
   };
-  const count = (key: "lb_retries" | "max_fails", usual: number, least: number) => {
-    const n = file?.[key] ?? usual;
+  const count = (key: "lb_retries" | "max_fails", least: number) => {
+    const n = file?.[key] ?? FINE_SETTINGS[key];
     if (!Number.isInteger(n) || n < least) throw new Error(`${key} is a whole number from ${least} on`);
     return n;
   };
   return {
     isEnabled: file?.enabled === true, policy: checkPolicy(file?.lb_policy ?? "least_time"), speed: checkSpeed(file?.here?.speed ?? 1),
-    retries: count("lb_retries", 2, 0), maxFails: count("max_fails", 1, 1),
+    retries: count("lb_retries", 0), maxFails: count("max_fails", 1),
     tryMs: time("lb_try_duration"), dialMs: time("dial_timeout"), everyMs: time("health_interval"), answerMs: time("health_timeout"), failMs: time("fail_duration"),
   };
 }
@@ -94,8 +101,8 @@ function checkFile(value: unknown): ComputersFile {
     if (c?.speed !== undefined) checkSpeed(c.speed);
     const what = `"${c?.name ?? "?"}"`;
     checkComputerName(String(c?.name));
-    if (![c.id, c.share, c.device].every(isText) || !/^[\w-]+$/.test(c.id) || !parseToken(String(c.key)).ok) throw new Error(`the entry of ${what} is incomplete`);
-    if (!Array.isArray(c.accounts) || !c.accounts.every(a => isText(a?.email) && isText(a.remote))) throw new Error(`the accounts of ${what} need an email and a remote name`);
+    if (!isShown(c.id) || ![c.share, c.device].every(isText) || !/^[\w-]+$/.test(c.id) || !parseToken(String(c.key)).ok) throw new Error(`the entry of ${what} is incomplete`);
+    if (!Array.isArray(c.accounts) || !c.accounts.every(a => isShown(a?.email) && isShown(a.remote))) throw new Error(`the accounts of ${what} need an email and a remote name`);
     if (!Array.isArray(c.routes) || !c.routes.length || !c.routes.every(r => URL.canParse("http" in r ? r.http : r?.webrtc))) throw new Error(`the routes of ${what} need an address`);
     for (const r of c.routes) {
       const problem = "http" in r && wayProblem(r.http, r.from);
@@ -119,11 +126,11 @@ export function wayProblem(address: string, from?: string): string | undefined {
   if (!from) return "a tailnet address needs this computer's own one (from)";
 }
 
-/** The parser's own error quotes what it can't read, which may be a key. */
+/** Its errors hold no key. The parser's own one quotes what it can't read. */
 function parseFile(text: string): ComputersFile {
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new Error("it is not valid JSON"); }
-  return checkFile(value);
+  try { return checkFile(value); } catch (error) { throw new Error(withoutKeys((error as Error).message)); }
 }
 
 /** Whether there are others. A file that can't be read counts: it is said what is wrong with it. */
@@ -163,6 +170,117 @@ export function findComputer(file: ComputersFile | undefined, name: string): Com
 }
 const unknownComputer = (name: string, all: { name: string }[]) =>
   `There is no computer "${name}" here. ${all.length ? `There is: ${all.map(c => c.name).join(", ")}` : "Add it: `rech computer invite` there, then `rech computer add -` here"}`;
+
+// ---------- changing the file: `rech computer` and the settings window ----------
+
+const NO_OTHERS = "There are no other computers yet. On the other one: rech computer invite     Then here: rech computer add -";
+/** `by`: who did it, for the audit trail. */
+type By = Pick<AuditMeta, "by">;
+const TERMINAL: By = { by: { kind: "terminal" } };
+const noted = (event: string, detail: string, by: By) => { appendAudit({ kind: "share", event, detail, ...by }); };
+
+/** Throws when a new computer can't have this name. */
+export function freeName(name: string, all: { name: string }[]): string {
+  const wanted = checkComputerName(name.trim().toLowerCase());
+  if (all.some(c => c.name === wanted)) throw new Error(`There is a "${wanted}" already. Pick another name.`);
+  return wanted;
+}
+
+export async function addComputer(c: Computer, by = TERMINAL): Promise<void> {
+  await updateComputers(file => {
+    if (file.computers.some(x => x.name === c.name)) throw new Error(`There is a "${c.name}" by now. Make a new link on the other computer: rech computer invite`);
+    file.computers.push(c);
+  });
+  noted("computer-added", `${c.name}, for ${c.accounts.map(a => a.email).join(", ")}`, by);
+}
+
+/** `speed`: this computer's. `fine`: some of FINE_SETTINGS; null puts one back to what is usual. */
+export type Choice = { enabled?: boolean; policy?: string; speed?: number; fine?: Record<string, unknown> };
+/**
+ * Changes how rech chooses, which only means something with other computers. Nothing but `enabled: true` turns it on: whose
+ * sessions go elsewhere decides that here, by hand.
+ */
+export async function changeChoice({ enabled, policy, speed, fine = {} }: Choice, by = TERMINAL): Promise<void> {
+  const needsOthers = (file?: ComputersFile) => { if (enabled !== false && !file?.computers.length) throw new Error(NO_OTHERS); };
+  const known = await readComputers();
+  needsOthers(known);
+  if (!known) return; // nothing to turn off
+  for (const key of Object.keys(fine)) if (!Object.hasOwn(FINE_SETTINGS, key)) throw new Error(`There is no setting ${JSON.stringify(key)}. There is: ${Object.keys(FINE_SETTINGS).join(", ")}`);
+  await updateComputers(file => {
+    needsOthers(file);
+    if (enabled !== undefined) file.enabled = enabled;
+    if (policy !== undefined) file.lb_policy = checkPolicy(policy);
+    if (speed !== undefined) file.here = { ...file.here, speed: checkSpeed(speed) };
+    for (const [key, value] of Object.entries(fine)) if (value === null) delete file[key as keyof typeof FINE_SETTINGS]; else Object.assign(file, { [key]: value });
+  });
+  if (enabled !== undefined) noted("computer-choice", enabled ? "on" : "off", by);
+  if (policy !== undefined) noted("computer-choice", `policy ${policy}`, by);
+  if (speed !== undefined) noted("computer-changed", `this computer, speed ${speed}`, by);
+  const set = Object.entries(fine).map(([key, value]) => `${key} ${value ?? "as usual"}`);
+  if (set.length) noted("computer-choice", set.join(", "), by);
+}
+
+/** The accounts to accept, with the other computer's names for them. `theirs`: what it lets this computer use, if it answers. */
+export function accountsToAccept(c: Computer, emails: string[], theirs: string[] | undefined): Account[] {
+  if (!theirs) throw new Error(`${c.name} doesn't answer, so rech can't see which profiles it lets this computer use. Nothing was changed.`);
+  return emails.map(email => {
+    const remote = theirs.find(p => same(p, email));
+    if (!email.includes("@") || !remote) throw new Error(`${c.name} doesn't let this computer use ${email}. It has: ${theirs.join(", ")}. Nothing was changed.`);
+    return { email, remote };
+  });
+}
+
+export type ComputerChange = { name?: string; speed?: number; drain?: boolean; accept?: Account[] };
+export const describeChange = ({ speed, drain }: ComputerChange) => [...speed === undefined ? [] : [`speed ${speed}`], ...drain === undefined ? [] : [drain ? "no new sessions" : "takes new sessions"]].join(", ");
+/** Changes one computer, and only what is named. Its name afterwards. */
+export async function changeComputer(c: Computer, change: ComputerChange, by = TERMINAL): Promise<string> {
+  const { speed, drain, accept = [] } = change, name = change.name === undefined ? undefined : checkComputerName(change.name.trim().toLowerCase());
+  await updateComputers(file => {
+    const entry = file.computers.find(x => x.id === c.id);
+    if (!entry) throw new Error(`${c.name} was removed meanwhile.`);
+    if (name) {
+      if (file.computers.some(x => x.name === name && x.id !== c.id)) throw new Error(`There is a "${name}" already.`);
+      entry.name = name;
+    }
+    if (speed !== undefined) entry.speed = checkSpeed(speed);
+    if (drain !== undefined) entry.drain = drain;
+    entry.accounts = [...entry.accounts.filter(a => !accept.some(x => same(x.email, a.email))), ...accept];
+  });
+  const now = name ?? c.name, said = describeChange(change);
+  if (said) noted("computer-changed", `${now}, ${said}`, by);
+  if (name) noted("computer-renamed", `${c.name}, now ${name}`, by);
+  if (accept.length) noted("computer-account", `${now}, for ${accept.map(a => a.email).join(", ")}`, by);
+  return now;
+}
+
+type SessionThere = { session: string; client: string; profile: string };
+/** What `rech computer` says of one. `open`: this computer's sessions there; without an answer, `bound` is how many there may be. */
+export type AskedComputer = { state: string; open?: SessionThere[]; bound?: number; owed: number; profiles?: string[] };
+/** `why`: it wasn't removed. `close` would end its sessions first, and `anyway` leaves them. */
+export type NotRemoved = { why: string; kind: "open" | "unclosed" | "owed" | "unknown"; next: "close" | "anyway"; open?: SessionThere[] };
+/** Forgets a computer here. `ask`: what it says now; undefined when this can't be found out. `closeAll`: how many are left. */
+export async function removeComputer(c: Computer, o: { close?: boolean; anyway?: boolean }, at: { ask: () => Promise<AskedComputer | undefined>; closeAll: () => Promise<number> }, by = TERMINAL): Promise<NotRemoved | undefined> {
+  const other = await at.ask(), sessions = (n: number) => n === 1 ? "1 session" : `${n} sessions`;
+  if (other?.open) {
+    if (other.open.length && !o.close) return { kind: "open", next: "close", open: other.open, why: `This computer has ${other.open.length} open session${other.open.length === 1 ? "" : "s"} on ${c.name}, so nothing was removed.` };
+    if (o.close) {
+      const left = await at.closeAll();
+      if (left) return { kind: "unclosed", next: "close", why: `${sessions(left)} on ${c.name} did not close completely, so nothing was removed.` };
+    } else if (other.owed && !o.anyway) return { kind: "owed", next: "anyway", why: `${c.name} has yet to close ${sessions(other.owed)} of this computer, so nothing was removed.` };
+  } else if (!o.anyway) {
+    const count = other && (other.bound ?? 0) + other.owed;
+    return { kind: "unknown", next: "anyway", why: `${c.name} ${other?.state === "refused" ? "refuses this computer" : "can't be asked"}, so ${count === undefined ? "sessions" : sessions(count)} of this computer may be left open there.` };
+  }
+  // Without others, nobody could have turned choosing on: the next one that is added must find it off.
+  const isOff = await updateComputers(file => {
+    file.computers = file.computers.filter(x => x.id !== c.id);
+    if (file.computers.length || !file.enabled) return false;
+    file.enabled = false;
+    return true;
+  });
+  noted("computer-removed", c.name, by);
+  if (isOff) noted("computer-choice", "off: there are no other computers", by);
+}
 
 /** A name or a version from another computer, for a line of output: nothing in it can move the cursor or hide the rest. */
 export const shortText = (v: unknown, max = 100): string => typeof v === "string" ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, "").slice(0, max) : "";
@@ -439,9 +557,10 @@ class NotRun extends Error {
 type Told = { at: number; load?: Load; isOld: boolean; profiles: string[]; ready: string[]; allows: string[]; open: number; isAccepting: boolean };
 /**
  * `isEmpty`: the signal server answers, but nobody is there: the other computer is off, or has ended the access. `fails`: when
- * it couldn't be reached. `trips`: how long its last answers took.
+ * it couldn't be reached. `trips`: how long its last answers took. `at`: when it was last asked. `looked`: what the last
+ * look (`rech computer`, the settings window) has found.
  */
-type Health = { state: "up" | "down" | "refused"; seen?: number; version?: string; isEmpty?: boolean; fails: number[]; trips: number[]; told?: Told };
+type Health = { state: "up" | "down" | "refused"; at: number; looked?: { ms: number; profiles: string[] }; seen?: number; version?: string; isEmpty?: boolean; fails: number[]; trips: number[]; told?: Told };
 /**
  * A session with something under way. `retryUntil`: Chrome's extension didn't answer an `open`, so the client's own `close`
  * and second `open` may come until then. `isRetry`: that `close` was here.
@@ -539,6 +658,10 @@ export class Computers {
   /** Owed closes that were sent, and will be again. */
   private paid = new WeakSet<Owed>();
   private health = new Map<string, Health>();
+  /** What was known before computers.json changed. Only for the settings window: nothing is decided by it. */
+  private before = new Map<string, Health>();
+  /** Since when a computer hasn't answered a question that was sent. It may only be slow, so this too is just for the window. */
+  private silent = new Map<string, number>();
   private checkedAt = -Infinity;
   private isChecking = false;
   private settings = settingsOf();
@@ -573,7 +696,8 @@ export class Computers {
       this.settings = settingsOf(file);
       this.file = file;
       this.broken = undefined;
-      if (unknown.length) this.at.log(`computers.json: this version doesn't know ${unknown.join(", ")}`);
+      if (unknown.length) this.at.log(`computers.json: this version doesn't know ${withoutKeys(unknown.join(", "))}`);
+      this.before = new Map([...this.before, ...this.health]);
       this.health.clear(); // a computer that refused may have been added anew
       if (this.isOn) this.checkedAt = -Infinity; // connects before the first choice
       this.forgetRemoved();
@@ -864,17 +988,18 @@ export class Computers {
     if (this.health.get(c.id)?.state === "refused") return "refuses this computer";
     if (this.isOut(c)) return `doesn't answer${this.seen(c)}`;
   }
-  /** The same, by what it has said about itself. */
-  private unready(c: Computer, email: string, needs: string[]): string | undefined {
+  /** The same, by what it has said about itself. `isView`: only to show it, so what it said last is enough. */
+  private unready(c: Computer, email: string, needs: string[], isView = false): string | undefined {
     const told = this.health.get(c.id)?.told, remote = c.accounts.find(x => same(x.email, email))?.remote ?? email;
-    if (!told || !this.isFresh(c)) return "didn't answer in time";
+    if (!told && isView) return;
+    if (!told || !isView && !this.isFresh(c)) return "didn't answer in time";
     if (told.isOld) return "its rechrome is too old to say how busy it is";
     if (!told.isAccepting) return "its daemon is restarting";
     if (!told.profiles.some(p => same(p, remote))) return `doesn't let this computer use ${email} any more`;
     if (!told.ready.some(p => same(p, remote))) return `no session has opened in ${email} since its rechrome was started, or Chrome's extension didn't answer. Try it once: rech --on ${c.name} open <url>`;
     const need = needs.find(n => !told.allows.includes(n));
     if (need) return `doesn't allow ${need}, which this project needs`;
-    if (this.settings.policy === "least_time" && !isCurrent(told.load, this.at.now())) return "has no current figures";
+    if (!isView && this.settings.policy === "least_time" && !isCurrent(told.load, this.at.now())) return "has no current figures";
   }
 
   private hereNow() {
@@ -971,13 +1096,15 @@ export class Computers {
       if ("status" in found) return [...said, ...found.stderr.trim().replaceAll("[rech] ", "").split("\n")];
       return [...said, `${on.from === "setting" ? `RECH_ON=${on.computer}` : `--on ${on.computer}`} decides: a new session opens on ${on.computer}.`];
     }
+    const isProject = a.body.identity?.key !== undefined; // the settings window asks for any new one
     if (this.broken && !this.file) return [...said, `computers.json can't be used, so every new session opens on this computer: ${this.broken}`];
     if (!this.isOn) return [...said, "Every new session opens on this computer: rech doesn't choose. To turn that on: rech computer on"];
     const w = await this.weigh(a, on, new Set(), true);
     const needs = w.needs.length ? [`That it needs ${w.needs.join(", ")} is remembered for 30 days after it was refused. To end that: ${this.line(a, "open", undefined, "<name>")} <url>`] : [];
     if (w.why) return [...said, `A new session opens on this computer: ${w.why}.`, ...needs];
     return [...said, `A new session of a program opens on ${w.anyOf.length > 1 ? "one of: " : ""}${w.anyOf.map(id => this.nameOf(id)).join(", ")} (${this.settings.policy}). About one command:`, ...w.numbers.map(line => `  ${line}`),
-      `This project was on ${this.nameOf(w.last)} last time${this.settings.policy === "least_time" ? ", and changes only for one that takes less than 0.7 of the time" : ""}.`,
+      ...isProject ? [`This project was on ${this.nameOf(w.last)} last time${this.settings.policy === "least_time" ? ", and changes only for one that takes less than 0.7 of the time" : ""}.`]
+        : this.settings.policy === "least_time" ? ["A project goes back to the computer of its last session, unless another one takes less than 0.7 of the time."] : [],
       ...needs, "What a person opens in a terminal is always on this computer."];
   }
 
@@ -1154,7 +1281,8 @@ export class Computers {
     const before = this.health.get(c.id);
     if (before?.state !== state && (before || state !== "up")) this.at.log(`computer ${c.name}: ${state === "up" ? "answers again" : state === "down" ? "doesn't answer" : "refuses this computer"}`);
     const now = this.at.now(), fails = state === "down" ? [...(before?.fails ?? []).filter(at => isWithin(now, at, this.settings.failMs)), now] : [];
-    this.health.set(c.id, { state, seen: state === "up" ? now : before?.seen, version: version ?? before?.version, isEmpty, fails, trips: before?.trips ?? [], told: before?.told });
+    this.silent.delete(c.id);
+    this.health.set(c.id, { state, at: now, looked: before?.looked, seen: state === "up" ? now : before?.seen, version: version ?? before?.version, isEmpty, fails, trips: before?.trips ?? [], told: before?.told });
   }
 
   /** What it says about itself, with `figures` or without. */
@@ -1182,13 +1310,13 @@ export class Computers {
 
   /** Until it is answered, or may have been. While nothing was sent, a computer that was there a moment ago gets another try. */
   private async attempt(c: Computer, m: Message): Promise<any> {
-    const seen = this.health.get(c.id)?.seen ?? -Infinity;
+    const seen = this.health.get(c.id)?.seen ?? -Infinity, isQuestion = m.path.startsWith("/load");
     let isRestarting = false;
     for (;;) {
       let reply: Reply | undefined;
       try { reply = await this.at.way.request(c, { dialMs: this.settings.dialMs, ...m }); }
       catch (error) {
-        if (!(error instanceof NoAnswer) || error.sent) { if (error instanceof NoAnswer) this.at.log(`computer ${c.name}: no answer to ${m.path.replace(/\?.*/, "")}: ${error.message}`); throw error; }
+        if (!(error instanceof NoAnswer) || error.sent) { if (isQuestion) this.silent.set(c.id, this.at.now()); if (error instanceof NoAnswer) this.at.log(`computer ${c.name}: no answer to ${m.path.replace(/\?.*/, "")}: ${error.message}`); throw error; }
         const now = this.at.now();
         if (m.once || now + 300 >= m.sendBy || !isRestarting && !isWithin(now, seen, RECENT_MS)) {
           if (this.health.get(c.id)?.state !== "down") this.at.log(`computer ${c.name}: nothing sent: ${error.message}`); // not at every check
@@ -1207,9 +1335,9 @@ export class Computers {
           this.note(c, "refused");
           throw new NotRun("refused");
         } else {
-          if (body) this.note(c, "up", plain(body.version));
+          if (body) this.note(c, "up", plain(body.version)); else if (isQuestion) this.silent.set(c.id, this.at.now());
           const h = this.health.get(c.id);
-          if (h && reply.ms !== undefined && m.path.startsWith("/load")) h.trips = [...h.trips, reply.ms].slice(-3); // the best of them: a slow one was just unlucky
+          if (h && reply.ms !== undefined && isQuestion) h.trips = [...h.trips, reply.ms].slice(-3); // the best of them: a slow one was just unlucky
           if (status === 403) throw new NotRun("forbidden", String(body?.stderr ?? ""));
           if (status === 404) throw new NotRun("old");
           // A proxy in between, for example. Whether it has passed the command on is not known.
@@ -1337,24 +1465,28 @@ export class Computers {
 
   // ----- lists -----
 
-  private async each<T>(ask: (c: Computer) => Promise<T>): Promise<{ c: Computer; got?: T }[]> {
-    return Promise.all(this.all.map(async c => ({ c, got: await ask(c).catch(() => undefined) })));
+  private async each<T>(ask: (c: Computer) => Promise<T>, all = this.all): Promise<{ c: Computer; got?: T }[]> {
+    return Promise.all(all.map(async c => ({ c, got: await ask(c).catch(() => undefined) })));
   }
 
-  /** For `rech computer`, without the keys. `open`: this computer's sessions there. */
-  async list(): Promise<object[]> {
-    const told = await this.each(async c => {
-      const bound = [...this.places.bindings.values()].filter(b => b.computer === c.id), started = this.at.now();
-      const body = await this.attempt(c, { method: "GET", path: this.isOn ? FIGURES : "/load", sendBy: started + CHECK_ANSWER_MS, until: started + CHECK_ANSWER_MS });
-      if (this.isOn) this.hear(c, body);
-      await this.settle(c, started + CHECK_ANSWER_MS).catch(() => {});
-      const again = this.at.now(); // the first one may have had to connect
-      const states = await this.ask(c, bound.map(b => idThere(c, b)), again + CHECK_ANSWER_MS);
-      return {
-        ms: this.at.now() - again, open: bound.filter(b => states.get(idThere(c, b)) !== "none").map(b => ({ session: b.name || "default", client: b.label, profile: this.email(c, b.profile) })),
-        profiles: Array.isArray(body.profiles) ? body.profiles.map((p: unknown) => shortText(p)).filter(Boolean) : [],
-      };
-    });
+  /** Asks a computer how it is, and for this computer's sessions there. */
+  private async look(c: Computer) {
+    const bound = this.boundTo(c), started = this.at.now();
+    const body = await this.attempt(c, { method: "GET", path: this.isOn ? FIGURES : "/load", sendBy: started + CHECK_ANSWER_MS, until: started + CHECK_ANSWER_MS });
+    if (this.isOn) this.hear(c, body);
+    await this.settle(c, started + CHECK_ANSWER_MS).catch(() => {});
+    const again = this.at.now(); // the first one may have had to connect
+    const states = await this.ask(c, bound.map(b => idThere(c, b)), again + CHECK_ANSWER_MS);
+    const ms = this.at.now() - again, profiles: string[] = Array.isArray(body.profiles) ? body.profiles.map((p: unknown) => shortText(p)).filter(Boolean) : [], h = this.health.get(c.id);
+    if (h) h.looked = { ms, profiles };
+    return { ms, open: bound.filter(b => states.get(idThere(c, b)) !== "none").map(b => ({ session: b.name || "default", client: b.label, profile: this.email(c, b.profile) })), profiles };
+  }
+  private boundTo(c: Computer): Known[] { return [...this.places.bindings.values()].filter(b => b.computer === c.id); }
+  private owedTo(c: Computer): number { return this.places.owed.filter(o => o.computer === c.id).length; }
+
+  /** For `rech computer`, without the keys. `open`: this computer's sessions there. `id`: only that one. */
+  async list(id?: string) {
+    const told = await this.each(c => this.look(c), this.all.filter(c => id === undefined || c.id === id));
     return told.map(({ c, got }) => {
       const h = this.health.get(c.id), load = got && h?.told?.load;
       return {
@@ -1362,9 +1494,35 @@ export class Computers {
         accounts: c.accounts.map(x => x.email), routes: c.routes.map(r => "http" in r ? "http" : "webrtc"),
         ...(c.speed === undefined ? {} : { speed: c.speed }), ...(c.drain ? { drain: true } : {}),
         ...(this.isOn && got ? { ...(load ? { cores: load.cores, cpu: load.cpu, memory: load.memory, pressure: load.pressure } : {}), ready: c.accounts.filter(x => h?.told?.ready.some(p => same(p, x.remote))).map(x => x.email), ...(h?.told?.isOld ? { isOld: true } : {}) } : {}),
-        ...got ?? { bound: [...this.places.bindings.values()].filter(b => b.computer === c.id).length }, owed: this.places.owed.filter(o => o.computer === c.id).length,
+        ...got ?? { bound: this.boundTo(c).length }, owed: this.owedTo(c),
       };
     });
+  }
+
+  /**
+   * For the settings window, which wants it every 4 s: only what is known already, and nobody is asked. Without keys and
+   * addresses. `offers`: the profiles that a computer lets this one use. `sessions`: this computer's on the others.
+   */
+  get view() {
+    const figures = (load?: Load) => load ? { cores: load.cores, cpu: load.cpu, memory: load.memory, pressure: load.pressure } : {}, isOn = this.isOn;
+    return {
+      enabled: this.file?.enabled === true, policy: this.settings.policy, policies: [...POLICIES],
+      ...(this.broken ? { problem: `computers.json can't be used${this.file ? ", so what it said before counts" : ", so every new session opens here"}: ${this.broken}` } : {}),
+      fine: Object.fromEntries(Object.entries(FINE_SETTINGS).map(([key, usual]) => [key, { value: this.file?.[key as keyof typeof FINE_SETTINGS] ?? usual, usual }])),
+      here: { speed: this.settings.speed, ...(isOn ? figures(this.at.load()) : {}) },
+      computers: this.all.map(c => {
+        const h = this.health.get(c.id) ?? this.before.get(c.id), silent = this.silent.get(c.id), state = silent === undefined ? h?.state ?? "unknown" : "down", asked = silent ?? h?.at, isUp = state === "up", trip = isOn && h?.trips.length ? Math.min(...h.trips) : h?.looked?.ms;
+        const why = (email: string) => isOn && isUp && !c.drain ? this.unready(c, email, [], true) : undefined;
+        return {
+          id: c.id, name: c.name, state, ...(asked === undefined ? {} : { asked }), ...(h?.seen ? { lastSeen: h.seen } : {}), ...(h?.version ? { version: h.version } : {}), ...(h?.state === "down" && h.isEmpty ? { mayHaveEnded: true } : {}),
+          ...(isUp && trip !== undefined ? { ms: Math.max(1, Math.round(trip)) } : {}), ...(isOn && isUp ? figures(h?.told?.load) : {}),
+          accounts: c.accounts.map(({ email }) => { const reason = why(email); return { email, ...(reason ? { why: reason } : {}) }; }),
+          offers: (h?.told?.profiles ?? h?.looked?.profiles ?? []).map(p => shortText(p)).filter(Boolean),
+          routes: c.routes.map(r => "http" in r ? "http" : "webrtc"), speed: c.speed ?? 1, drain: !!c.drain, sessions: this.boundTo(c).length, owed: this.owedTo(c),
+        };
+      }),
+      sessions: [...this.places.bindings.values()].flatMap(b => { const c = this.byId(b.computer); return c ? [{ id: b.session, name: b.name || "default", profile: this.email(c, b.profile), client: b.label, computer: c.name, computerId: c.id, since: b.at }] : []; }),
+    };
   }
 
   /** How this computer chooses, for `rech computer`. */
@@ -1415,17 +1573,24 @@ export class Computers {
     return { rows, unanswered: told.filter(t => !Array.isArray(t.got?.pruned)).map(t => t.c.name) };
   }
 
-  /** For `rech computer rm --close`: ends every session of this computer there. How many are left. */
-  async closeAll(name: string): Promise<number> {
-    const c = this.all.find(x => x.name === name);
-    if (!c) return 0;
+  /** For `rech computer rm --close`: ends every session of this computer there. How many are left. `which`: its id, or its name from an older rech. */
+  async closeAll(which: string): Promise<number> {
+    const c = this.byId(which) ?? this.all.find(x => x.name === which);
+    if (!c) throw new Error(unknownComputer(which, this.all));
     await this.settle(c, this.at.now() + SEND_MS).catch(() => {});
-    const bound = [...this.places.bindings.values()].filter(b => b.computer === c.id);
-    await Promise.all(bound.map(b => {
-      this.starts(b, false);
-      return this.send({ session: b.session, name: b.name, args: ["close"], body: {}, label: b.label, labelThere: "", arrived: this.at.now(), leaves: () => {} }, b, c, { isOpen: false, isClose: true });
-    }));
+    await Promise.all(this.boundTo(c).map(b => this.closeOne(b, c)));
     return [...this.places.bindings.values(), ...this.places.owed].filter(p => p.computer === c.id).length;
+  }
+
+  private closeOne(b: Known, c: Computer): Promise<Answer | undefined> {
+    this.starts(b, false);
+    return this.send({ session: b.session, name: b.name, args: ["close"], body: {}, label: b.label, labelThere: "", arrived: this.at.now(), leaves: () => {} }, b, c, { isOpen: false, isClose: true });
+  }
+
+  /** For the settings window: ends a session that is on this other computer. Undefined: it isn't. */
+  async closeSession(session: string, computer: string): Promise<Answer | undefined> {
+    const b = this.places.bindings.get(session), c = b?.computer === computer && this.byId(computer);
+    return c ? await this.closeOne(b!, c) : undefined;
   }
 
   /** Whether `told` gave this name to a file: one of this computer may begin with an @ too. */

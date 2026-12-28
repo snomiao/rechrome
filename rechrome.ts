@@ -30,8 +30,8 @@ import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, find
 import { bearerOf, looksLikeToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
 import { POLICIES } from "./computer-load.ts";
-import { Ways, ago, checkComputerName, checkPolicy, checkSpeed, howBusy, isBalancing, findComputer, hasComputers, isLoopbackHost, isTailnet, meansHere, readComputers, shortText, updateComputers, wayProblem, type Computer, type ComputersFile, type On, type Route } from "./computers.ts";
-import { appendAudit } from "./audit.ts";
+import { Ways, accountsToAccept, addComputer, ago, changeChoice, changeComputer, checkPolicy, checkSpeed, describeChange, freeName, howBusy, isBalancing, findComputer, hasComputers, isLoopbackHost, isTailnet, meansHere, readComputers, removeComputer, shortText, wayProblem, type Account, type Computer, type On, type Route } from "./computers.ts";
+import type { AuditMeta } from "./audit.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
@@ -5619,7 +5619,12 @@ async function computerInvite(opts: ComputerOptions): Promise<void> {
     if (!known || !registry[known]) throw new Error(keys.length ? `Which Chrome profile? Add --profile <name>. Registered here: ${keys.join(", ")}` : "No Chrome profile is registered here yet: rech setup");
     selectors = [known];
   }
-  const profiles = await resolveProfileKeys(selectors);
+  const share = await makeComputerInvite(await resolveProfileKeys(selectors), opts);
+  printComputerInvite(share, await shareLinks(share));
+}
+
+/** Also for the settings window. `profiles`: names of the registry. */
+export async function makeComputerInvite(profiles: string[], opts: Omit<ComputerOptions, "profiles">, by?: AuditMeta): Promise<Share> {
   const taken = new Set((await readShares()).shares.map(s => s.label));
   const base = opts.name ? `computer-${opts.name.toLowerCase()}` : "computer";
   if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(base)) throw new Error(`Computer names use a-z, 0-9, "-" and "_" (up to 31), e.g. desk; got "${opts.name}"`);
@@ -5628,9 +5633,9 @@ async function computerInvite(opts: ComputerOptions): Promise<void> {
   for (let i = 2; taken.has(label); i++) label = `${base}-${i}`;
   const via: string[] = [];
   for (const t of [...opts.tailscale ? ["tailscale"] : [], WEBRTC]) via.push(await resolveTransport(t, profiles, label, process.env.RECH_SIGNAL));
-  const share = await updateShares(config => createShare(config, { label, profiles, via, inviteTtlMs: parseDuration(COMPUTER_INVITE_TTL), computer: true, runCode: opts.runCode }));
+  const share = await updateShares(config => createShare(config, { label, profiles, via, inviteTtlMs: parseDuration(COMPUTER_INVITE_TTL), computer: true, runCode: opts.runCode }), undefined, by);
   await loadRTC().catch(error => console.error(`[rech] warning: ${error instanceof Error ? error.message : error}`));
-  printComputerInvite(share, await shareLinks(share));
+  return share;
 }
 
 function printComputerInvite(share: Share, links: { via: string; link: string }[]): void {
@@ -5762,24 +5767,20 @@ async function computerList(json: boolean): Promise<void> {
 }
 
 async function computerRemove(which: string, opts: OtherComputerOptions): Promise<void> {
-  const c = findComputer(await readComputers(), which);
-  let other: OtherComputer | undefined, problem = "";
-  try { other = (await askComputers()).find(o => o.name === c.name); } catch (error) { problem = `${(error as Error).message}\n`; }
-  if (other?.open) {
-    if (other.open.length && !opts.close) {
-      printTable([["SESSION", "PROFILE", "CLIENT"], ...other.open.map(s => [s.session, s.profile, s.client])]);
-      throw new Error(`\nThis computer has ${other.open.length} open session${other.open.length === 1 ? "" : "s"} on ${c.name}, so nothing was removed. To close them first: rech computer rm ${c.name} --close`);
-    }
-    if (opts.close) {
-      const { left } = await askOwnDaemon("computers/close", { name: c.name });
-      if (left) throw new Error(`${left} session${left === 1 ? "" : "s"} on ${c.name} did not close completely, so nothing was removed. See: rech session ls`);
-    } else if (other.owed && !opts.yes) throw new Error(`${c.name} has yet to close ${other.owed === 1 ? "1 session" : `${other.owed} sessions`} of this computer, so nothing was removed. Try again, or: rech computer rm ${c.name} --yes`);
-  } else if (!opts.yes) {
-    const count = other ? (other.bound ?? 0) + other.owed : undefined;
-    throw new Error(`${problem}${c.name} ${other?.state === "refused" ? "refuses this computer" : "can't be asked"}, so ${count === undefined ? "sessions" : count === 1 ? "1 session" : `${count} sessions`} of this computer may be left open there. To remove it anyway: rech computer rm ${c.name} --yes`);
+  const c = findComputer(await readComputers(), which), rm = `rech computer rm ${c.name}`;
+  let problem = "";
+  const left = await removeComputer(c, { close: opts.close, anyway: opts.yes }, {
+    ask: async () => { try { return (await askComputers()).find(o => o.name === c.name); } catch (error) { problem = `${(error as Error).message}\n`; } },
+    closeAll: async () => {
+      const { left, error } = await askOwnDaemon("computers/close", { id: c.id, name: c.name });
+      if (error) throw new Error(error);
+      return left;
+    },
+  });
+  if (left) {
+    if (left.open) { printTable([["SESSION", "PROFILE", "CLIENT"], ...left.open.map(s => [s.session, s.profile, s.client])]); problem = "\n"; }
+    throw new Error(`${problem}${left.why} ${{ open: `To close them first: ${rm} --close`, unclosed: "See: rech session ls", owed: `Try again, or: ${rm} --yes`, unknown: `To remove it anyway: ${rm} --yes` }[left.kind]}`);
   }
-  await updateComputers(file => { file.computers = file.computers.filter(x => x.id !== c.id); });
-  auditComputer("computer-removed", c.name);
   console.log(`Removed ${c.name}. Its access ends only there: rech share ls, then rech share revoke <share>`);
 }
 
@@ -5790,24 +5791,15 @@ const tellDaemon = async (): Promise<Choosing | undefined> => (await askOwnDaemo
 async function computerSetHere(which: string, opts: OtherComputerOptions): Promise<void> {
   const speed = speedOf(opts.speed);
   if (speed === undefined || opts.name !== undefined || opts.profiles || opts.drain !== undefined) throw new Error(`rech computer set ${which} takes only --speed <n>`);
-  await changeChoice(file => { file.here = { ...file.here, speed }; });
-  auditComputer("computer-changed", `this computer, speed ${speed}`);
+  await changeChoice({ speed });
   console.log(`This computer counts with speed ${speed} now.`);
 }
 
-/** Changes how rech chooses, which only means something with other computers. */
-async function changeChoice(change: (file: ComputersFile) => void): Promise<void> {
-  if (!(await readComputers())?.computers.length) throw new Error("There are no other computers yet. On the other one: rech computer invite     Then here: rech computer add -");
-  await updateComputers(change);
-}
-
-/** `rech computer on` and `off`. Nothing else turns it on: whose sessions go elsewhere decides that here, by hand. */
+/** `rech computer on` and `off`. */
 async function computerChoice(on: boolean): Promise<void> {
-  const known = await readComputers(), change = (file: ComputersFile) => { file.enabled = on; };
   // Also without any: the next one that is added must find it off.
-  if (on) await changeChoice(change); else if (known) await updateComputers(change);
-  if (known) auditComputer("computer-choice", on ? "on" : "off");
-  if (!known?.computers.length) { console.log("Off: there are no other computers."); return; }
+  await changeChoice({ enabled: on });
+  if (!(await readComputers())?.computers.length) { console.log("Off: there are no other computers."); return; }
   console.log(on ? "On: rech chooses the computer for new sessions of programs, in every project here. What you open in a terminal stays on this computer.\nA project goes back to its last computer unless another is clearly quicker. What it would choose: rech computer why <url>. To turn it off: rech computer off"
     : "Off: every new session opens on this computer, unless --on or RECH_ON says otherwise. Sessions on other computers go on there.");
   if (!on) { await tellDaemon().catch(() => {}); return; }
@@ -5821,8 +5813,7 @@ const sourceOfUrl = () => rechromeUrlSource === "environment" ? "exported in thi
 
 async function computerPolicy(name: string): Promise<void> {
   const policy = checkPolicy(name.toLowerCase().replaceAll("-", "_"));
-  await changeChoice(file => { file.lb_policy = policy; });
-  auditComputer("computer-choice", `policy ${policy}`);
+  await changeChoice({ policy });
   console.log(`The policy is ${policy} now.${isBalancing(await readComputers()) ? "" : " rech doesn't choose yet: rech computer on"}`);
   await tellDaemon().catch(() => {});
 }
@@ -5845,48 +5836,25 @@ async function computerWhy(address = "https://example.com/", profiles?: string[]
 async function computerSet(which: string, opts: OtherComputerOptions): Promise<void> {
   const speed = speedOf(opts.speed), { drain } = opts;
   if (opts.name === undefined && !opts.profiles && speed === undefined && drain === undefined) throw new Error(`What? rech computer set ${which} --name <new name>, --profile <account>, --speed <n>, --drain or --no-drain`);
-  const c = findComputer(await readComputers(), which), added: { email: string; remote: string }[] = [];
-  if (opts.profiles) {
-    const other = (await askComputers()).find(o => o.name === c.name);
-    if (!other?.profiles) throw new Error(`${c.name} doesn't answer, so rech can't see which profiles it lets this computer use. Nothing was changed.`);
-    for (const email of await resolveProfileKeys(opts.profiles)) {
-      const remote = other.profiles.find(sameAccount(email));
-      if (!email.includes("@") || !remote) throw new Error(`${c.name} doesn't let this computer use ${email}. It has: ${other.profiles.join(", ")}. Nothing was changed.`);
-      added.push({ email, remote });
-    }
-  }
-  const name = opts.name === undefined ? undefined : checkComputerName(opts.name.toLowerCase());
-  await updateComputers(file => {
-    const entry = file.computers.find(x => x.id === c.id);
-    if (!entry) throw new Error(`${c.name} was removed meanwhile.`);
-    if (name) {
-      if (file.computers.some(x => x.name === name && x.id !== c.id)) throw new Error(`There is a "${name}" already.`);
-      entry.name = name;
-    }
-    if (speed !== undefined) entry.speed = speed;
-    if (drain !== undefined) entry.drain = drain;
-    entry.accounts = [...entry.accounts.filter(a => !added.some(x => sameAccount(x.email)(a.email))), ...added];
-  });
-  const changes = [...speed === undefined ? [] : [`speed ${speed}`], ...drain === undefined ? [] : [drain ? "no new sessions" : "takes new sessions"]];
-  if (changes.length) { auditComputer("computer-changed", `${name ?? c.name}, ${changes.join(", ")}`); console.log(`${name ?? c.name}: ${changes.join(", ")}${drain ? ", except with --on. Those that are open go on" : ""}`); }
-  if (name) { auditComputer("computer-renamed", `${c.name}, now ${name}`); console.log(`${c.name} is called ${name} now: rech --on ${name} open <url>`); }
-  if (added.length) { auditComputer("computer-account", `${name ?? c.name}, for ${added.map(a => a.email).join(", ")}`); console.log(`Accepted for ${name ?? c.name}: ${added.map(a => a.email).join(", ")}`); }
+  const c = findComputer(await readComputers(), which);
+  const added = opts.profiles ? accountsToAccept(c, await resolveProfileKeys(opts.profiles), (await askComputers()).find(o => o.name === c.name)?.profiles) : [];
+  const change = { name: opts.name, speed, drain }, now = await changeComputer(c, { ...change, accept: added }), said = describeChange(change);
+  if (said) console.log(`${now}: ${said}${drain ? ", except with --on. Those that are open go on" : ""}`);
+  if (opts.name !== undefined) console.log(`${c.name} is called ${now} now: rech --on ${now} open <url>`);
+  if (added.length) console.log(`Accepted for ${now}: ${added.map(a => a.email).join(", ")}`);
   await tellDaemon().catch(() => {});
 }
-
-const auditComputer = (event: string, detail: string) => { appendAudit({ kind: "share", event, detail, by: { kind: "terminal" } }); };
 
 /** An account or a name. The other side may be anybody's, and what it says stands next to the question whether to trust it. */
 const isProfileName = (p: unknown): p is string => typeof p === "string" && p.length <= 100 && /^[\p{L}\p{N}\p{M} ._@+'()-]+$/u.test(p);
 const ownTailnetAddress = async () => (await detectListenChoices()).find(c => c.kind === "tailscale")?.address;
 
-/** `rech computer add -`. The exit code: 2 when it wasn't said that it shall be added. */
-async function computerAdd(fromStdin: boolean, opts: OtherComputerOptions): Promise<number> {
-  const wanted = opts.name === undefined ? undefined : checkComputerName(opts.name.toLowerCase());
-  const before = (await readComputers())?.computers ?? [];
-  if (wanted && before.some(c => c.name === wanted)) throw new Error(`There is a "${wanted}" already. Pick another --name.`);
-  if (!process.stdin.isTTY && !fromStdin) throw new Error("Which link? In a terminal, rech computer add - asks for it. Or pipe it in: pbpaste | rech computer add - --yes");
-  const link = process.stdin.isTTY ? await promptConnectLink() : firstLink(await Bun.stdin.text());
+/** What a link from `rech computer invite` leads to. `name`: what it would be called here. */
+export type ComputerLook = { host: string; name: string; profiles: string[]; accounts: Account[]; runCode: boolean; there: any; parts: { token: string; origin: string }; webrtc: boolean; own?: string };
+
+/** Looks who is at the other end, and refuses what isn't another computer of the same person. Nothing is redeemed or saved. */
+export async function lookAtComputer(link: string, wanted?: string): Promise<ComputerLook> {
+  const before = (await readComputers())?.computers ?? [], chosen = wanted === undefined ? undefined : freeName(wanted, before);
   const parts = shareLinkParts(looksLikeToken(link) ? `${DEFAULT_SIGNAL}#${link}` : link);
   if (!parts) throw new Error("That is not a link from rech computer invite.");
   const newLink = "Make one on the other computer: rech computer invite";
@@ -5910,29 +5878,39 @@ async function computerAdd(fromStdin: boolean, opts: OtherComputerOptions): Prom
   const accounts = mine.flatMap(email => { const remote = theirs.find(sameAccount(email)); return remote ? [{ email, remote }] : []; });
   if (!accounts.length) throw new Error(`"${host}" lets this computer use ${theirs.join(", ") || "no profile"}, and no profile here has the same account (here: ${mine.join(", ") || "none"}). Sessions only go to another computer with the same account. To use that profile anyway, as the only one: rech connect`);
   const base = (host.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+/, "").slice(0, 28).replace(/-+$/, "") || "computer").replace(/^(here|this)$/, "$1-1");
-  let name = wanted ?? base;
-  for (let i = 2; !wanted && before.some(c => c.name === name); i++) name = `${base}-${i}`;
+  let name = chosen ?? base;
+  for (let i = 2; !chosen && before.some(c => c.name === name); i++) name = `${base}-${i}`;
+  return { host, name, profiles: theirs, accounts, runCode: !!there.runCode, there, parts, webrtc, own };
+}
 
+/** Redeems the link and saves the computer. Choosing stays as it was. */
+export async function takeComputer({ host, name, accounts, there, parts, webrtc, own }: ComputerLook, by?: Pick<AuditMeta, "by">): Promise<Computer> {
+  const res = await shareRequest(parts.origin, parts.token, webrtc, "POST", "redeem", { name: hostname().replace(/\.local$/, "") });
+  const redeemed = await res.json().catch(() => ({})) as any;
+  if (!res.ok || !redeemed.token || !redeemed.device?.id) throw new Error(redeemed.error ?? `"${host}" refused this link (HTTP ${res.status}).`);
+  const computer: Computer = { id: randomBytes(6).toString("hex"), name, key: redeemed.token, share: there.share, device: redeemed.device.id, ...(there.machine ? { machine: String(there.machine) } : {}), accounts, routes: await usableRoutes(parts.origin, webrtc, there.routes, own) };
+  await addComputer(computer, by);
+  return computer;
+}
+
+/** `rech computer add -`. The exit code: 2 when it wasn't said that it shall be added. */
+async function computerAdd(fromStdin: boolean, opts: OtherComputerOptions): Promise<number> {
+  const wanted = opts.name === undefined ? undefined : freeName(opts.name, (await readComputers())?.computers ?? []);
+  if (!process.stdin.isTTY && !fromStdin) throw new Error("Which link? In a terminal, rech computer add - asks for it. Or pipe it in: pbpaste | rech computer add - --yes");
+  const link = process.stdin.isTTY ? await promptConnectLink() : firstLink(await Bun.stdin.text());
+  const looked = await lookAtComputer(link, wanted), { host, name, profiles: theirs, accounts } = looked;
   const emails = accounts.map(a => a.email).join(", ");
   console.log(`This link leads to "${host}", with the Chrome profile${theirs.length > 1 ? "s" : ""} ${theirs.join(", ")}. You have ${accounts.length === 1 && theirs.length === 1 ? "the same account" : emails} here${accounts.length < theirs.length ? " too" : ""}.`);
   console.log("Add only a computer of your own: what your sessions open, type and upload goes through it.");
   console.log(`Website sign-ins can differ between the two, even with the same account.`);
-  console.log(`Not possible there: ${there.runCode ? "" : "run-code, "}state-save, state-load, audio, upload --host`);
+  console.log(`Not possible there: ${looked.runCode ? "" : "run-code, "}state-save, state-load, audio, upload --host`);
   for (const w of await uselessHere(name)) console.log(`Note: ${w}`);
   if (!opts.yes) {
     if (!isInteractive()) { console.error("Nothing was added. To add it: the same command with --yes"); return 2; }
     if (!/^y(es)?$/i.test((await askLine(`Add it${name === host.toLowerCase() ? "" : ` as "${name}"`}? [y/N] `))?.trim() ?? "")) { console.log("Nothing was added."); return 2; }
   }
 
-  const res = await shareRequest(parts.origin, parts.token, webrtc, "POST", "redeem", { name: hostname().replace(/\.local$/, "") });
-  const redeemed = await res.json().catch(() => ({})) as any;
-  if (!res.ok || !redeemed.token || !redeemed.device?.id) throw new Error(redeemed.error ?? `"${host}" refused this link (HTTP ${res.status}).`);
-  const computer: Computer = { id: randomBytes(6).toString("hex"), name, key: redeemed.token, share: there.share, device: redeemed.device.id, ...(there.machine ? { machine: String(there.machine) } : {}), accounts, routes: await usableRoutes(parts.origin, webrtc, there.routes, own) };
-  await updateComputers(file => {
-    if (file.computers.some(c => c.name === name)) throw new Error(`There is a "${name}" by now. ${newLink}`);
-    file.computers.push(computer);
-  });
-  auditComputer("computer-added", `${name}, for ${emails}`);
+  const computer = await takeComputer(looked);
   const way = await measure(computer);
   console.log(`Added "${name}"${way ? ` (${way})` : ", but it doesn't answer right now"}, for ${emails}.`);
   console.log(`Use it with: rech --on ${name} open <url>`);

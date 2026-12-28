@@ -6,6 +6,7 @@ import { Shares } from "./views/Shares";
 import { Transports } from "./views/Transports";
 import { Profiles } from "./views/Profiles";
 import { Sessions } from "./views/Sessions";
+import { Computers } from "./views/Computers";
 import { Control } from "./views/Control";
 import { Admin } from "./views/Admin";
 import { Audit } from "./views/Audit";
@@ -17,6 +18,7 @@ const TABS = [
   { id: "transports", label: "Transports" },
   { id: "profiles", label: "Profiles" },
   { id: "sessions", label: "Sessions" },
+  { id: "computers", label: "Computers" },
   { id: "control", label: "Remote control" },
   { id: "audit", label: "Audit" },
   { id: "admin", label: "Admin access" },
@@ -103,6 +105,7 @@ function Panel({ switcher, failure, onState }: { switcher?: ReactNode; failure: 
           : shown === "transports" ? <Transports state={state} refresh={refresh} notify={notify} />
           : shown === "profiles" ? <Profiles state={state} refresh={refresh} notify={notify} />
           : shown === "sessions" ? <Sessions state={state} refresh={refresh} notify={notify} />
+          : shown === "computers" ? <Computers state={state} refresh={refresh} notify={notify} go={go} />
           : shown === "admin" ? <Admin state={state} refresh={refresh} notify={notify} />
           : shown === "audit" ? <Audit state={state} refresh={refresh} notify={notify} go={go} focus={focus?.tab === "audit" ? focus.id : null} />
           : <Control state={state} refresh={refresh} notify={notify} />

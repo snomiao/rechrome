@@ -205,3 +205,12 @@ tr.dim td { opacity: .65; }
   .devices td.actions { white-space: normal; }
   .devices td.actions > * { margin: 2px 0 2px 6px; }
 }
+
+.problem { margin: 0; color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
+.note { margin: 0 0 12px; font-size: 13px; overflow-wrap: anywhere; }
+.plain-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.start { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-bottom: 12px; }
+.start .card { display: grid; gap: 10px; align-content: space-between; justify-items: start; }
+.start p { margin: 0; }
+.fine { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 12px; }
+.card .output { margin: 0; }

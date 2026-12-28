@@ -306,7 +306,7 @@ test("the settings page: an admin key sees no button that the daemon would refus
 test("the settings page: a computer's link comes with the command line's advice, and renewing gives it no end", () => {
   const share = { label: "computer", profiles: ["qa"], via: ["l"], computer: true, runCode: false } as any;
   const panel = (s: any) => renderToStaticMarkup(createElement(LinksPanel, { title: "x", links: [{ via: "l", link: "https://a.test/#x" }], onClose: () => {}, hint: computerHint(s) }));
-  expect(panel(share)).toContain("everything in the Chrome profile qa. It works for one computer. There, run <code>rech connect</code>, then paste the link.");
+  expect(panel(share)).toContain("everything in the Chrome profile qa. It works for one computer. There, open Computers in the settings window, or run <code>rech computer add -</code>, and paste the link.");
   expect(panel(share)).not.toContain("opens it");
   expect(panel({ ...share, runCode: true })).toContain("any program on this computer");
   for (const other of [undefined, { ...share, computer: false }]) expect(panel(other)).toContain("opens it");
