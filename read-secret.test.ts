@@ -22,6 +22,18 @@ test("the read code checks the host before reading, and never embeds a value", (
   expect(code).toContain("app\\\\.slack\\\\.com");
 });
 
+test("for a share, the field is a website's, whatever the domain says", async () => {
+  const id = "m".repeat(32);
+  const read = (protocol: string, websitesOnly: boolean) => {
+    const field = { tagName: "INPUT", value: "VALUE", ownerDocument: { location: { hostname: id, protocol } } };
+    const el = { evaluate: async (f: any) => f(field), dispose: async () => {} };
+    return (0, eval)(`(${buildReadCode("e1", [id], websitesOnly)})`)({ locator: () => ({ elementHandle: async () => el }) }).then((r: string) => JSON.parse(r).value, (e: Error) => e.message);
+  };
+  expect(await read("https:", true)).toBe("VALUE");
+  expect(await read("chrome-extension:", true)).toContain("read-secret refused");
+  expect(await read("chrome-extension:", false)).toBe("VALUE"); // this computer's own link
+});
+
 const listener = { name: "team", host: "127.0.0.1", port: 1, key: "k", profiles: ["qa"] };
 const body = (args: string[]) => ({ args, identity: { key: "k", profile: "qa" } });
 
