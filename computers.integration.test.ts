@@ -39,7 +39,7 @@ if (cmd === "open") {
     for (let i = 0; i < 200 && !existsSync(sock); i++) await Bun.sleep(20);
   }
 } else if (!existsSync(sock)) { console.error("The browser '" + session + "' is not open, please run open first"); process.exit(1); }
-if (file) { writeFileSync(file, readFileSync(join(root, file.endsWith(".png") ? "shot.png" : "page.txt"))); console.log("[Result](" + file + ")"); }
+if (file) { writeFileSync(file, readFileSync(join(root, file.endsWith(".png") ? "shot.png" : "page.txt"))); console.log("- [Result](./" + file + ")"); }
 if (cmd === "snapshot") console.log(readFileSync(join(root, "page.txt"), "utf8"));
 if (cmd === "tab-list") console.log("### Result\n- 0: (current) [Example](https://example.com/)");
 console.log("did " + cmd);
