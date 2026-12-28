@@ -290,7 +290,7 @@ An AI agent with a real browser (ChatGPT agent mode, ChatGPT Atlas, Claude in Ch
    ```bash
    rech share you@example.com --webrtc --name agent --expires 2h
    ```
-2. Paste the `https://rechrome.pages.dev/share/#rech1_invite_…` link into the agent's chat with the task. The page explains itself: the agent presses **Connect**, which redeems the invite as a device named like `web: Chrome on Linux`, then opens addresses, reads the page as text (URL, title, the elements with refs like `e12`, a screenshot), clicks, fills, types, presses keys, answers dialogs and switches tabs. It can do what any device of the share can, through the share's own `/run`: no `eval`, no files from your disk, and the share's flags still apply.
+2. Paste the `https://rechrome.pages.dev/share/#rech1_invite_…` link into the agent's chat with the task. The page explains itself: the agent presses **Connect**, which redeems the invite as a device named like `web: Chrome on Linux`, then opens addresses, reads the page as text (URL, title, the elements with refs like `e12`, a screenshot), clicks, fills, types, presses keys, answers dialogs and switches tabs. It uses the share's own `/run` and offers fewer commands than `rech` has on a share (no scrolling by `mousewheel`, for example): no `eval`, no files from your disk, and the share's flags still apply.
 3. Watch it: its tabs open in your Chrome, `rech session ls` lists its session, and the [Audit](#audit) tab of the settings (`rech ui`) shows each command it ran, as that device.
 4. Take it back: `rech share revoke agent`, or `rech share devices agent --rm <device>` for that browser only. The page loses its connection at once.
 

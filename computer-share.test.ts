@@ -109,9 +109,9 @@ test("a computer share is held to its profiles; other shares allow what they did
   expect(() => authorizeProfileCommand(listener, host, rights)).toThrow("Without --host");
   expect(authorizeProfileCommand(listener, host).args).toEqual(["upload"]); // for a guest, the listener's folders decide
 
-  // The list of a share for somebody else, as it was.
-  const GUEST = ["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "focus", "snapshot", "screenshot", "click", "dblclick", "fill", "type", "paste", "press", "hover", "select", "check", "uncheck", "go-back", "go-forward", "reload", "resize", "close", "fill-secret", "console", "dialog-accept", "dialog-dismiss", "record"];
-  const words: Record<string, string[]> = { fill: ["e1", "x"], type: ["x"], paste: ["x"] };
+  // The whole list of a share for somebody else.
+  const GUEST = ["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "focus", "snapshot", "screenshot", "click", "dblclick", "fill", "type", "paste", "press", "hover", "mousemove", "mousewheel", "select", "check", "uncheck", "go-back", "go-forward", "reload", "resize", "close", "fill-secret", "console", "dialog-accept", "dialog-dismiss", "record"];
+  const words: Record<string, string[]> = { fill: ["e1", "x"], type: ["x"], paste: ["x"], mousemove: ["0", "1"], mousewheel: ["0", "1"] };
   const allowed = [...KNOWN_COMMANDS].filter(c => { try { authorizeProfileCommand(listener, body([c, ...words[c] ?? []])); return true; } catch { return false; } });
   expect(allowed.sort()).toEqual(GUEST.sort());
   for (const args of [["type", "--submit", "x"], ["snapshot", "--filename=a.yml"], ["open", "--headed"], ["tab-list", "--json"]])

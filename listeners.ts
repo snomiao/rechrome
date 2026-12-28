@@ -216,7 +216,7 @@ export function authorizeProfileCommand(listener: Listener, body: any, computer?
   const [command] = split.args;
   if (needsNumbers(command!)) {
     const wire = pointerWire(split.args);
-    if (!wire) throw new Error(`${command} takes two numbers and nothing else, such as: rech ${command === "mousewheel" ? "mousewheel 0 -300" : "mousemove 200 150"}`);
+    if (!wire) throw new Error(`${command} takes two plain numbers from -1000000 to 1000000 and nothing else, such as: rech ${command === "mousewheel" ? "mousewheel 0 -300" : "mousemove 200 150"} (no -- needed)`);
     args = wire;
   } else {
     try { args = scopedWire(split.args); }

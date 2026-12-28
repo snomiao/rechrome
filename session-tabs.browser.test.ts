@@ -1332,6 +1332,45 @@ test.skipIf(!enabled).each(["a guest's share", "a listener's own link"])("%s wor
   await fine("close");
 }, 240_000);
 
+test.skipIf(!enabled).each(["a guest's share", "a listener's own link"])("%s scrolls and moves the pointer in its own tab, also by numbers below 0", async who => {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  // `ready`: Chrome may drop what comes before a page's first frame.
+  const large = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(`<!doctype html><body style="margin:0;width:5000px;height:5000px">
+    <div style="position:fixed;left:50px;top:50px;width:300px;height:200px;background:silver" onmousemove="pointer = [event.clientX, event.clientY]"></div>
+    <script>var pointer = null, ready = false; requestAnimationFrame(() => requestAnimationFrame(() => ready = true));</script>`, { headers: { "Content-Type": "text/html" } }) });
+  cleanups.push(() => large.stop(true));
+  const url = (path: string) => `http://127.0.0.1:${large.port}${path}`;
+  const browser = await startBrowser(root), shares: ShareConfig = { version: 1, shares: [] };
+  const device = redeemInvite(shares, createShare(shares, { label: "guest", profiles: ["qa"], via: ["qa"] }).id, "desk");
+  await mkdir(join(root, ".rechrome"), { recursive: true });
+  await writeFile(join(root, ".rechrome", "shares.json"), JSON.stringify(shares));
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all" });
+  explain = async () => h.daemonLog().slice(-3000);
+  const guest = clientOf(root, browser)(who === "a guest's share" ? device : { key: h.key });
+  const fine = async (...args: string[]) => expect({ args, ...await guest(...args) }).toMatchObject({ args, status: 0 });
+  // Neither may use `eval` here, so the test itself looks into the pages.
+  const state = async (page: Target) => JSON.parse((await cdp(page, "Runtime.evaluate", { expression: "JSON.stringify({ ready, x: Math.round(scrollX), y: Math.round(scrollY), pointer })" })).result.value) as { ready: boolean; x: number; y: number; pointer: number[] | null };
+
+  const users = await browser.load(url("/users"));
+  await fine("open", url("/mine"));
+  const mine = (await browser.page(url("/mine")))!;
+  await until("the first frame", async () => (await state(mine)).ready);
+  for (const [dx, dy, x, y] of [[0, 600, 0, 600], [0, -200, 0, 400], [500, 0, 500, 400], [-300, 0, 200, 400], [-50, -100, 150, 300]] as const) {
+    await fine("mousewheel", String(dx), String(dy));
+    let now = await state(mine);
+    await until(`mousewheel ${dx} ${dy} to scroll to ${x}, ${y}`, async () => { now = await state(mine); return now.x === x && now.y === y; })
+      .catch(error => { throw new Error(`the page is at ${now.x}, ${now.y}: ${error.message}`); });
+  }
+  await fine("mousemove", "200", "150");
+  await until("the pointer over the element", async () => (await state(mine)).pointer?.join() === "200,150");
+  expect(await state(mine)).toMatchObject({ x: 150, y: 300 });
+  expect(await state(users)).toMatchObject({ x: 0, y: 0, pointer: null });
+  await fine("close");
+  await until("the session's tab is gone", async () => !await browser.page(url("/mine")));
+  expect(await browser.page(url("/users"))).toBeDefined();
+}, 120_000);
+
 test.skipIf(!enabled)("a session on another computer of yours: by name, then because rech chose it", async () => {
   const [deskRoot, lapRoot] = await Promise.all([1, 2].map(() => mkdtemp("/tmp/rtl-"))) as [string, string];
   cleanups.push(() => Promise.all([deskRoot, lapRoot].map(root => rm(root, { recursive: true, force: true }))));

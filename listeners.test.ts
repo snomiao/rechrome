@@ -51,9 +51,9 @@ test("scrolling and moving the pointer: two numbers, also below 0, and nothing e
   expect(wire("mousewheel", "--", "0", "-300")).toEqual(["mousewheel", "--", "0", "-300"]);
   expect(wire("-s=a", "mousemove", "10", "-5")).toEqual(["-s=a", "mousemove", "--", "10", "-5"]);
   for (const command of ["mousewheel", "mousemove"]) for (const args of [[], ["0"], ["0", "1", "2"], ["0", "x"], ["", "1"], ["0", "NaN"], ["0", "-Infinity"], ["0", "1e9"], ["0", "0x10"], ["0", "9999999"], ["0", " 1"], ["-", "1"],
-    ["--dy=-100"], ["0", "--evil"], ["0", "-100", "--raw"], ["0", "--", "-100"], ["--", "0", "--config=x"], ["-s=other", "0"]])
-    expect(() => wire(command, ...args)).toThrow(`${command} takes two numbers`);
-  for (const args of [["mousedown"], ["mouseup"], ["drag", "e1", "e2"], ["eval", "1"]]) expect(() => wire(...args)).toThrow();
+    ["--dy=-100"], ["0", "--evil"], ["0", "-100", "--raw"], ["--raw", "0", "-100"], ["0", "-1e3"], ["0", "--", "-100"], ["--", "0", "--config=x"], ["-s=other", "0"]])
+    expect(() => wire(command, ...args)).toThrow(`${command} takes two plain numbers from -1000000 to 1000000 and nothing else`);
+  for (const args of [["mousedown"], ["mouseup"], ["drag", "e1", "e2"], ["eval", "1"], ["--raw", "mousewheel", "0", "-300"]]) expect(() => wire(...args)).toThrow();
   const other = { ...request(["mousewheel", "0", "-300"]), identity: { key: "/worktree", profile: "personal" } };
   expect(() => authorizeProfileCommand(listener, other)).toThrow("Profile is not allowed");
   expect(() => authorizeProfileCommand(listener, { ...request(["mousewheel", "0", "1"]), upload: { name: "a" } })).toThrow("Unexpected upload payload");

@@ -1899,7 +1899,7 @@ export async function serve() {
       let editor;
       try { editor = parseEditor(parsed.args); }
       catch { return Response.json({status:1,stdout:"",stderr:"Invalid editor arguments. Use -- before literal text.\n"}, {status:400}); }
-      const command = commandFirst(parsed.args), filteredArgs = editor ? editorWire(editor) : pointerWire(command) ?? command;
+      const command = commandFirst(parsed.args), filteredArgs = editor ? editorWire(editor) : pointerWire(command, !scoped) ?? command;
       const namespacedSession = namedSession(sessionId, clientSession);
       rec.session = namespacedSession;
       rec.profile = scopedProfile ?? rec.profile ?? clientEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;

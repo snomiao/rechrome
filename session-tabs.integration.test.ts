@@ -384,6 +384,26 @@ test("options in front of the command change nothing: close closes, open reuses,
   expect(h.audit() + h.daemonLog()).not.toContain("do-not-log-this");
 }, 60_000);
 
+test("the computer's own link: a number below 0 reaches the CLI behind a --, also with --raw or --json", async () => {
+  const h = await startHost({}, { profiles: "*" });
+  await h.rech("open", "https://a.test");
+  for (const [args, params] of [
+    [["mousewheel", "0", "-300"], ["--", "0", "-300"]],
+    [["mousemove", "-5", "10"], ["--", "-5", "10"]],
+    [["mousewheel", "0", "300"], ["0", "300"]],
+    [["--raw", "mousewheel", "0", "-300"], ["--raw", "--", "0", "-300"]],
+    [["mousewheel", "0", "-300", "--json"], ["--json", "--", "0", "-300"]],
+    [["mousewheel", "--raw", "--", "0", "-300"], ["--raw", "--", "0", "-300"]],
+    // Not what these two take: as written, and the CLI explains it.
+    [["mousewheel", "--", "0", "1", "--raw"], ["--", "0", "1", "--raw"]],
+    [["mousewheel", "0", "-300", "--bogus"], ["0", "-300", "--bogus"]],
+  ] as const) {
+    await h.rech(...args);
+    const { cmd, params: got } = h.cli().at(-1)!;
+    expect([args, cmd, got]).toEqual([args, args.find(a => a.startsWith("mouse")), params]);
+  }
+}, 60_000);
+
 test("a live session that answers slowly is not started again by `open` (#184)", async () => {
   const h = await startHost({}, { modern: true, profiles: "*" });
   await h.rech("-s=busy", "open", "https://a.test");

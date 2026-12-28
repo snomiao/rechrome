@@ -441,8 +441,8 @@ test("a snapshot file comes at once while other sessions work, unless one of the
 
 test("a number below 0 reaches the session as a number, by both ways", async () => {
   const mine = await session("0123abcd-wheel");
-  for (const [args, params] of [[["mousewheel", "0", "-300"], ["0", "-300"]], [["mousewheel", "-50", "12.5"], ["-50", "12.5"]], [["mousemove", "10", "-5"], ["10", "-5"]]] as const) {
-    const wire = pointerWire(args)!;
+  for (const [args, params] of [[["mousewheel", "0", "-300"], ["0", "-300"]], [["mousewheel", "-50", "12.5"], ["-50", "12.5"]], [["mousemove", "10", "-5"], ["10", "-5"]], [["mousewheel", "--raw", "0", "-300"], ["0", "-300"]]] as const) {
+    const wire = pointerWire(args, true)!;
     expect((await mine.cli([mine.s, ...wire])).sent.map(p => p.args._.map(String))).toEqual([[args[0], ...params]]);
     expect((await mine.daemon([mine.s, ...wire]))!.sent.map((p: any) => p.args._.map(String))).toEqual([[args[0], ...params]]);
   }
