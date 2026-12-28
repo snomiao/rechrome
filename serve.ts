@@ -7,6 +7,7 @@ import { EVAL_GUARD, errorOf, guardEval, guardPage, onlyOnWebsite, takeTurn, typ
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
+import { LoadMeter, tellLoad, type Load } from "./computer-load.ts";
 import { Computers, RETRY_CLOSE_MS, Ways, deviceKey, hasComputers, isTailnet, namedSession, readOn, sessionIdOf, type Here, type Route, type SessionState } from "./computers.ts";
 import { appendAudit, auditArgs, maskAddresses, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
@@ -1140,6 +1141,14 @@ export async function serve() {
    * again (`isBridgeTimeout` in rechrome.ts), which is not somebody closing the session.
    */
   const unansweredOpens = new Map<string, number>();
+  /** How the last `open` in a profile went, by its extension's token: `ok`, or Chrome's extension didn't answer. */
+  const lastOpens = new Map<string, { ok: boolean; at: number }>();
+  /** Whether a session can probably open in this profile. After an `open` without an answer, time alone doesn't cure that. */
+  const isReady = (token: string | undefined): boolean => {
+    const last = token ? lastOpens.get(token) : undefined;
+    if (!token) return false;
+    return last && !last.ok ? (links?.status(token)?.since ?? 0) > last.at : !!last || !!links?.status(token) || !!links?.known(token);
+  };
   const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB");
   /** Its tabs may still be open: nobody closed them, and Chrome is still running. */
   const wasLost = (end: SessionEnd | undefined) => end?.cause === "extension-gone" || end?.cause === "process-gone";
@@ -1258,23 +1267,45 @@ export async function serve() {
     const end = endedSessions.get(session);
     return end && wasLost(end) && !end.closed && Date.now() < end.at + (end.graceMs ?? 0) ? "waiting" : "none";
   };
+  // How busy this computer is (computer-load.ts). RECH_TEST_LOAD: a file with other figures, for the tests.
+  const meter = new LoadMeter({ log });
+  const ownLoad = (): Load | undefined => {
+    const file = process.env.RECH_TEST_LOAD;
+    if (!file) return meter.load;
+    try { return { ...JSON.parse(readFileSync(file, "utf8")), at: Date.now() }; } catch { return undefined; }
+  };
+  /** Measured only while rech chooses here, or while another computer of the owner's may ask. */
+  const measureIfNeeded = () => {
+    const isAsked = shares.shares.some(s => s.computer && s.devices.length > 0 && !shareProblem(s, Date.now()));
+    const isNeeded = !!computers?.isOn || isAsked;
+    if (isNeeded !== meter.isOn) log(isNeeded ? "measures how busy this computer is" : "no longer measures how busy this computer is");
+    if (isNeeded) meter.start(); else meter.stop();
+  };
+  const accountOf = async (body: any): Promise<string> => {
+    const registry = await readTokenRegistry(), keys = canonicalProfileKeys(registry), wanted = body.identity?.profile ?? body.env?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
+    if (!wanted && keys.length === 1) return keys[0]!;
+    const names = Object.fromEntries(Object.entries(await readChromeProfileCache().catch(() => null) ?? {}).flatMap(([dir, info]) => info.name ? [[dir, info.name]] : []));
+    try { return resolveAllowedProfile(wanted, keys, registry, names); }
+    catch { throw new Error(`${wanted ? `"${wanted}" is not a registered profile` : "Which profile? Put --profile <name> in front"}. Registered here: ${keys.join(", ") || "none"}`); }
+  };
   // The owner's other computers (computers.ts). Undefined without ~/.rechrome/computers.json: then nothing of it runs.
   let computers: Computers | undefined;
   const reloadComputers = () => {
     if (!computers && !hasComputers()) return;
     computers ??= new Computers({
       dir: RECH_DIR, me: versionFields(ownVersion), way: new Ways(log, versionFields(ownVersion)), now: Date.now, sleep: Bun.sleep, log, here: stateOf,
-      account: async body => {
-        const registry = await readTokenRegistry(), keys = canonicalProfileKeys(registry), wanted = body.identity?.profile ?? body.env?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
-        if (!wanted && keys.length === 1) return keys[0]!;
-        const names = Object.fromEntries(Object.entries(await readChromeProfileCache().catch(() => null) ?? {}).flatMap(([dir, info]) => info.name ? [[dir, info.name]] : []));
-        try { return resolveAllowedProfile(wanted, keys, registry, names); }
-        catch { throw new Error(`${wanted ? `"${wanted}" is not a registered profile` : "Which profile? Put --profile <name> in front"}. Registered here: ${keys.join(", ") || "none"}`); }
+      account: accountOf,
+      onlyHere: async body => {
+        const entry = (await readTokenRegistry())[await accountOf(body)], token = body.env?.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+        if (entry?.userDataDir || entry?.loadExtension) return "its profile is a managed one";
+        if (token && token !== entry?.token) return "it comes with another extension token than the registered one";
       },
+      load: ownLoad, count: () => liveSessions().size,
       mask: text => maskPasswordLines(secretMasker.mask(text)),
       isSecret: value => { secretMasker.add(value, Infinity); },
     });
     if (!computers.reload()) { computers.close(); computers = undefined; return; }
+    if (computers.isOn) measureIfNeeded();
     void computers.check();
   };
   reloadComputers(); // before the first command: it may be for a session on another one
@@ -1514,16 +1545,28 @@ export async function serve() {
         const asked = reqUrl.searchParams.getAll("session").slice(0, 50);
         const isOwn = (session: string) => (sessionOwners.get(session)?.owner || owner) === owner; // unknown after a crash
         const states = await Promise.all(asked.map(async s => [s, isOwn(s) ? await stateOf(s) : "none"]));
-        return Response.json({ profiles: cred.share.profiles, sessions: Object.fromEntries(states), ...versionFields(ownVersion) });
+        // How busy this computer is, for one that chooses among its computers (computer-load.ts).
+        const figures = async () => {
+          const registry = await readTokenRegistry(), load = ownLoad();
+          return {
+            ...(load ? tellLoad(load, Date.now()) : {}), ready: cred.share.profiles.filter(p => isReady(registry[p]?.token)), allows: cred.share.runCode ? ["run-code"] : [],
+            open: liveSessions().size, accepting: !isEnding,
+          };
+        };
+        return Response.json({ profiles: cred.share.profiles, sessions: Object.fromEntries(states), ...(reqUrl.searchParams.has("figures") ? await figures() : {}), ...versionFields(ownVersion) });
       }
 
       // `rech computer`, for this computer's own commands.
-      if (reqUrl.pathname === "/computers" || reqUrl.pathname === "/computers/close" && req.method === "POST") {
+      if (reqUrl.pathname === "/computers" || ["/computers/close", "/computers/why"].includes(reqUrl.pathname) && req.method === "POST") {
         if (cred || !canManage(listener)) return new Response("rech server: nothing at this path\n", { status: 404 });
         const denied = authCheck(req, key);
         if (denied) return denied;
         reloadComputers();
-        if (reqUrl.pathname === "/computers") return Response.json({ computers: reqUrl.searchParams.has("quick") ? [] : await computers?.list() ?? [], ...versionFields(ownVersion) });
+        if (reqUrl.pathname === "/computers") return Response.json({ computers: reqUrl.searchParams.has("quick") ? [] : await computers?.list() ?? [], choosing: computers?.choosing ?? { enabled: false }, ...versionFields(ownVersion) });
+        if (reqUrl.pathname === "/computers/why") {
+          const body = await req.json().catch(() => ({})) as any, id = sessionIdOf(String(body.identity?.key ?? ""), body.identity?.profile);
+          return Response.json({ lines: await computers?.why({ session: id, name: "", args: Array.isArray(body.args) ? body.args.map(String) : [], body, label: "", labelThere: "", arrived: Date.now(), leaves: () => {} }) ?? [], ...versionFields(ownVersion) });
+        }
         const { name } = await req.json().catch(() => ({})) as { name?: unknown };
         return Response.json({ left: await computers?.closeAll(String(name)) ?? 0 });
       }
@@ -1702,6 +1745,7 @@ export async function serve() {
       let guardedArgs: string[] = [], guardedFolder = "";
       let sessionEnded = false; // a `close`: don't track the session after it
       let placedHere: Here | undefined; // with other computers: this one was chosen
+      let isOpened = false; // by an `open`
       // Typed text never reaches the log or the audit trail, even inside an error message, nor does what an address holds.
       const maskTyped = (text: string) => maskAddresses(typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text));
       // What a share's command answers, unless its tab was on another page than a website: then only why not.
@@ -2386,6 +2430,9 @@ export async function serve() {
       const relayAlive = !!closedTabs?.total || provesRelayAlive({ stdout, stderr });
       if (isOpenCmd && status !== 0 && /Extension connection timeout/i.test(rawOutput)) unansweredOpens.set(namespacedSession, Date.now());
       else unansweredOpens.delete(namespacedSession);
+      isOpened = isOpenCmd && status === 0;
+      if (isOpenCmd && extensionMode && (status === 0 || unansweredOpens.has(namespacedSession)))
+        lastOpens.set(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN!, { ok: status === 0, at: Date.now() });
       if (closedTabs?.total) {
         // Closing its last tab already ended the session, so the CLI found it gone.
         const json = filteredArgs.includes("--json") ? parseJsonObject(stdout) : undefined;
@@ -2576,7 +2623,7 @@ export async function serve() {
         throw error;
       } finally {
         runsInFlight.delete(running); runDone();
-        placedHere?.done(unansweredOpens.has(rec.session!));
+        placedHere?.done(unansweredOpens.has(rec.session!), isOpened);
         endTurn?.();
         if (busySession) {
           const n = (sessionBusy.get(busySession) ?? 1) - 1;
@@ -2612,13 +2659,15 @@ export async function serve() {
   };
   /** Write a command's audit entry from its answer: ok, error (with the first line of why) or refused. */
   const recordRun = async (rec: NewAuditEntry, res: Response, started: number, maskTyped: (text: string) => string) => {
-    const reply = await res.clone().json().catch(() => null) as { status?: number; stdout?: string; stderr?: string; error?: string; files?: string[] } | null;
+    const reply = await res.clone().json().catch(() => null) as { status?: number; stdout?: string; stderr?: string; error?: string; files?: string[]; computer?: string } | null;
     const failed = reply?.status !== 0 || /^### Error\b/m.test(reply?.stdout ?? "");
     const result = rec.result ?? (res.status === 401 || res.status === 403 ? "refused" : failed ? "error" : "ok");
     // Some failures come back on stdout only ("The browser '…' is not open"): use its first line,
     // but never from a ### section (they echo the code that ran, typed text included).
     const plain = (reply?.stdout ?? "").trimStart();
-    const why = result === "ok" ? undefined : whyOf(`${reply?.error ?? ""}\n${reply?.stderr ?? ""}\n${/^### Error\b/m.test(reply?.stdout ?? "") ? reply!.stdout!.slice(reply!.stdout!.search(/^### Error\b/m)) : ""}`)
+    // What another computer said stands behind this one's own lines (`told` in computers.ts).
+    const stderr = (reply?.stderr ?? "").replace(reply?.computer ? new RegExp(`^[^]*?^\\[rech\\] on ${reply.computer}:?\n`, "m") : "", "");
+    const why = result === "ok" ? undefined : whyOf(`${reply?.error ?? ""}\n${stderr}\n${/^### Error\b/m.test(reply?.stdout ?? "") ? reply!.stdout!.slice(reply!.stdout!.search(/^### Error\b/m)) : ""}`)
       ?? (plain && !plain.startsWith("###") ? whyOf(plain.split("\n")[0]!) : undefined);
     const files = reply?.files?.map(f => f.split("/").pop()!).filter(Boolean);
     audit({ ...rec, result, ...(why ? { reason: maskTyped(why) } : {}), ...(files?.length ? { files } : {}), ms: Date.now() - started });
@@ -2767,13 +2816,15 @@ export async function serve() {
     // instead of crash-looping on EADDRINUSE. The normal path binds a clean, exclusive socket.
     reusePort,
     tls,
+    // Another computer of the owner's asks every 30 s how busy this one is. With Bun's 10 s it would have to connect anew
+    // each time, and count as further away than it is.
+    idleTimeout: 120,
     error(err) {
       log(`unhandled error: ${err.message}`);
       return Response.json({ status: 1, stdout: "", stderr: err.message }, { status: 500 });
     },
     async fetch(req, server) {
-      // Bun's default idle limit is 10 s. Bun 1.4 does not apply it to a POST with a body, but don't
-      // rely on that: a /run can take longer (`record --seconds 60`, a slow page). Allow it longer
+      // Bun 1.4 does not apply the idle limit to a POST with a body, but don't rely on that: a /run can take longer (`record --seconds 60`, a slow page). Allow it longer
       // than the client waits (70 s + a recording's length). A text file may wait for commands in flight.
       if (req.method === "POST" || req.url.includes("/files/")) server.timeout(req, RUN_IDLE_SECONDS);
       const listener = policies.get(listenerAddress(initial));
@@ -2929,6 +2980,7 @@ export async function serve() {
     try { await reloadAdmin(); adminError = ""; }
     catch (error) { if (String(error) !== adminError) log(`admin.json reload rejected; previous admin access retained: ${error}`); adminError = String(error); }
     try { reloadComputers(); } catch (error) { log(`computers: ${error instanceof Error ? error.message : error}`); }
+    measureIfNeeded();
     try { await reload(); lastError = ""; }
     catch (error) {
       const message = String(error);

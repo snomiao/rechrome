@@ -208,6 +208,7 @@ for (const flag of ["--fg", "--background"])
 for (const on of [["--on", "desk"], ["--on=desk"], ["--on", "here"]])
   back(`args: ${on.join(" ")}`, "another computer is the JavaScript's", [...on, "open", "example.org"]);
 back("args: RECH_ON", "another computer is the JavaScript's", ["open", "example.org"], { env: { RECH_ON: "desk" } });
+back("url: computers.json", "the JavaScript says whether another computer may be chosen", ["open", "example.org"], { setup: ["mkdir -p <HOME>/.rechrome && printf '{\"version\":1,\"computers\":[]}' > <HOME>/.rechrome/computers.json"] });
 back("args: computers", "rech's own commands are not ported", ["computers"]);
 back("args: RECH_BACKGROUND", "a tab in front is the JavaScript's", ["open", "example.org"], { env: { RECH_BACKGROUND: "0" } });
 

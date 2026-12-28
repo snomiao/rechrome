@@ -239,6 +239,37 @@ rech computer                             # which there are, and whether they an
 - **`rech computer rm desk`** forgets it here. `rech share revoke computer-desk` over there ends the access.
 - It works in one direction. For the other one, make a link on this computer too.
 
+#### Let rech choose the quicker computer
+
+Off, until you turn it on. Do that on the computer where commands are typed, once for all projects there:
+
+```bash
+rech computer on                          # and: rech computer off
+rech computer why https://example.com     # which one a new session would get now, with the numbers
+```
+
+From then on, rech chooses a computer for each **new session that a program opens** (an agent, a script), and says so when that isn't the usual one:
+
+```
+[rech] this session runs on desk: about 105 ms per command there, 333 ms here (CPU 85 %)
+```
+
+- **How it chooses:** by the way there and back, the CPU and the free memory. A project goes back to its last computer unless another takes less than 0.7 of the time. Usually, not always: websites can be signed in differently on the two. To keep a project in one place, put `RECH_ON=here` or `RECH_ON=desk` in its `.rechrome/.env.local`.
+- **What always opens here:** what a person opens in a terminal (except with `--bg`), an `open` without an address, `localhost` and addresses of your network, logins that return to `localhost` or to an app, `--config` and other options that name this computer's files or browsers, and everything with a `RECHROME_URL` that is exported in the shell.
+- **Which computers it uses:** those that answer, where the account was accepted, and where a session has opened in it since its rechrome was started (with a new extension, that is remembered). `rech computer` says why one is left out. For a new one, start with `rech --on desk open <url>` once.
+- **When a computer is away**, a new session goes to the next one. One that is open there never moves.
+- **When something isn't allowed there**, such as `run-code`, it fails once, and the project's next sessions open where it works: for 30 days without use, or until you open one there with `--on desk`. An option that only has to be written differently (`--filename /tmp/x.png`) isn't remembered.
+
+| Command | Effect |
+|---|---|
+| `rech computer set desk --drain` | No new sessions there, except with `--on`; `--no-drain` ends that |
+| `rech computer set desk --speed 2` | Counts as twice as fast as measured: its 100 ms are 50, so it gets nearly every new session while it is idle. `set here --speed 2` is for this computer |
+| `rech computer policy <name>` | `least_time` (as above), or as in Caddy: `first` (in the order of the file), `least_conn`, `random`, `round_robin` |
+
+The settings are in `~/.rechrome/computers.json`, most with Caddy's names and with times such as `"5s"`: `lb_retries` (2), `lb_try_duration` (5s), `dial_timeout` (3s), `health_interval` (30s), `health_timeout` (5s), `fail_duration` (30s), `max_fails` (1).
+
+#### Without a daemon, and what the access allows
+
 A computer without a rechrome daemon of its own can use the link with `rech connect` instead. Then all its commands go to the other one.
 
 About the access itself:

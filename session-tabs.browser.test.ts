@@ -14,6 +14,7 @@ import { spawn } from "child_process";
 import { randomBytes } from "crypto";
 import { basename, join } from "path";
 import { ExtensionLinks } from "./extension-link.ts";
+import { startSignalRelay } from "./signal-relay.ts";
 import { bearerOf } from "./secret.ts";
 import { createShare, redeemInvite, type ShareConfig } from "./shares.ts";
 import { provisionExtensionToken } from "./rechrome.ts";
@@ -56,7 +57,7 @@ function willForget(profile: string): boolean {
  * `before`: the same browser, started again: with the tabs that it had, or with another `profile`, which has none.
  * `change`: what is different about its extension. `headed`: with windows. Only then a second start of Chrome reaches the browser that is running.
  */
-async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false, dist = join(root, "extension"), change = () => {} }: { profile?: string; headed?: boolean; dist?: string; change?: (dist: string) => void } = {}) {
+async function startBrowser(root: string, before?: { token: string }, { profile = "qa", headed = false, dist = join(root, "extension"), change = () => {}, args = [] }: { args?: string[]; profile?: string; headed?: boolean; dist?: string; change?: (dist: string) => void } = {}) {
   const { chromium } = await import(PW);
   const bin: string = process.env.RECH_TEST_CHROME || chromium.executablePath();
   if (!existsSync(bin)) throw new Error(`no Chromium at ${bin}: bunx playwright install chromium`);
@@ -75,7 +76,7 @@ async function startBrowser(root: string, before?: { token: string }, { profile 
     ...(headed ? [] : ["--headless=new"]), ...(process.platform === "linux" ? ["--no-sandbox"] : [])];
   const proc = spawn(bin, [
     ...command.slice(1), `--profile-directory=${profile}`,
-    "--enable-unsafe-extension-debugging", "--remote-debugging-pipe", "--disable-field-trial-config", "--remote-debugging-port=0",
+    "--enable-unsafe-extension-debugging", "--remote-debugging-pipe", "--disable-field-trial-config", "--remote-debugging-port=0", ...args,
     ...(before && willForget(join(userDataDir, "qa")) ? [`--load-extension=${dist}`] : []),
     before && profile === "qa" ? "--restore-last-session" : "about:blank#unrelated",
   ], { detached: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
@@ -145,8 +146,8 @@ async function namesTheTabInFront(worker: Target) {
   expect(result?.value).toBe(true);
 }
 
-/** `home`: where rechrome is. */
-async function startHost(root: string, browser: Awaited<ReturnType<typeof startBrowser>>, env: Record<string, string>, profiles: "*" | string[] = ["qa"], home = root) {
+/** `home`: where rechrome is. `name`: under which the browser's profile is registered. */
+async function startHost(root: string, browser: Pick<Awaited<ReturnType<typeof startBrowser>>, "command" | "token"> & { userDataDir?: string }, env: Record<string, string>, profiles: "*" | string[] = ["qa"], home = root, name = "qa") {
   // The relay launches "Chrome" with the connect page as its last argument: open it in the headless browser. One with
   // windows is really started once more.
   await writeFile(join(root, "fake-chrome.ts"), `
@@ -171,7 +172,7 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
   for (const name of MODULES) await copyFile(join(REPO, name), join(home, name));
   if (home !== root) await copyFile(join(REPO, "package.json"), join(home, "package.json"));
   await symlink(join(REPO, "node_modules"), join(home, "node_modules"), "junction");
-  await writeFile(join(root, ".rechrome", "profiles.json"), JSON.stringify({ qa: { profileDir: "qa", extensionId: EXTENSION_ID, token: browser.token, userDataDir: browser.userDataDir } }));
+  await writeFile(join(root, ".rechrome", "profiles.json"), JSON.stringify({ [name]: { profileDir: "qa", extensionId: EXTENSION_ID, token: browser.token, userDataDir: browser.userDataDir } }));
   const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = reserve.port!;
   reserve.stop(true);
@@ -181,7 +182,7 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PLAYWRIGHT_") && !k.startsWith("RECH"))),
     HOME: root, USERPROFILE: root, PLAYWRIGHT_SOCKETS_DIR: join(root, "s"),
     PLAYWRIGHT_CLI: `/bin/sh ${join(root, "cli.sh")}`,
-    RECHROME_URL: `http://${listener.key}@127.0.0.1:${port}/?profile=qa`,
+    RECHROME_URL: `http://${listener.key}@127.0.0.1:${port}/?profile=${name}`,
     PWMCP_TEST_CONNECTION_TIMEOUT: "20000",
     PLAYWRIGHT_MCP_EXECUTABLE_PATH: join(root, "fake-chrome"), // `session leftovers` opens the extension's page from the daemon
     RECH_NO_CLIENT_DAEMON: "1", // no background client helper left behind
@@ -200,7 +201,7 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
   cleanups.push(() => daemon?.kill());
   await restart();
   const run = async (...args: string[]) => {
-    const profile = ["session", "status"].includes(args[0]!) ? [] : ["--profile", "qa"];
+    const profile = ["session", "status", "computer"].includes(args[0]!) ? [] : ["--profile", name];
     const proc = Bun.spawn([process.execPath, join(home, "rechrome.ts"), ...profile, ...args], { cwd: root, env: hostEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     const pid = Number(/opened with pid (\d+)/.exec(stdout)?.[1]);
@@ -217,7 +218,7 @@ async function startHost(root: string, browser: Awaited<ReturnType<typeof startB
   const openAndLose = async (session: string, url: string) => { const { pid } = await run(`-s=${session}`, "open", url); process.kill(pid, "SIGKILL"); };
   /** How often Chrome was started with an address, which puts it in front of whatever the user is doing. */
   const launches = () => existsSync(join(root, "launches.log")) ? readFileSync(join(root, "launches.log"), "utf8").trim().split("\n").length : 0;
-  return { rech, run, openAndLose, daemonLog, restart, stop, launches };
+  return { rech, run, openAndLose, daemonLog, restart, stop, launches, env: hostEnv, port, key: listener.key };
 }
 
 let explain: () => Promise<string> = async () => "";
@@ -1329,4 +1330,58 @@ test.skipIf(!enabled).each(["a guest's share", "a listener's own link"])("%s wor
   await fine("snapshot");
   await fine("goto", url("/e"));
   await fine("close");
+}, 240_000);
+
+test.skipIf(!enabled)("a session on another computer of yours: by name, then because rech chose it", async () => {
+  const [deskRoot, lapRoot] = await Promise.all([1, 2].map(() => mkdtemp("/tmp/rtl-"))) as [string, string];
+  cleanups.push(() => Promise.all([deskRoot, lapRoot].map(root => rm(root, { recursive: true, force: true }))));
+  const relay = startSignalRelay({ port: 0 }), page = site(), you = "you@example.com";
+  cleanups.push(() => relay.stop(true));
+  // 127.0.0.1 always means the computer where it is typed, so the pages need a name.
+  const address = (path: string) => page(path).replace("127.0.0.1", "pages.example");
+  const browser = await startBrowser(deskRoot, undefined, { args: ["--host-resolver-rules=MAP pages.example 127.0.0.1"] });
+  const env = (root: string) => ({ RECH_SIGNAL: `http://127.0.0.1:${relay.port}/`, RECH_ICE_SERVERS: "[]", RECH_CLOSE_TABS: "all", RECH_TEST_LOAD: join(root, "load.json") });
+  const load = (root: string, cpu: number) => writeFile(join(root, "load.json"), JSON.stringify({ cores: 8, cpu, memory: 8, pressure: false }));
+  await load(deskRoot, 0);
+  await load(lapRoot, 1);
+  const desk = await startHost(deskRoot, browser, env(deskRoot), "*", deskRoot, you);
+  // This one has no Chrome: whatever opened here would fail.
+  const lap = await startHost(lapRoot, { command: undefined, token: "lap-token" }, env(lapRoot), "*", lapRoot, you);
+  explain = async () => `desk:\n${desk.daemonLog()}\nlap:\n${lap.daemonLog()}`;
+  // As after setup: the address is in the file, not exported.
+  const { RECHROME_URL, ...rest } = lap.env, app = join(lapRoot, "app");
+  await writeFile(join(lapRoot, ".rechrome", ".env.local"), `RECHROME_URL=${RECHROME_URL}\n`);
+  await mkdir(app);
+  const rech = async (args: string[], stdin = "") => {
+    const proc = Bun.spawn([process.execPath, join(lapRoot, "rechrome.ts"), ...args], { cwd: app, env: rest, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" });
+    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    if (code !== 0) throw new Error(`rech ${args.join(" ")} failed (${code}):\n${stdout}\n${stderr}\n${await explain()}`);
+    return { stdout, stderr };
+  };
+
+  const link = (await desk.rech("computer", "invite")).match(/http:\S+#rech1_invite_\w+/)![0];
+  await Bun.sleep(1_500); // the daemon opens the room
+  expect((await rech(["computer", "add", "-", "--name", "desk", "--yes"], link)).stdout).toContain('Added "desk"');
+  await Bun.sleep(1_500);
+
+  const before = await browser.pages();
+  expect((await rech(["--on", "desk", "open", address("/one")])).stderr).toContain("[rech] this session is on desk");
+  expect(await browser.pages()).toContain(address("/one"));
+  const seen = await rech(["snapshot"]);
+  expect(seen.stderr).toContain("[rech] on desk");
+  expect(seen.stdout).toContain("button");
+  await rech(["screenshot", "--filename=shot.png"]);
+  const shot = readFileSync(join(app, ".rechrome", "output", "shot.png"));
+  expect(shot.subarray(1, 4).toString()).toBe("PNG");
+  expect(shot.length).toBeGreaterThan(1_000);
+  await rech(["close"]);
+  await until("the tab is gone", async () => (await browser.pages()).join() === before.join());
+
+  await rech(["computer", "on"]);
+  await until("desk can be chosen", async () => JSON.parse((await rech(["computer", "--json"])).stdout).computers[0].ready?.length === 1);
+  expect((await rech(["open", address("/two")])).stderr).toContain("[rech] this session runs on desk: about");
+  expect(await browser.pages()).toContain(address("/two"));
+  expect((await rech(["eval", "() => location.pathname"])).stdout).toContain("/two");
+  await rech(["close"]);
+  await until("the second tab is gone", async () => (await browser.pages()).join() === before.join());
 }, 240_000);

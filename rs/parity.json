@@ -1980,6 +1980,23 @@
       "handback": "another computer is the JavaScript's"
     },
     {
+      "name": "url: computers.json",
+      "args": [
+        "open",
+        "example.org"
+      ],
+      "setup": [
+        "mkdir -p <HOME>/.rechrome && printf '{\"version\":1,\"computers\":[]}' > <HOME>/.rechrome/computers.json"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "the JavaScript says whether another computer may be chosen"
+    },
+    {
       "name": "args: computers",
       "args": [
         "computers"

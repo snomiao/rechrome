@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpus, totalmem } from "os";
+import { availableParallelism, cpus, totalmem } from "os";
 import {
-  cgroupFolders, cgroupMemory, choose, cost, cpuBetween, cpuTimes, CURRENT_MS, hasToAsk, hearLoad, HERE, isCurrent, linuxMemory, LoadMeter,
-  macMemory, POLICIES, readMemory, slow, smoothed, START_MS, tellLoad, type CpuTimes, type Load, type OtherComputer, type Situation,
+  cgroupCpu, cgroupFolders, cgroupMemory, choose, cost, cpuBetween, cpuTimes, CURRENT_MS, hasToAsk, hearLoad, HERE, isCurrent, linuxCpuTimes, linuxMemory, LoadMeter,
+  macMemory, POLICIES, readMemory, slow, smoothed, START_MS, tellLoad, withinLimit, type CpuLimit, type CpuTimes, type Load, type OtherComputer, type Situation,
 } from "./computer-load.ts";
 
 const NOW = 1_800_000_000_000, GB = 2 ** 30;
@@ -223,7 +223,7 @@ Pages occupied by compressor:                1024853.
 test("macOS: free pages and copies of files, and the pressure level", () => {
   const memory = (6829 + 270678 + 100) * 16384 / GB;
   expect(macMemory(VM_STAT, "1\n")).toEqual({ memory, pressure: false });
-  expect(macMemory(VM_STAT, "2\n")).toEqual({ memory, pressure: true });
+  expect(macMemory(VM_STAT, "2\n")).toEqual({ memory, pressure: false }); // a Mac in normal use is there all day
   expect(macMemory(VM_STAT, "4\n")).toEqual({ memory, pressure: true });
   expect(macMemory(VM_STAT, "")).toEqual({ memory, pressure: false });
   expect(macMemory("vm_stat: something else", "1")).toBeUndefined();
@@ -263,10 +263,40 @@ test("Linux: what a group still allows", () => {
   expect(cgroupMemory(["9223372036854771712\n"], "314572800\n", stat1)).toBeGreaterThan(1e6); // no limit
 });
 
-function startMeter(o: { cpus?: () => CpuTimes; memory?: () => Promise<{ memory: number; pressure: boolean }> } = {}) {
+test("Linux: how many cores a group may use", () => {
+  expect(cgroupCpu(2, ["200000 100000\n", "usage_usec 5000000\nuser_usec 1\n"])).toEqual({ cores: 2, usedMs: 5000 });
+  expect(cgroupCpu(2, ["50000 100000\n", "usage_usec 0\n"])).toEqual({ cores: 0.5, usedMs: 0 });
+  expect(cgroupCpu(2, ["max 100000\n", "usage_usec 5\n"])).toBeUndefined();
+  expect(cgroupCpu(2, [undefined, "usage_usec 5\n"])).toBeUndefined(); // the topmost group
+  expect(cgroupCpu(1, ["150000\n", "100000\n", "3000000000\n"])).toEqual({ cores: 1.5, usedMs: 3000 });
+  expect(cgroupCpu(1, ["-1\n", "100000\n", "3000000000\n"])).toBeUndefined();
+  expect(cgroupFolders("4:cpu,cpuacct:/docker/0f3a\n0::/x\n", "cpu")).toEqual({ version: 1, folders: ["/sys/fs/cgroup/cpu/docker/0f3a", "/sys/fs/cgroup/cpu/docker", "/sys/fs/cgroup/cpu"] });
+});
+
+test("in a container, its own cores count, and how busy those are", () => {
+  // Half of 16 cores is free, and of its 2 it uses 1.5.
+  expect(withinLimit({ cores: 16, cpu: 0.5 }, [{ cores: 16 }, { cores: 2, used: 1.5 }])).toEqual({ cores: 2, cpu: 0.75 });
+  // It uses none, but the others leave only half a core.
+  expect(withinLimit({ cores: 16, cpu: 1 - 0.5 / 16 }, [{ cores: 2, used: 0 }]).cpu).toBeCloseTo(0.75, 10);
+  // The group above it allows less, and is full.
+  expect(withinLimit({ cores: 16, cpu: 0 }, [{ cores: 4, used: 0 }, { cores: 1, used: 1.2 }])).toEqual({ cores: 1, cpu: 1 });
+  // Only some cores are allowed: what is busy on them isn't known.
+  expect(withinLimit({ cores: 16, cpu: 0.5 }, [{ cores: 4 }])).toEqual({ cores: 4, cpu: 0 });
+  expect(withinLimit({ cores: 8, cpu: 0.3 }, [{ cores: 8 }, { cores: 32, used: 2 }])).toEqual({ cores: 8, cpu: 0.3 });
+});
+
+test("the meter counts what the container used between two readings", async () => {
+  let at = NOW, ms = 0;
+  const { meter } = startMeter({ now: () => at += 1000, limits: async () => new Map([["/sys/fs/cgroup", { cores: 2, usedMs: ms += 1500 }]]), allowed: () => 4 });
+  meter.start();
+  await until(() => meter.load);
+  expect(meter.load).toMatchObject({ cores: 2, cpu: 0.75 });
+});
+
+function startMeter(o: { cpus?: () => CpuTimes; memory?: () => Promise<{ memory: number; pressure: boolean }>; now?: () => number; limits?: () => Promise<Map<string, CpuLimit>>; allowed?: () => number } = {}) {
   let ms = 0;
   const lines: string[] = [], clock = { now: NOW };
-  const meter = new LoadMeter({ log: line => lines.push(line), everyMs: 5, now: () => clock.now, memory: async () => ({ memory: 4, pressure: false }),
+  const meter = new LoadMeter({ log: line => lines.push(line), everyMs: 5, now: () => clock.now, memory: async () => ({ memory: 4, pressure: false }), limits: async () => new Map(), allowed: () => 4,
     cpus: () => { ms += 1000; return { cores: 4, busy: ms / 4, total: ms }; }, ...o });
   cleanups.push(() => meter.stop());
   return { meter, lines, clock };
@@ -322,6 +352,16 @@ test("a missing tool is said once, and the last figures only get older", async (
   expect(lines.length).toBe(2);
 });
 
+test("Linux: waiting for a disk is free time, and what the host kept back isn't", () => {
+  // user nice system idle iowait irq softirq steal guest guest_nice
+  const stat = (all: string) => `cpu  ${all}\ncpu0 1 0 0 0 0 0 0 0 0 0\ncpu1 1 0 0 0 0 0 0 0 0 0\nintr 5 cpu7\n`;
+  const share = (all: string) => cpuBetween(linuxCpuTimes(stat("100 0 0 0 0 0 0 0 50 0"))!, linuxCpuTimes(stat(all))!);
+  expect(share("130 0 20 50 900 0 0 0 80 0")).toBeCloseTo(0.05);
+  expect(share("200 0 0 100 0 0 0 800 50 0")).toBeCloseTo(0.9);
+  expect(linuxCpuTimes(stat("1 2 3 4 5 6 7 8 9 9"))).toEqual({ cores: 2, busy: 27, total: 36 });
+  expect(linuxCpuTimes("")).toBeUndefined();
+});
+
 test("a running meter doesn't keep the process alive", async () => {
   const child = Bun.spawn([process.execPath, "-e", `const { LoadMeter } = await import(${JSON.stringify(`${import.meta.dir}/computer-load.ts`)}); new LoadMeter({ everyMs: 60000 }).start();`], { stderr: "pipe" });
   cleanups.push(() => child.kill());
@@ -337,16 +377,54 @@ test("the figures of the computer that runs this test", async () => {
   cleanups.push(() => meter.stop());
   meter.start();
   await until(() => meter.load);
-  expect(meter.load!.cores).toBe(cpus().length);
+  expect(meter.load!.cores).toBeGreaterThan(0);
+  expect(meter.load!.cores).toBeLessThanOrEqual(Math.min(cpus().length, availableParallelism()));
   expect(meter.load!.cpu).toBeGreaterThanOrEqual(0);
   expect(meter.load!.cpu).toBeLessThanOrEqual(1);
 });
 
+/** What the system's own tools say: the busy share of all cores during about 5 s, and the memory in GB that is certainly free or, if a tool says it, available. */
+async function toolsFigures(): Promise<{ cpu: number; free: number; available?: number }> {
+  const run = async (...command: string[]) => {
+    const child = Bun.spawn(command, { stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C" } });
+    cleanups.push(() => child.kill());
+    return await new Response(child.stdout).text();
+  };
+  if (process.platform === "win32") {
+    const said = await run("powershell", "-NoProfile", "-Command", `$c = 1..5 | % { Start-Sleep -Milliseconds 700; (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime }
+      @{ cpu = ($c | Measure-Object -Average).Average; free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory } | ConvertTo-Json`);
+    const { cpu, free } = JSON.parse(said);
+    return { cpu: cpu / 100, free: free * 1024 / GB, available: free * 1024 / GB };
+  }
+  if (process.platform === "darwin") {
+    const [top, pages] = await Promise.all([run("/usr/bin/top", "-l", "2", "-n", "0", "-s", "5"), run("/usr/bin/vm_stat")]);
+    const size = Number(/page size of (\d+)/.exec(pages)![1]), free = Number(/Pages free: +(\d+)/.exec(pages)![1]);
+    return { cpu: 1 - Number([...top.matchAll(/([\d.]+)% idle/g)].at(-1)![1]) / 100, free: free * size / GB };
+  }
+  const times = async () => (await run("head", "-1", "/proc/stat")).trim().split(/ +/).slice(1, 9).map(Number), before = await times();
+  await Bun.sleep(5_000);
+  const passed = (await times()).map((n, i) => n - before[i]!), [, free, , , , available] = (await run("free", "-b")).split("\n")[1]!.trim().split(/ +/).slice(1).map(Number);
+  return { cpu: 1 - (passed[3]! + passed[4]!) / passed.reduce((a, b) => a + b), free: free! / GB, available: available! / GB };
+}
+
+test("the figures agree with the system's own tools", async () => {
+  const meter = new LoadMeter({ everyMs: 1_000, limits: async () => new Map(), allowed: () => 1e6 }); // the whole computer: that is what the tools show
+  cleanups.push(() => meter.stop());
+  meter.start();
+  const { cpu, free, available } = await toolsFigures(), load = meter.load!;
+  expect(load.cores).toBe(cpus().length);
+  // Both change all the time, and the two don't look at the same moment.
+  expect(Math.abs(load.cpu - cpu)).toBeLessThan(0.3);
+  const slack = 0.1 * totalmem() / GB;
+  expect(load.memory).toBeGreaterThan(free - slack);
+  if (available !== undefined) expect(Math.abs(load.memory - available)).toBeLessThan(slack);
+}, 60_000);
+
 test("another computer hears rounded figures and their age", () => {
   const told = tellLoad({ cores: 8, cpu: 0.834937, memory: 3.14159, pressure: false, at: NOW - 2000 }, NOW);
-  expect(JSON.parse(JSON.stringify(told))).toEqual({ cores: 8, cpu: 0.8349, memory: 3.1, pressure: false, ageMs: 2000 });
+  expect(JSON.parse(JSON.stringify(told))).toEqual({ cores: 8, cpu: 0.8349, memory: 3.14, pressure: false, ageMs: 2000 });
   // The other clock may be an hour ahead.
-  expect(hearLoad({ ...told, version: "1.70.0" }, NOW + 3_600_000)).toEqual({ cores: 8, cpu: 0.8349, memory: 3.1, pressure: false, at: NOW + 3_598_000 });
+  expect(hearLoad({ ...told, version: "1.70.0" }, NOW + 3_600_000)).toEqual({ cores: 8, cpu: 0.8349, memory: 3.14, pressure: false, at: NOW + 3_598_000 });
   for (const bad of [undefined, null, "busy", {}, { ...told, cpu: 3 }, { ...told, cores: "8" }, { ...told, memory: -1 }, { ...told, ageMs: null }, { ...told, pressure: 1 }])
     expect(hearLoad(bad, NOW)).toBeUndefined();
 });
