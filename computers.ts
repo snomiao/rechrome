@@ -712,7 +712,8 @@ export class Computers {
     const text = (v: unknown) => typeof v === "string" ? this.at.mask(v) : "";
     const status = Number.isInteger(answer.status) ? answer.status as number : 1, stderr = text(answer.stderr || answer.error);
     const where = status !== 0 && stderr ? `on ${c.name}:` : o.isOpen ? `this session is on ${c.name}` : `on ${c.name}`;
-    const files = Array.isArray(answer.files) ? answer.files.filter((f: unknown): f is string => typeof f === "string" && isPlainPath(f)).map((f: string) => `@${c.id}/${f}`) : [];
+    const files = Array.isArray(answer.files) ? answer.files.filter((f: unknown) => typeof f === "string").map((f: string) => f.split("/").filter(part => part !== ".").join("/")) // the CLI writes ./shot.png
+      .filter(isPlainPath).map((f: string) => `@${c.id}/${f}`) : [];
     const { closed, left } = answer.tabs ?? {};
     return {
       status, stdout: text(answer.stdout), stderr: `${o.note ? `[rech] ${o.note}\n` : ""}[rech] ${where}\n${stderr}`, files, computer: c.name,
