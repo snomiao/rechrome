@@ -3,7 +3,7 @@ import { listsTabs, receiveUpload, readRequestJson, reapInputFiles, uploadsUnder
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, canonicalProfileKeys, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
 import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
-import { EVAL_GUARD, errorOf, guardEval, guardPage, type PageGuard } from "./computer-share.ts";
+import { EVAL_GUARD, errorOf, guardEval, guardPage, onlyOnWebsite, takeTurn, type PageGuard } from "./computer-share.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
@@ -59,7 +59,7 @@ import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as w
 import { PROTOCOL, compareVersions, peerVersionOf, versionFields, versionOrder } from "./peer-version.ts";
 import { ExtensionLinks, linkPort } from "./extension-link.ts";
 import { ExtensionUpdate, type ExtensionProfile, type OpenSession } from "./extension-update.ts";
-import { onlyBlankTabs, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, holdSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, releaseSession, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, usesPersonsPage, watchSession, EXTENSION_PAGE_REFUSED, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
+import { onlyBlankTabs, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionParam, focusSession, holdSession, idleSessions, isRechSession, keepLastTab, keepSessionTabs, leftoverTabs, parseFocusArgs, releaseSession, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession, ISO_SESSION_TTL_DEFAULT_MS, SESSION_TTL_DEFAULT_MS, TABS_LEFT_EXIT, TAB_GRACE_DEFAULT_MS, type CloseTabsReport, type SessionEnd, type SessionWatch } from "./session-tabs.ts";
 
 const TAILSCALE_BIN = process.env.TAILSCALE_BIN || "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 const CERT_RENEW_THRESHOLD_DAYS = 7;
@@ -1697,17 +1697,19 @@ export async function serve() {
       };
       let typedValues: string[] = [];
       let busySession: string | undefined; // counted in sessionBusy until this command is answered
-      let guard: PageGuard | undefined; // of a computer share's command
+      let guard: PageGuard | undefined; // not for the local management link
+      let endTurn: (() => void) | undefined; // of a share's command (takeTurn)
       let guardedArgs: string[] = [], guardedFolder = "";
       let sessionEnded = false; // a `close`: don't track the session after it
       let placedHere: Here | undefined; // with other computers: this one was chosen
       // Typed text never reaches the log or the audit trail, even inside an error message, nor does what an address holds.
       const maskTyped = (text: string) => maskAddresses(typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text));
-      // What a computer share's command answers, unless its tab was on another page than a website: then only why not.
+      // What a share's command answers, unless its tab was on another page than a website: then only why not.
       const onlyFromWebsites = async (answer: Response): Promise<Response> => {
-        const problem = await guard?.problem();
+        if (!guard) return answer;
+        const { stdout = "", files = [] } = await answer.clone().json() as { stdout?: string; files?: string[] };
+        const problem = await guard.problem(stdout);
         if (!problem) return answer;
-        const { stdout = "", files = [] } = await answer.json() as { stdout?: string; files?: string[] };
         // Its files too, if it wrote them: also those that the answer doesn't name.
         const named = guardedArgs.filter(a => a.startsWith("--filename=")).map(a => join(guardedFolder, a.slice(11)));
         for (const path of [...files.map(f => join(workDir, f)), ...named]) {
@@ -1894,26 +1896,21 @@ export async function serve() {
         return Response.json(reply);
       }
       log(`run: rech ${[rec.cmd, ...rec.args ?? []].join(" ")} (session=${namespacedSession})`);
-      const onPersonsPage = async (args: string[]) => scoped && !cred?.share.computer && await usesPersonsPage({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, args);
-      if (await onPersonsPage(filteredArgs)) {
-        log(`refused: the tab is on the extension's own page (session=${namespacedSession})`);
-        rec.result = "refused";
-        return Response.json({ status: 1, stdout: "", stderr: `[rech] ${EXTENSION_PAGE_REFUSED}\n`, files: [] });
-      }
-
-      if (cred?.share.computer) {
+      if (scoped) {
         // A capture (`network`) can hold the address of the page where the session's tab started.
         secretMasker.hide(profileEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN);
         guardedArgs = [...filteredArgs];
         guardedFolder = runWorkDir;
-        guard = await guardPage({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, filteredArgs);
-        if (guard.refusal) {
-          log(`refused: ${guard.refusal} (session=${namespacedSession})`);
+        const refused = (why: string) => {
+          log(`refused: ${why} (session=${namespacedSession})`);
           rec.result = "refused";
-          const stderr = `[rech] ${guard.refusal}\n`;
           guard = undefined; // nothing ran
-          return Response.json({ status: 1, stdout: "", stderr, files: [] });
-        }
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] ${why}\n`, files: [] });
+        };
+        try { endTurn = await takeTurn(namespacedSession, filteredArgs); }
+        catch (error) { return refused(error instanceof Error ? error.message : String(error)); }
+        guard = await guardPage({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, filteredArgs);
+        if (guard.refusal) return refused(guard.refusal);
         filteredArgs.splice(0, filteredArgs.length, ...guardEval(filteredArgs));
       }
 
@@ -1944,7 +1941,7 @@ export async function serve() {
       if (filteredArgs[0] === "read-secret") {
         try {
           const { ref, allowDomains } = parseReadSecretWire(filteredArgs);
-          const { host, value } = await readSecretOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, ref, allowDomains });
+          const { host, value } = await readSecretOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, ref, allowDomains, websitesOnly: scoped });
           if (!value) throw new Error(`read-secret: ${ref} on ${host} is empty`);
           secretMasker.add(value, Infinity);
           secretSessions.add(namespacedSession);
@@ -1962,7 +1959,7 @@ export async function serve() {
       if (filteredArgs[0] === "read-storage") {
         try {
           const { area, key, path, allowDomains, gotoUrl } = parseReadStorageWire(filteredArgs);
-          const { host, value } = await readStorageOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, area, key, path, allowDomains, gotoUrl });
+          const { host, value } = await readStorageOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, area, key, path, allowDomains, gotoUrl, websitesOnly: scoped });
           if (!value) throw new Error(`read-storage: ${area} ${key} on ${host} is empty`);
           secretMasker.add(value, Infinity);
           secretSessions.add(namespacedSession);
@@ -2033,7 +2030,7 @@ export async function serve() {
           const { action, json } = parseNetworkWire(filteredArgs);
           const result = await networkOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, action });
           const stdout = json
-            ? `${cred?.share.computer ? secretMasker.mask(JSON.stringify(result)) : JSON.stringify(result)}\n`
+            ? `${scoped ? secretMasker.mask(JSON.stringify(result)) : JSON.stringify(result)}\n`
             : action === "start"
               ? `[rech] network capture started (session=${namespacedSession})\n`
               : `[rech] network ${action}: ${Number(result.count ?? 0)} request(s)\n`;
@@ -2070,12 +2067,12 @@ export async function serve() {
           const format = resolveFormat(a.format, ffmpegBin !== null);
           const out = join(runWorkDir, `.recording-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}.${format}.part`);
           const id = randomBytes(6).toString("hex");
-          const code = buildCaptureChunkCode({ ...a, id }), finalCode = buildCaptureChunkCode({ ...a, id, final: true });
+          const chunkCode = (final: boolean) => { const code = buildCaptureChunkCode({ ...a, id, final }); return scoped ? onlyOnWebsite(code) : code; };
+          const code = chunkCode(false), finalCode = chunkCode(true);
           const chunkGuard = guard; // also after `record start` was answered
           const capture = async (final?: boolean): Promise<CaptureChunk> => {
             const { isError, text } = await runCodeOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, code: final ? finalCode : code, json: true, timeoutMs: RECORD_CHUNK_MS + 30_000 });
             if (isError) throw new Error(text.trim().split("\n")[0] || "record: could not screenshot the tab");
-            if (await onPersonsPage(["screenshot"])) throw new Error(EXTENSION_PAGE_REFUSED); // opened meanwhile, so it may be in these pictures
             const elsewhere = await chunkGuard?.problem();
             if (elsewhere) throw new Error(elsewhere);
             // The run-code return (a JSON string) comes back JSON-wrapped by the daemon; unwrap up to twice.
@@ -2189,6 +2186,7 @@ export async function serve() {
           if (list && (list.status === 0 ? list.stdout.trim() : listsTabs(list.stdout))) {
             if (isOpenNoUrl) {
               log(`session ${namespacedSession} already has tabs, returning tab-list hint`);
+              guard = undefined; // like tab-list
               return Response.json({
                 status: 0,
                 stdout: maskPasswordLines(secretMasker.mask(list.stdout)),
@@ -2347,7 +2345,7 @@ export async function serve() {
       if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => answer.catch(() => {}));
       const { stderr: rawStderr, timedOut, downloaded, ...ran } = await answer;
       let { status, stdout } = ran;
-      if (cred?.share.computer) stdout = stdout.replaceAll(EVAL_GUARD, "");
+      if (scoped) stdout = stdout.replaceAll(EVAL_GUARD, "");
 
       const configuredHandshakeTimeout = Number(childEnv.PWMCP_TEST_CONNECTION_TIMEOUT);
       const handshakeTimeoutMs = Number.isFinite(configuredHandshakeTimeout) && configuredHandshakeTimeout > 0
@@ -2579,6 +2577,7 @@ export async function serve() {
       } finally {
         runsInFlight.delete(running); runDone();
         placedHere?.done(unansweredOpens.has(rec.session!));
+        endTurn?.();
         if (busySession) {
           const n = (sessionBusy.get(busySession) ?? 1) - 1;
           if (n > 0) sessionBusy.set(busySession, n); else sessionBusy.delete(busySession);

@@ -505,8 +505,8 @@ export function parseReadSecretWire(args: string[]): { ref: string; allowDomains
   return { ref, allowDomains };
 }
 
-/** run-code that checks the field's own document host, then returns {host, value} as JSON. */
-export function buildReadCode(ref: string, allowDomains: string[]): string {
+/** run-code that checks the field's own document host, then returns {host, value} as JSON. `websitesOnly`: for shares, whose domains can't name an extension. */
+export function buildReadCode(ref: string, allowDomains: string[], websitesOnly = false): string {
   const patterns = allowDomains.map(d => domainGlobToRegExp(d).source);
   const locator = /^(f\d+)?e\d+$/.test(ref) ? `page.locator(${JSON.stringify(`aria-ref=${ref}`)})` : `page.locator(${JSON.stringify(ref)})`;
   return `async page => {
@@ -514,7 +514,7 @@ export function buildReadCode(ref: string, allowDomains: string[]): string {
   try {
     const host = String(await el.evaluate(e => e.ownerDocument.location.hostname)).toLowerCase();
     const allowed = ${JSON.stringify(patterns)};
-    if (!allowed.some(p => new RegExp(p, "i").test(host)))
+    if (!allowed.some(p => new RegExp(p, "i").test(host))${websitesOnly ? ` || !(await el.evaluate(e => /^https?:$/.test(e.ownerDocument.location.protocol)))` : ""})
       throw new Error("read-secret refused: the field's page host " + JSON.stringify(host) + " is not allowed by --allow-domain");
     // Like fill: a label ref means its control. A field reads as its value; anything else (a
     // secret shown as text after "Show") as its text.
@@ -534,8 +534,8 @@ export function buildReadCode(ref: string, allowDomains: string[]): string {
 }
 
 /** Read the field on the session's live browser. The returned value must never be logged. */
-export async function readSecretOnSession(opts: { socketRoot: string; session: string; cwd: string; ref: string; allowDomains: string[] }): Promise<{ host: string; value: string }> {
-  const { isError, text } = await runCodeOnSession({ ...opts, code: buildReadCode(opts.ref, opts.allowDomains), json: true });
+export async function readSecretOnSession(opts: { socketRoot: string; session: string; cwd: string; ref: string; allowDomains: string[]; websitesOnly?: boolean }): Promise<{ host: string; value: string }> {
+  const { isError, text } = await runCodeOnSession({ ...opts, code: buildReadCode(opts.ref, opts.allowDomains, opts.websitesOnly), json: true });
   // Pass on only the messages this code writes itself (they hold the host, never the value).
   if (isError) throw new Error(text.match(/read-secret refused: [^\n]*/)?.[0] ?? (/no browser is open|could not reach/.test(text) ? text.trim().split("\n")[0]! : "read-secret: could not read the field (is the ref from a fresh rech snapshot?)"));
   let raw: unknown;
@@ -625,13 +625,14 @@ export function parseReadStorageWire(args: string[]): { area: "local" | "session
   return { area, key, path, allowDomains, gotoUrl };
 }
 
-/** run-code reading storage[key], optionally walking a JSON path; returns {host,value} JSON. */
-export function buildReadStorageCode(area: "local" | "session", key: string, path: string[], allowDomains: string[]): string {
+/** run-code reading storage[key], optionally walking a JSON path; returns {host,value} JSON. `websitesOnly`: for shares, whose domains can't name an extension. */
+export function buildReadStorageCode(area: "local" | "session", key: string, path: string[], allowDomains: string[], websitesOnly = false): string {
+  const scheme = websitesOnly ? "https?" : "[a-z][a-z0-9+.-]*";
   const patterns = allowDomains.map(d => domainGlobToRegExp(d).source);
   const store = area === "local" ? "localStorage" : "sessionStorage";
   return `async page => {
   const allowed = ${JSON.stringify(patterns)};
-  const hostOf = (u) => { const m = /^[a-z][a-z0-9+.-]*:\\/\\/([^/?#]+)/i.exec(String(u || "")); return m ? m[1].replace(/^[^@]*@/, "").replace(/:\\d+$/, "").toLowerCase() : ""; };
+  const hostOf = (u) => { const m = /^${scheme}:\\/\\/([^/?#]+)/i.exec(String(u || "")); return m ? m[1].replace(/^[^@]*@/, "").replace(/:\\d+$/, "").toLowerCase() : ""; };
   const ok = (h) => h && allowed.some(p => new RegExp(p, "i").test(h));
   // The caller has foregrounded the --allow-domain tab; read from whichever of this tab's frames
   // is on the allowed host (the top frame can be a blank wrapper over the bridge).
@@ -642,7 +643,7 @@ export function buildReadStorageCode(area: "local" | "session", key: string, pat
   // Re-check the host inside the same evaluate that reads, so a navigation between the frame
   // pick and the read can't hand over another origin's storage.
   const out = await frame.evaluate(({ key, path, allowed }) => {
-    const m = /^[a-z][a-z0-9+.-]*:\\/\\/([^/?#]+)/i.exec(String(document.URL || ""));
+    const m = /^${scheme}:\\/\\/([^/?#]+)/i.exec(String(document.URL || ""));
     const h = m ? m[1].replace(/^[^@]*@/, "").replace(/:\\d+$/, "").toLowerCase() : "";
     if (!h || !allowed.some(p => new RegExp(p, "i").test(h))) return { moved: true };
     const raw = window.${store}.getItem(key);
@@ -665,7 +666,7 @@ export function buildReadStorageCode(area: "local" | "session", key: string, pat
 }`;
 }
 
-export async function readStorageOnSession(opts: { socketRoot: string; session: string; cwd: string; area: "local" | "session"; key: string; path: string[]; allowDomains: string[]; gotoUrl?: string }): Promise<{ host: string; value: string }> {
+export async function readStorageOnSession(opts: { socketRoot: string; session: string; cwd: string; area: "local" | "session"; key: string; path: string[]; allowDomains: string[]; gotoUrl?: string; websitesOnly?: boolean }): Promise<{ host: string; value: string }> {
   // Over the extension bridge Playwright reaches only the attached tab, and localStorage is
   // per-origin. With --goto, navigate that tab to the allowed URL in THIS same invocation (so the
   // attachment can't change between navigate and read), then read it.
@@ -675,7 +676,7 @@ export async function readStorageOnSession(opts: { socketRoot: string; session: 
   }
   let last = "";
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { isError, text } = await runCodeOnSession({ socketRoot: opts.socketRoot, session: opts.session, cwd: opts.cwd, code: buildReadStorageCode(opts.area, opts.key, opts.path, opts.allowDomains), json: true });
+    const { isError, text } = await runCodeOnSession({ socketRoot: opts.socketRoot, session: opts.session, cwd: opts.cwd, code: buildReadStorageCode(opts.area, opts.key, opts.path, opts.allowDomains, opts.websitesOnly), json: true });
     if (!isError) {
       let raw: unknown;
       try { raw = JSON.parse(text).result; } catch { raw = text.match(/### Result\n([^\n]*)/)?.[1]; }

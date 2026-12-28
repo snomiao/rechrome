@@ -52,6 +52,24 @@ test("the code returns the value only when the frame it read from is allowed", a
   await expect(fn(page(frame("https://app.example.com/", null)))).rejects.toThrow(/no localStorage key/);
 });
 
+test("for a share, the storage is a website's, whatever the domain says", async () => {
+  const id = "m".repeat(32), g = globalThis as any;
+  const read = async (url: string, liveUrl: string, websitesOnly: boolean) => {
+    const evaluate = async (cb: any, arg: any) => {
+      const saved = { document: g.document, window: g.window };
+      Object.assign(g, { document: { URL: liveUrl }, window: { localStorage: { getItem: () => "VALUE" } } });
+      try { return cb(arg); } finally { Object.assign(g, saved); }
+    };
+    const page = { url: () => url, frames: () => [{ url: () => url, evaluate }] };
+    return (0, eval)(`(${buildReadStorageCode("local", "k", [], [id], websitesOnly)})`)(page).then((r: string) => JSON.parse(r).value, (e: Error) => e.message);
+  };
+  const other = `chrome-extension://${id}/session.html`;
+  expect(await read(`https://${id}/`, `https://${id}/`, true)).toBe("VALUE");
+  expect(await read(other, other, true)).toContain("read-storage refused");
+  expect(await read(`https://${id}/`, other, true)).toContain("read-storage refused");
+  expect(await read(other, other, false)).toBe("VALUE"); // this computer's own link
+});
+
 test("--goto must be http(s) on an allowed host, on the client and on the wire", () => {
   const req = parseReadStorageArgs(["read-storage", "local", "k", "--allow-domain", "app.example.com", "--goto", "https://app.example.com/client/T0"]);
   expect(req.gotoUrl).toBe("https://app.example.com/client/T0");

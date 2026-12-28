@@ -244,7 +244,7 @@ A computer without a rechrome daemon of its own can use the link with `rech conn
 About the access itself:
 
 - **What it allows**: everything that works in a tab of that profile, with all its options: `eval`, `pdf`, mouse and keyboard, cookies, storage, network requests, `read-*`, uploads from the other computer, `rech record`. Not: this computer's files, its other profiles, `run-code`, `audio`, traces, or anything about rechrome itself. A command that a later version adds is refused until it was looked at.
-- **Websites only**: commands work on `http(s)` pages and `about:blank`. On any other page (the extension's own, for example) only going elsewhere, listing tabs and closing them work.
+- **Websites only**: as for every share, commands work on `http(s)` pages and `about:blank`. On any other page (the extension's own, for example) only going elsewhere, listing tabs and closing them work.
 - **`--run-code`** also allows `rech run-code`. That code runs outside the page and can start any program, so it is the whole computer, and the limits above don't hold for it.
 - **One link, one computer**: run the command again for the next one. Each has its own profiles and its own `--run-code`. The access lasts until you end it.
 - **`--tailscale`** also gives a link over your tailnet. Paste either: both are the same invite.
@@ -357,6 +357,8 @@ Never recorded: tokens, keys, passwords, cookie or storage values, the text type
 ### Remote access
 
 Scoped HTTP listeners (`rech listener add`) allow navigation (`http://`, `https://`, `about:blank`), tabs, snapshots, screenshots, basic page interactions, `fill-secret`, `record`, `console`, `dialog-accept`/`dialog-dismiss`, and (by default) `upload`. They always reject `run-code`, `audio`, raw CDP, global session commands, and CLI/browser option overrides. Scoped output directories are isolated per profile (and per device on shares).
+
+Shares and scoped listeners only use websites. While a tab shows anything else, such as one of the extension's own pages, only going elsewhere, listing tabs and closing them work.
 
 Opt-in widening flags on `rech listener set <name>`:
 

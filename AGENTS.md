@@ -381,9 +381,13 @@ How a profile gets its auth token and extension, and the platform constraints be
     The browser's guide has the button too (`asks` in `buildSetupHtml`), and without a terminal nothing else opens the page.
     Where only `Local State` can't be read, the load can be seen, and the window then opens the page by itself (step "allow").
   - The person may open the address in a session's tab. So the extension's worker refuses every client on its status page: input, pictures,
-    reading and scripts (`isForPersons` in the fork's `protocolHandlers.ts`), and for an older worker the daemon does it for scoped listeners
-    and shares (`usesPersonsPage`). The worker must not let an answer wait for that check, or events overtake it. It refuses a script with an
-    error of the script: after any other error, Playwright tries again until its time is up.
+    reading and scripts (`isForPersons` in the fork's `protocolHandlers.ts`), and the daemon keeps scoped listeners and shares off
+    every page that isn't a website, also those where a session's tab starts (`guardPage` in `computer-share.ts`). The worker
+    must not let an answer wait for that check, or events overtake it. It refuses a script with an error of the script: after
+    any other error, Playwright tries again until its time is up.
+  - A session carries out commands side by side, each on the tab that is current by then. So for shares and scoped listeners, a change
+    of tab waits for the commands before it, and later ones for the change (`takeTurn` in `computer-share.ts`). A new command that
+    changes the tab belongs in `CHANGES_TAB`. One that takes long can go without a turn only if it asks its own page.
   - `token-handover.ts` here and the page in the fork have to change together: the test "Allow in the extension's page" in
     `session-tabs.browser.test.ts` has both. The rest is in `setup-access.test.ts`: a whole setup, in which no program is started.
 - **`rech provision-profile <name> --experimental`** is the only fully-automated path: it runs on

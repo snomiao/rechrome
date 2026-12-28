@@ -988,7 +988,8 @@ test.skipIf(!enabled).each(["the extension", "the daemon, in front of an older e
   for (const command of [["snapshot"], ["screenshot"], ["click", "text=Allow"], ["press", "Tab"], ["press", "Enter"], ["type", "x"], ["reload"], ["record", "--seconds", "1"]]) {
         const { code, stdout, stderr } = await h.run("-s=other", ...command), said = stdout + stderr;
     expect({ command, code }).toEqual({ command, code: 1 });
-    if (isOld || command[0] !== "record") expect(said).toContain("Only a person can use it"); // else "nothing was captured"
+    if (isOld) expect(said).toMatch(/status\.html\. Shares only use websites/);
+    else if (command[0] !== "record") expect(said).toContain("Only a person can use it"); // else "nothing was captured"
     expect(said).not.toContain(codes[0]!);
     expect(said).not.toContain(browser.token);
   }
@@ -1135,6 +1136,20 @@ test.skipIf(!enabled)("a tab of the user's in the group of two sessions stays th
   await until("no group is left", async () => !(await groupsIn(h.browser)).length);
 }, 240_000);
 
+/** Sends commands as the device of a share, or with the key of a listener. No answer may hold the extension's token. */
+const clientOf = (root: string, browser: { token: string }) => (holder: { token: string } | { key: string }) => {
+  const base = `http://127.0.0.1:${JSON.parse(readFileSync(join(root, ".rechrome", "listeners.json"), "utf8")).listeners[0].port}`;
+  const headers = { Authorization: `Bearer ${"key" in holder ? holder.key : bearerOf(holder.token)}`, "Content-Type": "application/json" };
+  const run = async (...args: string[]) => {
+    const answer = await (await fetch(`${base}/run`, { method: "POST", headers, body: JSON.stringify({ identity: { key: "/w", profile: "qa" }, args }) })).json() as { status: number; stdout: string; stderr: string; files?: string[]; secretOut?: string; existingSession?: boolean };
+    const pid = Number(/opened with pid (\d+)/.exec(answer.stdout)?.[1]);
+    if (pid) cleanups.push(() => { try { process.kill(pid, "SIGKILL"); } catch {} });
+    expect(JSON.stringify(answer)).not.toContain(browser.token);
+    return answer;
+  };
+  return Object.assign(run, { file: (name: string) => fetch(`${base}/files/${name}`, { headers }) });
+};
+
 test.skipIf(!enabled)("a computer share works on websites only, also when the tab goes back to the extension's page", async () => {
   const root = await mkdtemp("/tmp/rstb-");
   cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -1148,18 +1163,7 @@ test.skipIf(!enabled)("a computer share works on websites only, also when the ta
   await mkdir(join(root, ".rechrome"), { recursive: true });
   await writeFile(join(root, ".rechrome", "shares.json"), JSON.stringify(shares));
   const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all" });
-  const base = `http://127.0.0.1:${JSON.parse(readFileSync(join(root, ".rechrome", "listeners.json"), "utf8")).listeners[0].port}`;
-  const as = (device: { token: string }) => {
-    const headers = { Authorization: `Bearer ${bearerOf(device.token)}`, "Content-Type": "application/json" };
-    const run = async (...args: string[]) => {
-      const answer = await (await fetch(`${base}/run`, { method: "POST", headers, body: JSON.stringify({ identity: { key: "/w", profile: "qa" }, args }) })).json() as { status: number; stdout: string; stderr: string; files?: string[]; secretOut?: string };
-      const pid = Number(/opened with pid (\d+)/.exec(answer.stdout)?.[1]);
-      if (pid) cleanups.push(() => { try { process.kill(pid, "SIGKILL"); } catch {} });
-      expect(JSON.stringify(answer)).not.toContain(browser.token);
-      return answer;
-    };
-    return Object.assign(run, { file: (name: string) => fetch(`${base}/files/${name}`, { headers }) });
-  };
+  const as = clientOf(root, browser);
   const mine = as(desk!), code = as(lap!);
   const extensionPage = `chrome-extension://${EXTENSION_ID}/`; // connect.html for the first session in the profile, session.html after that
   const fine = async (...args: string[]) => { const answer = await mine(...args); expect(answer).toMatchObject({ status: 0 }); return answer; };
@@ -1190,7 +1194,7 @@ test.skipIf(!enabled)("a computer share works on websites only, also when the ta
   for (const args of [["eval", "() => localStorage['auth-token'].split('').join(' ')"], ["localstorage-list"], ["localstorage-get", "auth-token"], ["localstorage-set", "auth-token", "x"], ["read-storage", "local", "auth-token", `--allow-domain=${EXTENSION_ID}`],
     ["sessionstorage-list"], ["snapshot"], ["screenshot"], ["pdf"], ["requests"], ["cookie-list"], ["press", "a"], ["type", "a"], ["paste", "a"], ["network", "start"], ["record", "--seconds=1"]]) {
     const refused = await mine(...args);
-    expect([args[0], refused.status, refused.stderr]).toEqual([args[0], 1, expect.stringMatching(/The tab shows chrome-extension:\S+\/connect\.html\. Another computer can only use websites/)]);
+    expect([args[0], refused.status, refused.stderr]).toEqual([args[0], 1, expect.stringMatching(/The tab shows chrome-extension:\S+\/connect\.html\. Shares only use websites/)]);
     expect([refused.stdout, refused.files ?? [], refused.secretOut]).toEqual(["", [], undefined]);
   }
   const reloaded = await mine("reload");
@@ -1249,4 +1253,80 @@ test.skipIf(!enabled)("a computer share works on websites only, also when the ta
   expect((await code("unroute", "**")).stdout).toContain("Removed 1 route");
   await mine("close");
   await code("close");
+}, 240_000);
+
+test.skipIf(!enabled).each(["a guest's share", "a listener's own link"])("%s works on websites only, from the first command on", async who => {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const url = site(), files = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("a,b\n", { headers: { "Content-Type": "text/csv", "Content-Disposition": "attachment; filename=list.csv" } }) });
+  cleanups.push(() => files.stop(true));
+  const browser = await startBrowser(root), shares: ShareConfig = { version: 1, shares: [] };
+  const device = redeemInvite(shares, createShare(shares, { label: "guest", profiles: ["qa"], via: ["qa"] }).id, "desk");
+  await mkdir(join(root, ".rechrome"), { recursive: true });
+  await writeFile(join(root, ".rechrome", "shares.json"), JSON.stringify(shares));
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all" });
+  explain = async () => h.daemonLog().slice(-3000);
+  const file = join(root, ".rechrome", "listeners.json"), config = JSON.parse(readFileSync(file, "utf8"));
+  Object.assign(config.listeners[0], { eval: true, readSecrets: true, readHeaders: true });
+  await writeFile(file, JSON.stringify(config));
+  await h.restart();
+  const guest = clientOf(root, browser)(who === "a guest's share" ? device : config.listeners[0]);
+  const fine = async (...args: string[]) => { const answer = await guest(...args); expect({ args, ...answer }).toMatchObject({ status: 0 }); return answer; };
+  const toItsStart = async () => {
+    await guest("eval", "() => { setTimeout(() => history.go(1 - history.length), 50); return 1; }");
+    await until("the extension's page", async () => (await guest("tab-list")).stdout.includes(`chrome-extension://${EXTENSION_ID}/`));
+  };
+  const refusesAll = async () => {
+    for (const args of [["eval", "() => 1"], ["eval", "() => localStorage.length"], ["read-storage", "local", "auth-token", `--allow-domain=${EXTENSION_ID}`], ["snapshot"], ["screenshot"], ["console"], ["click", "body"], ["press", "a"],
+      ["type", "a"], ["paste", "a"], ["reload"], ["resize", "800", "600"], ["network", "start"], ["record", "--seconds=1"]]) {
+      const { status, stdout, stderr, files = [], secretOut } = await guest(...args);
+      expect({ args, status, stdout, stderr, files, secretOut }).toEqual({ args, status: 1, stdout: "", stderr: expect.stringMatching(/The tab shows chrome-extension:\S+\/(connect|session)\.html\. Shares only use websites/), files: [], secretOut: undefined });
+    }
+  };
+
+  // First commands: a download, a page that doesn't come, a list of tabs.
+  const list = (await fine("open", `http://127.0.0.1:${files.port}/`)).files!.find(f => f.endsWith("/list.csv"))!;
+  expect(await (await guest.file(list)).text()).toBe("a,b\n");
+  await fine("close");
+  expect(await guest("open", url("/nothing"))).toMatchObject({ status: 1, stdout: expect.stringContaining("ERR_ABORTED") });
+  await fine("tab-list");
+  await fine("open", url("/a"));
+  expect((await fine("eval", "() => document.title")).stdout).toContain('"/a"');
+  await fine("eval", "() => localStorage.setItem('k', 'v')");
+  expect(await guest("read-storage", "local", "k", "--allow-domain=127.0.0.1")).toMatchObject({ status: 0, secretOut: "v" });
+  await toItsStart();
+  await refusesAll();
+  expect(await guest("open")).toMatchObject({ status: 0, existingSession: true });
+  await fine("tab-new", url("/b"));
+  expect((await fine("snapshot")).stdout).toContain("/b");
+  expect((await guest("tab-select", "0")).stdout).toBe("");
+  // Side by side with changes of tab, a command is on a website or refused.
+  const times = async (what: () => Promise<unknown>) => { for (let i = 0; i < 4; i++) await what(); };
+  await Promise.all([
+    times(async () => { await guest("tab-select", "1"); await guest("tab-select", "0"); }),
+    times(async () => expect((await guest("read-storage", "local", "auth-token", `--allow-domain=${EXTENSION_ID}`)).secretOut).toBeUndefined()),
+    times(async () => { const { status, stdout } = await guest("snapshot"); expect({ status, stdout }).toEqual(status ? { status: 1, stdout: "" } : { status: 0, stdout: expect.stringContaining("/b") }); }),
+  ]);
+  await fine("goto", url("/c"));
+  expect((await fine("eval", "() => document.title")).stdout).toContain('"/c"');
+  await fine("close");
+
+  // The same without an address.
+  await fine("open");
+  expect((await fine("eval", "() => self.origin")).stdout).toContain('"null"');
+  await fine("snapshot");
+  await toItsStart();
+  await refusesAll();
+  await fine("goto", url("/d"));
+
+  // What a website shows without an address of its own is still the website's, and so is Chrome's page for one that doesn't answer.
+  await guest("eval", "() => { location.href = URL.createObjectURL(new Blob(['<title>made here</title>'], { type: 'text/html' })); }");
+  await until("the page made by a website", async () => (await guest("tab-list")).stdout.includes("(blob:http"));
+  expect((await fine("eval", "() => document.title")).stdout).toContain("made here");
+  const nobody = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), gone = `http://127.0.0.1:${nobody.port}/`;
+  nobody.stop(true);
+  expect((await guest("goto", gone)).stdout).toContain("ERR_CONNECTION_REFUSED");
+  await fine("snapshot");
+  await fine("goto", url("/e"));
+  await fine("close");
 }, 240_000);

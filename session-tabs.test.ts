@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
-  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionId, extensionSessionParam, idleSessions, isPersonsPage, isRechSession, keepLastTab,
+  buildCloseTabsCode, closeSessionTabs, describeCloseTabs, envDurationMs, extensionSessionId, extensionSessionParam, idleSessions, isRechSession, keepLastTab,
   keepSessionTabs, leftoverTabs, onlyBlankTabs, parseCloseTabsResult, parseDurationMs, sessionDisplayName, sessionOfSocket, tabPolicy, tabsLeft, watchSession,
   type CloseTabsOptions, type SessionEnd,
 } from "./session-tabs.ts";
@@ -581,10 +581,4 @@ test("a failed open leaves only blank tabs, unless something had loaded", () => 
   expect(onlyBlankTabs("- 0: (current) [](https://example.com/slow)")).toBe(false);
   expect(onlyBlankTabs(`- 0: (current) [Status](${ext}/status.html)`)).toBe(false);
   expect(onlyBlankTabs("The browser 'x' is not open")).toBe(false);
-});
-
-test("the extension's pages are for persons, but for those where a session starts", () => {
-  const page = (path: string) => `chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/${path}`;
-  for (const path of ["status.html", "status.html?setup=1.x", "%73tatus.html", "connect.htmlx", "manifest.json"]) expect(isPersonsPage(page(path))).toBe(true);
-  for (const address of [page("connect.html?token=x"), page("connect.html"), page("session.html#x"), "https://example.com/?next=chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/status.html", "about:blank", ""]) expect(isPersonsPage(address)).toBe(false);
 });

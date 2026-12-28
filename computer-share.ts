@@ -108,26 +108,33 @@ export function webPattern(pattern: string): string {
   throw new Error("A pattern begins with ** or with http:// or https://, such as **/api/users");
 }
 
-// ---------- the page a command works on ----------
+// ---------- the page a command works on: for every share, and every link to only some profiles ----------
 
 /** What works on any page: looking which tabs there are, going elsewhere, ending. A dialog has to be answered before anything else works. */
-const ANY_PAGE = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "go-back", "go-forward", "reload", "focus", "close", "detach", "dialog-accept", "dialog-dismiss"]);
+const ANY_PAGE = new Set(["open", "goto", "tab-new", "tab-list", "tab-select", "tab-close", "go-back", "go-forward", "focus", "close", "detach", "dialog-accept", "dialog-dismiss"]);
 /** Of these, the ones that say nothing about what is on the page. */
 const SHOWS_NO_PAGE = new Set(["tab-list", "tab-close", "focus", "close", "detach"]);
 const LOADS = new Set(["open", "goto", "tab-new", "reload"]);
 
-const PAGE_REFUSED = "Another computer can only use websites. Go to one, or close this tab.";
-const isWebsite = (address: string) => /^https?:\/\//i.test(address) || /^about:blank(?:[?#]|$)/.test(address);
+const PAGE_REFUSED = "Shares only use websites. Go to one, or close this tab.";
+// Also a page that a website made (blob:), a blank one, and Chrome's own for an address that didn't open, which holds nothing.
+const WEBSITE = /^(?:(?:blob:)?https?:\/\/|about:blank(?:[?#]|$)|chrome-error:)/i;
+const isWebsite = (address: string) => WEBSITE.test(address);
+const UNCERTAIN = "The command ran, but it isn't certain which page it was on, so its answer isn't shown.";
 /** An address without its query: that of the extension's connect page holds the extension's token. */
 const named = (address: string) => address.replace(/[?#][\s\S]*$/, "").slice(0, 200) || "a page without an address";
 
-// Also counts how often the session's tabs went to something else than a website, so that a command sees when its tab
-// was there and came back. Chrome's own error page (chrome-error:) holds nothing.
+// Also counts how often the session's tabs went to something else than a website, or left it, so that a command sees
+// when its tab was there meanwhile.
 const LOOK = `async page => {
   const context = page.context(), key = Symbol.for("rechrome.otherPages");
   if (!context[key]) {
     const seen = context[key] = { count: 0 };
-    const watch = p => p.on("framenavigated", f => { if (f === p.mainFrame() && !/^(https?:|about:blank|chrome-error:|$)/i.test(f.url())) seen.count++; });
+    const watch = p => {
+      const isOther = () => !!p.url() && !${WEBSITE}.test(p.url());
+      let was = isOther();
+      p.on("framenavigated", f => { if (f !== p.mainFrame()) return; const is = isOther(); if (was || is) seen.count++; was = is; });
+    };
     context.pages().forEach(watch);
     context.on("page", watch);
   }
@@ -169,17 +176,67 @@ export function currentAddress(list: string): string {
   return addresses.find(a => !isWebsite(a)) ?? addresses.at(-1)!;
 }
 
+/** These change which tab is the session's current one, so nothing else may run meanwhile (`focus`: in sessions of an older rechrome). */
+const CHANGES_TAB = new Set(["open", "tab-new", "tab-select", "tab-close", "focus"]);
+/**
+ * These wait for no other command. A dialog has to be answered while one runs; the others can take long, and stay with
+ * the page they began on: `eval` asks there itself (EVAL_GUARD), `record` too (onlyOnWebsite), `read-headers` hears websites only.
+ */
+const NEEDS_NO_TURN = new Set(["tab-list", "close", "detach", "dialog-accept", "dialog-dismiss", "eval", "record", "read-headers", "run-code"]);
+const TURN_WAIT_MS = 20_000;
+export const NO_TURN = "Another command of this session is still running, so nothing was done. Try again when it has ended.";
+
+const turns = new Map<string, { open: number; change: Promise<unknown>; others: Promise<unknown>[] }>();
+
+/**
+ * A session carries out commands side by side, each on the tab that is current at that moment. So that the looks of
+ * guardPage are at the tab the command works on, a change of tab waits for the commands before it, and those after it
+ * wait for the change. All others still run side by side. Returns what ends the turn; throws when it doesn't come in time.
+ */
+export async function takeTurn(session: string, args: readonly string[], waitMs = TURN_WAIT_MS): Promise<() => void> {
+  if (NEEDS_NO_TURN.has(args[0]!) || onlyPrints(args)) return () => {};
+  let turn = turns.get(session);
+  if (!turn) turns.set(session, turn = { open: 0, change: Promise.resolve(), others: [] });
+  const { promise: ended, resolve } = Promise.withResolvers<void>();
+  const changes = CHANGES_TAB.has(args[0]!), before = changes ? Promise.all([turn.change, ...turn.others]) : turn.change;
+  const all = Promise.all([before, ended]); // whoever comes later also waits for those before a command that gave up
+  if (changes) { turn.change = all; turn.others = []; } else turn.others.push(all);
+  turn.open++;
+  let isOver = false;
+  const end = () => {
+    if (isOver) return;
+    isOver = true;
+    resolve();
+    if (!--turn.open) turns.delete(session);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const inTime = await Promise.race([before.then(() => true), new Promise<false>(done => { timer = setTimeout(() => done(false), waitMs); })]);
+  clearTimeout(timer);
+  if (inTime) return end;
+  end();
+  throw new Error(NO_TURN);
+}
+
+/** Code for `run-code` that also asks the very page it got, before and after. Another tab may be the current one by then. */
+export const onlyOnWebsite = (code: string) => `async page => {
+  const check = () => { if (!${WEBSITE}.test(page.url())) throw new Error(${JSON.stringify(PAGE_REFUSED)}); };
+  check();
+  const result = await (${code})(page);
+  check();
+  return result;
+}`;
+
 export type PageGuard = {
   /** Why the command must not run, looked up right before it. */
   refusal?: string;
-  /** After it, or in between: why nothing of what it answers may be handed over. */
-  problem(): Promise<string | undefined>;
+  /** After it, or in between: why nothing of what it answers may be handed over. `stdout`: what it printed, which names the page it was on. */
+  problem(stdout?: string): Promise<string | undefined>;
 };
 
 /**
  * Websites only: a session's tab starts at the extension's page, which has the extension's token in its storage, and
  * `history.back()` leads there again. The page can change between the look and the command, so there is a second look
- * after it. `eval` also asks inside the page, in the same step (EVAL_GUARD). Code of `--run-code` can't be held back
+ * after it. The tab can't: takeTurn. `eval` also asks inside the page, in the same step (EVAL_GUARD). Code of `--run-code` can't be held back
  * like this.
  */
 export async function guardPage(target: SessionTarget, args: readonly string[]): Promise<PageGuard> {
@@ -193,13 +250,15 @@ export async function guardPage(target: SessionTarget, args: readonly string[]):
     if (before && !isWebsite(before.address)) return { refusal: `The tab shows ${named(before.address)}. ${PAGE_REFUSED}`, problem: async () => undefined };
   }
   return {
-    async problem() {
+    async problem(stdout = "") {
       let now: Look | undefined;
       try { now = await lookAt(target); }
-      catch { return "The command ran, but it isn't certain which page it was on, so its answer isn't shown."; }
+      catch { return UNCERTAIN; }
       if (!now) return undefined;
-      const bad = !isWebsite(now.address) && !now.address.startsWith("chrome-error:");
-      if (!bad && (before?.visits === undefined || now.visits === undefined || now.visits === before.visits)) return undefined;
+      // The session was still opening at the first look: its tab may have been at its start.
+      if (!anyPage && !before) return UNCERTAIN;
+      const bad = !isWebsite(now.address), printed = [...stdout.matchAll(/^- Page URL: (.+)$/gm)].some(([, address]) => !isWebsite(address!));
+      if (!bad && !printed && (before?.visits === undefined || now.visits === undefined || now.visits === before.visits)) return undefined;
       return `The command ran, but the tab ${bad ? `shows ${named(now.address)} now` : "was on another page than a website meanwhile"}, so its answer isn't shown. ${PAGE_REFUSED}`;
     },
   };
@@ -208,8 +267,13 @@ export async function guardPage(target: SessionTarget, args: readonly string[]):
 /** Whether a failed command's own error can be shown although its page can't: it only tells why an address didn't open. */
 export const errorOf = (args: readonly string[], stdout: string): string => LOADS.has(args[0]!) ? /^### Error\n[\s\S]*?(?=^### |(?![\s\S]))/m.exec(stdout)?.[0] ?? "" : "";
 
-/** In front of an `eval`: the page's own address decides, in the step that runs the code. It has no quotes, so it can be taken out of the echo. */
-export const EVAL_GUARD = "/^(https?|about|blob|data):$/.test(location.protocol) ? 0 : (() => { throw Error(`This is not a website.`) })(), ";
+/**
+ * In front of an `eval`: the page's own address decides, in the step that runs the code. A blank page can be the
+ * extension's too, in a session that an older rechrome has opened: that shows in its origin. The code behind it can declare a
+ * `self` or `location` of its own that counts here already. Such a one has no origin or protocol, so both have to be there
+ * and be a website's. No quotes, so it can be taken out of the echo.
+ */
+export const EVAL_GUARD = "/^(https?|about|blob|data|chrome-error):$/.test(location.protocol) && /^(null$|https?:)/.test(self.origin) ? 0 : (() => { throw Error(`This is not a website.`) })(), ";
 
 export function guardEval(args: readonly string[]): string[] {
   const at = operandIndex(args);

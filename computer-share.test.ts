@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { renewFor } from "./ui/src/forms.ts";
 import { LinksPanel, Shares, computerHint } from "./ui/src/views/Shares.tsx";
-import { COMPUTER_COMMANDS, COMPUTER_OWN_COMMANDS, COMPUTER_REFUSED, COMPUTER_REFUSED_OPTIONS, EVAL_GUARD, computerWire, currentAddress, errorOf, guardEval, isOwnFile } from "./computer-share.ts";
+import { COMPUTER_COMMANDS, COMPUTER_OWN_COMMANDS, COMPUTER_REFUSED, COMPUTER_REFUSED_OPTIONS, EVAL_GUARD, computerWire, currentAddress, errorOf, guardEval, guardPage, isOwnFile, onlyOnWebsite, takeTurn } from "./computer-share.ts";
 import { authorizeProfileCommand } from "./listeners.ts";
 import { KNOWN_COMMANDS } from "./audit.ts";
 import { COMPUTER_CODE_EXPOSURE, COMPUTER_EXPOSURE, shareExposure, shareStatus } from "./manage-api.ts";
@@ -117,16 +120,125 @@ test("a computer share is held to its profiles; other shares allow what they did
 });
 
 test("the page decides itself whether an eval runs there", () => {
-  const run = (protocol: string, code: string) => {
+  const run = (protocol: string, code: string, origin = "null") => {
     const [, sent] = guardEval(["eval", code]);
-    return new Function("location", "expr", "const value = eval(`(${expr})`); return typeof value === 'function' ? value() : value;")({ protocol }, sent);
+    return new Function("location", "self", "expr", "const value = eval(`(${expr})`); return typeof value === 'function' ? value() : value;")({ protocol }, { origin }, sent);
   };
-  for (const protocol of ["http:", "https:", "about:"]) { expect(run(protocol, "() => 7")).toBe(7); expect(run(protocol, "3, 4")).toBe(4); }
+  for (const protocol of ["http:", "https:", "about:", "blob:", "chrome-error:"]) { expect(run(protocol, "() => 7")).toBe(7); expect(run(protocol, "3, 4")).toBe(4); }
   for (const protocol of ["chrome-extension:", "chrome:", "file:", "view-source:", "devtools:"])
     for (const code of ["() => 7", "7", "1), (7", "/* */ 7"]) expect(() => run(protocol, code)).toThrow("not a website");
+  for (const protocol of ["about:", "blob:"]) expect(() => run(protocol, "7", `chrome-extension://${"m".repeat(32)}`)).toThrow("not a website");
+  // Names that the code declares itself count from its beginning.
+  const extension = `chrome-extension://${"m".repeat(32)}`;
+  for (const [name, protocol] of [["self", "about:"], ["location", "chrome-extension:"], ["location", "about:"]] as const)
+    for (const code of [`0); function ${name}(){} (7`, `0); var ${name}; (7`, `0); { function ${name}(){} } (7`]) expect(() => run(protocol, code, extension)).toThrow();
   expect(guardEval(["eval", "--wait=none", "--", "-1"])).toEqual(["eval", "--wait=none", "--", `${EVAL_GUARD}-1`]);
   expect(guardEval(["click", "e1"])).toEqual(["click", "e1"]);
   expect(EVAL_GUARD).not.toMatch(/['"\\\n]/); // so it is the same in the echo, however that quotes it
+});
+
+test.skipIf(process.platform === "win32")("a share's command needs a website before it, after it, and in between", async () => {
+  const root = mkdtempSync(join(tmpdir(), "rs-")), start = `chrome-extension://${"m".repeat(32)}/session.html?token=x`, web = "https://a.test/";
+  let looks: [address: string, visits: number][] = [], asked = 0;
+  const server = createServer(socket => socket.once("data", data => {
+    asked++;
+    const [address, visits] = looks.shift()!;
+    socket.end(`${JSON.stringify({ id: JSON.parse(String(data)).id, result: { text: JSON.stringify({ result: JSON.stringify({ address, visits }) }) } })}\n`);
+  }));
+  const target = { socketRoot: root, session: "s", cwd: root };
+  const listen = () => new Promise<void>(done => server.listen(join(root, "s.sock"), done));
+  /** What comes of a command between these two looks: "ran", or why not. */
+  const outcome = async (args: string[], before: typeof looks, after: typeof looks, stdout = "") => {
+    looks = [...before, ...after];
+    const guard = await guardPage(target, args);
+    if (guard.refusal) return guard.refusal;
+    expect(looks).toHaveLength(after.length);
+    return await guard.problem(stdout) ?? "ran";
+  };
+  try {
+    // Without a session there is no page. One that came up meanwhile started at the extension's.
+    const early = await guardPage(target, ["snapshot"]);
+    expect([early.refusal, await early.problem()]).toEqual([undefined, undefined]);
+    await listen();
+    looks = [[web, 0]];
+    expect(await early.problem()).toContain("isn't certain which page");
+
+    for (const address of [web, "http://a.test/", "about:blank", "about:blank#x", "blob:https://a.test/1", "chrome-error://chromewebdata/"])
+      expect([address, await outcome(["snapshot"], [[address, 2]], [[address, 2]])]).toEqual([address, "ran"]);
+    for (const address of [start, start.replace("session", "connect"), start.replace("session", "status"), `blob:${start}`, "chrome://version/", "file:///x", "view-source:https://a.test/", "about:srcdoc", ""])
+      for (const command of ["snapshot", "eval", "read-storage", "reload", "click", "record"]) expect(await outcome([command, "x"], [[address, 0]], [])).toContain("Shares only use websites");
+    expect(await outcome(["snapshot"], [[start, 0]], [])).not.toContain("token");
+    expect(await outcome(["click", "e1"], [[web, 0]], [[start, 1]])).toContain("/session.html now, so its answer isn't shown");
+    expect(await outcome(["click", "e1"], [[web, 0]], [[web, 1]])).toContain("another page than a website meanwhile");
+    // Going elsewhere works from any page. What it shows has to be a website, also when the tab has moved on since.
+    expect(await outcome(["goto", web], [], [[web, 0]])).toBe("ran");
+    expect(await outcome(["go-back"], [], [[start, 0]])).toContain("isn't shown");
+    expect(await outcome(["go-back"], [], [[web, 1]], `### Page\n- Page URL: ${start}\n`)).toContain("another page than a website meanwhile");
+    expect(await outcome(["go-back"], [], [[web, 1]], `### Page\n- Page URL: ${web}\n`)).toBe("ran");
+    asked = 0;
+    for (const args of [["tab-list"], ["tab-close"], ["focus"], ["close"], ["record", "stop"], ["snapshot", "--help"]]) expect(await outcome(args, [], [])).toBe("ran");
+    expect(asked).toBe(0);
+  } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a change of tab waits for the commands before it, and later ones wait for the change", async () => {
+  const order: string[] = [], turns: Record<string, Promise<() => void>> = {};
+  const start = (name: string, ...args: string[]) => { (turns[name] = takeTurn("a", args)).then(() => order.push(name), () => {}); return Bun.sleep(5); };
+  const end = async (name: string) => { (await turns[name]!)(); await Bun.sleep(5); };
+  await start("click", "click", "e1");
+  await start("picture", "screenshot");
+  await start("select", "tab-select", "1");
+  await start("late", "snapshot");
+  await start("new", "tab-new");
+  expect(order).toEqual(["click", "picture"]);
+  // Another session, and what has to work or can take long meanwhile.
+  (await takeTurn("b", ["tab-close"]))();
+  for (const args of [["tab-list"], ["close"], ["dialog-accept"], ["eval", "1"], ["record"], ["read-headers"], ["tab-select", "--help"]]) (await takeTurn("a", args))();
+  await end("click");
+  await end("click");
+  expect(order).toEqual(["click", "picture"]);
+  await end("picture");
+  expect(order).toEqual(["click", "picture", "select"]);
+  // One that gives up doesn't let those behind it go first.
+  await expect(takeTurn("a", ["tab-select", "0"], 5)).rejects.toThrow("nothing was done");
+  await start("last", "click", "e2");
+  await end("select");
+  await end("late");
+  expect(order.slice(3)).toEqual(["late", "new"]);
+  await end("new");
+  expect(order.at(-1)).toBe("last");
+  await end("last");
+  (await takeTurn("a", ["tab-new"], 5))();
+});
+
+test("what a recording takes is from the page that it asks", async () => {
+  const web = "https://a.test/", other = `chrome-extension://${"m".repeat(32)}/session.html`;
+  const take = (...addresses: string[]) => (0, eval)(`(${onlyOnWebsite("async page => page.shot")})`)({ shot: "picture", url: () => addresses.shift() }) as Promise<string>;
+  expect(await take(web, web)).toBe("picture");
+  await expect(take(other, web)).rejects.toThrow("only use websites");
+  await expect(take(web, other)).rejects.toThrow("only use websites");
+});
+
+test.skipIf(process.platform === "win32")("a look counts when a tab went to another page than a website, and when it left it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "rs-")), other = `chrome-extension://${"m".repeat(32)}/session.html`;
+  const page = (address: string) => {
+    let heard = (_frame: unknown) => {};
+    const frame = {}, self = { url: () => address, mainFrame: () => frame, on: (_: string, f: typeof heard) => { heard = f; }, context: () => context, goto: (to: string) => { address = to; heard(frame); } };
+    return self;
+  };
+  const current = page("https://a.test/"), second = page(other), context = { pages: () => [current, second], on: () => {} };
+  const server = createServer(socket => socket.once("data", async data => {
+    const { id, params } = JSON.parse(String(data));
+    socket.end(`${JSON.stringify({ id, result: { text: JSON.stringify({ result: await (0, eval)(`(${params.args._[1]})`)(current) }) } })}\n`);
+  }));
+  try {
+    await new Promise<void>(done => server.listen(join(root, "s.sock"), done));
+    const during = async (what: () => void) => { const guard = await guardPage({ socketRoot: root, session: "s", cwd: root }, ["click"]); what(); return guard.problem(); };
+    expect(await during(() => current.goto("https://b.test/"))).toBeUndefined();
+    expect(await during(() => second.goto("https://b.test/"))).toContain("another page than a website meanwhile");
+    expect(await during(() => second.goto("https://c.test/"))).toBeUndefined();
+    expect(await during(() => { current.goto(other); current.goto("https://a.test/"); })).toContain("another page than a website meanwhile");
+  } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("the current address in a list of tabs, whatever a page calls itself", () => {
