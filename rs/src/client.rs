@@ -463,6 +463,11 @@ impl Client {
             self.call_serve(&close, &identity, profile.as_deref(), true)?;
             return self.run(run_args, verbatim, true);
         }
+        // Where it ran, when that was another computer of the daemon's owner.
+        let computer = match served.get("computer") {
+            Some(Value::Str(s)) if !s.text.is_empty() => Some(lossy(&js_units(s))),
+            _ => None,
+        };
         let existing_session = served.get("existingSession").is_some_and(Value::truthy);
         let open_with_url = run_args.first().map(String::as_str) == Some("open") && args::operand_index(&run_args).is_some();
         if existing_session && open_with_url {
@@ -492,6 +497,9 @@ impl Client {
         }
         if !verbatim && failed && (hints::missing_session(&stdout_text) || hints::missing_session(&stderr_text)) {
             let mut command = vec!["rech".to_string()];
+            if let Some(computer) = &computer {
+                command.push(format!("--on {computer}"));
+            }
             if let Some(p) = self.override_profile.as_ref().filter(|p| !p.is_empty()) {
                 command.push("--profile".into());
                 command.push(hints::hint_arg(p, "<profile>"));
@@ -505,11 +513,19 @@ impl Client {
             let (Out::Text(out), Out::Text(err)) = (&stdout, &stderr) else { return Err(self.decline()) };
             stdout = Out::Text(hints::remove_vendor_suggestion(out));
             stderr = Out::Text(hints::remove_vendor_suggestion(err));
-            self.error_line(&format!("[rech] From this worktree, run `{}` to open the session. If the extension times out, reload Playwright MCP Bridge at chrome://extensions and retry.", command.join(" ")));
+            self.error_line(&format!("[rech] From this worktree, run `{}` to open the session.{}", command.join(" "), if computer.is_some() { "" } else { " If the extension times out, reload Playwright MCP Bridge at chrome://extensions and retry." }));
         }
         match &stderr {
             Out::Text(stderr) if !stderr.is_empty() => {
-                if crate::jsstr::contains(stderr, "Extension connection timeout") {
+                let timed_out = crate::jsstr::contains(stderr, "Extension connection timeout");
+                // From another computer (computers.ts): what follows is about this one.
+                let advice = match served.get("advice") {
+                    Some(Value::Str(s)) if !s.text.is_empty() => Some(lossy(&js_units(s))),
+                    _ => None,
+                };
+                if let (true, Some(advice)) = (timed_out, advice) {
+                    self.error_line(&format!("[rech] {advice}"));
+                } else if timed_out {
                     let env = self.request_env(profile.as_deref());
                     let has_token = env.iter().any(|(k, v)| *k == "PLAYWRIGHT_MCP_EXTENSION_TOKEN" && !v.is_empty()) || hints::reload_the_extension(stderr);
                     let profile_arg = profile.as_ref().map(|p| format!(" --profile {}", quote_str(p))).unwrap_or_default();
@@ -1126,6 +1142,10 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
         return Err(Stop::HandBack);
     }
     if argv.iter().any(|a| SPECIAL.contains(&a.as_str())) || env.truthy("RECH_BACKGROUND").is_some() {
+        return Err(Stop::HandBack);
+    }
+    // Another computer of the owner's (computers.ts): its name is looked up there.
+    if argv.iter().any(|a| a == "--on" || a.starts_with("--on=")) || env.truthy("RECH_ON").is_some() {
         return Err(Stop::HandBack);
     }
     let url = crate::url::parse(&raw)?;

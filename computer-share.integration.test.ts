@@ -13,7 +13,7 @@ const signal = `http://127.0.0.1:${relay.port}/`;
 const cleanups: Array<() => unknown> = [() => relay.stop(true)];
 afterAll(async () => { for (const c of cleanups.reverse()) { try { await c(); } catch {} } });
 
-const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "computer-share.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "token-handover.ts", "desktop-apps.ts", "desktop-apps.json", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
+const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "computer-share.ts", "computers.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "token-handover.ts", "desktop-apps.ts", "desktop-apps.json", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
 const reserve = () => { const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };
 const LINK = /http:\/\/127\.0\.0\.1:\d+\/share\/#rech1_invite_[1-9A-HJ-NP-Za-km-z]{28}/;
 
@@ -67,8 +67,10 @@ End the access with: rech share revoke computer
 
   ${link}
 
-On the other computer: rech connect     then paste the link
-rech commands there then work in this Chrome profile, not in a browser of that computer.
+On the other computer: rech computer add -     then paste the link
+rech --on <name> open <url> there then opens in this Chrome profile, and everything else in that computer's own Chrome.
+If that computer has no rechrome daemon of its own: rech connect     then paste the link
+All rech commands there then work in this Chrome profile.
 `);
   const first = (await shares())[0];
   expect(first).toMatchObject({ label: "computer", computer: true, profiles: ["you@example.com"], maxDevices: 1, inviteTtlMs: 3_600_000 });
@@ -81,7 +83,7 @@ rech commands there then work in this Chrome profile, not in a browser of that c
   expect(which.code).toBe(1);
   expect(which.stderr).toContain("--profile <name>");
   expect(which.stderr).toContain("work@example.com");
-  for (const wrong of [["computer"], ["computer", "add"], ["computer", "invite", "--name", "Bad Name!", "--profile", "work@example.com"], ["computer", "invite", "--profile", "nobody@example.com"]])
+  for (const wrong of [["computer", "add"], ["computer", "add", link], ["computer", "rm"], ["computer", "invite", "--yes"], ["computer", "invite", "--name", "Bad Name!", "--profile", "work@example.com"], ["computer", "invite", "--profile", "nobody@example.com"]])
     expect((await rech(root, wrong)).code).toBe(1);
   expect(await shares()).toHaveLength(1);
 

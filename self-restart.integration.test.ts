@@ -5,6 +5,8 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wasRefused } from "./rechrome.ts";
+import { bearerOf } from "./secret.ts";
+import { createShare, redeemInvite, type ShareConfig } from "./shares.ts";
 import { restartWhenQuiet, trialStart } from "./serve.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { WebrtcClient } from "./webrtc.ts";
@@ -98,8 +100,17 @@ test.skipIf(process.platform === "win32")("a daemon restarts into an installed u
   const other = async (args: string[], more = {}) => (await post(args, more)).json();
 
   await install("1.60.0");
+  // Another computer of the owner's (computers.ts) has sessions here and asks for them every second. That is no use of the daemon.
+  const mine: ShareConfig = { version: 1, shares: [] };
+  const share = createShare(mine, { label: "computer", profiles: ["qa"], via: ["local"], computer: true }), device = redeemInvite(mine, share.id, "lap");
+  await writeFile(join(home, ".rechrome", "shares.json"), JSON.stringify(mine), { mode: 0o600 });
   start();
   await until("the daemon is up", ping);
+  const load = () => fetch(`http://127.0.0.1:${port}/load?session=ab12cd34`, { headers: { authorization: `Bearer ${bearerOf(device.token!)}` } });
+  expect(await (await load()).json()).toMatchObject({ sessions: { ab12cd34: "none" } });
+  expect((await fetch(`http://127.0.0.1:${port}/load`, { headers: { authorization: `Bearer ${"k".repeat(24)}` } })).status).toBe(404);
+  const asking = setInterval(() => void load().catch(() => {}), 1000);
+  cleanups.push(() => clearInterval(asking));
   expect(await rech("tab-list")).toMatchObject({ code: 0, stdout: "ran tab-list\n" });
   // Somebody on another computer.
   const { stdout: shared } = await rech("share", "new", "qa", "--name", "friend", "--signal", `http://127.0.0.1:${relay.port}/`);

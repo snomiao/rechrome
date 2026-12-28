@@ -188,8 +188,11 @@ pub fn operand_index(args: &[String]) -> Option<usize> {
 }
 
 pub fn normalize_command_args(args: &[String]) -> Vec<String> {
-    let mut normalized = command_first(args);
-    if matches!(normalized.first().map(String::as_str), Some("tabs" | "list")) {
+    let mut all = command_first(args);
+    let lead = all.iter().take_while(|a| a.starts_with("-s=")).count();
+    let mut normalized = all.split_off(lead);
+    // `-s=a list` stays the CLI's own list.
+    if lead == 0 && matches!(normalized.first().map(String::as_str), Some("tabs" | "list")) {
         normalized[0] = "tab-list".into();
     }
     if matches!(normalized.first().map(String::as_str), Some("open" | "goto" | "tab-new")) {
@@ -197,7 +200,8 @@ pub fn normalize_command_args(args: &[String]) -> Vec<String> {
             normalized[i] = with_default_scheme(&normalized[i]);
         }
     }
-    normalized
+    all.append(&mut normalized);
+    all
 }
 
 fn is_letter(c: u8) -> bool {

@@ -221,7 +221,27 @@ rech computer invite --name desk --profile you@example.com
 # End the access with: rech share revoke computer-desk
 ```
 
-On the other computer, run `rech connect` and paste the link.
+On the other computer, run `rech computer add -` and paste the link. It shows whose computer that is and asks first. Then you say where a session opens:
+
+```bash
+rech --on desk open https://example.com   # on the other one, in the same account's profile
+rech snapshot                             # follows the session there, without --on
+rech close                                # and ends it there
+rech open https://example.com             # without --on: on this computer, as before
+rech computer                             # which there are, and whether they answer
+```
+
+- **A session stays where it was opened** until you close it. `--on` counts for that one session. `RECH_ON=desk` (in the shell, or in the project's `.rechrome/.env.local`) opens new sessions there without it, and `--on here` overrides that.
+- **The same account email counts as the same profile.** Websites can still be signed in differently on the two. Only accounts that you accepted are used: if the other computer offers another one later, `rech computer set desk --profile <email>` accepts it.
+- **`localhost` is the other computer's** in a session that is there. rech refuses it unless you opened the session with `--on`.
+- **When the other one doesn't answer**, rech says whether the command was sent. It never sends one again that may have run, and never moves a session. `rech close` works meanwhile: the other computer closes the tabs when it is back.
+- **`rech session ls`** also shows the sessions on the other computers. `close-all`, `kill-all` and `rech session leftovers` are about this computer only.
+- **`rech computer rm desk`** forgets it here. `rech share revoke computer-desk` over there ends the access.
+- It works in one direction. For the other one, make a link on this computer too.
+
+A computer without a rechrome daemon of its own can use the link with `rech connect` instead. Then all its commands go to the other one.
+
+About the access itself:
 
 - **What it allows**: everything that works in a tab of that profile, with all its options: `eval`, `pdf`, mouse and keyboard, cookies, storage, network requests, `read-*`, uploads from the other computer, `rech record`. Not: this computer's files, its other profiles, `run-code`, `audio`, traces, or anything about rechrome itself. A command that a later version adds is refused until it was looked at.
 - **Websites only**: as for every share, commands work on `http(s)` pages and `about:blank`. On any other page (the extension's own, for example) only going elsewhere, listing tabs and closing them work.
@@ -620,6 +640,7 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 |---|---|---|
 | `RECHROME_URL` | Connection URL (`http(s)://…#key=…` or `#rech1_…`; accepts `?profile=`, `?extension_id=`, `?token=`, `?user_data_dir=`) | Generated `127.0.0.1:13775` on `serve` |
 | `RECHROME_PROFILE` | Default profile selector (`--profile` overrides it; ignored by `status`/`profile`) | — |
+| `RECH_ON` | The computer where new sessions open, as with `--on`: a name from `rech computer`, or `here` | `here` |
 | `RECH_IDENTITY` | Session bucket mode: `worktree` \| `branch` \| `cwd` | `worktree` |
 | `RECH_BACKGROUND` | Whether commands leave the tab you look at in front: `1` always, `0` never (`--fg`, `--bg` override it) | Yes, except at a terminal ([details](#tabs-in-the-background)) |
 | `RECH_LINK_PORT` | Port of the extension's link to the daemon. `off`: every session starts through the connect page, in front ([details](#tabs-in-the-background)), ends when the extension is reloaded, and the extension doesn't update itself | A free one, kept |
