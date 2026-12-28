@@ -40,7 +40,8 @@ export type Share = {
   computer?: true;           // for one of the owner's own computers: everything in a tab of its profiles (computer-share.ts)
   runCode?: true;            // only with `computer`: also run-code, which is this whole computer
 };
-export type ShareConfig = { version: 1; shares: Share[] };
+/** `machine`: a random id, so that another computer notices when it is added twice (computers.ts). Never a secret. */
+export type ShareConfig = { version: 1; machine?: string; shares: Share[] };
 
 const LABEL = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
@@ -164,7 +165,7 @@ export function createShare(config: ShareConfig, opts: NewShareOptions): Share {
     approve: !!opts.approve,
     devices: [],
   };
-  if (opts.computer) share.computer = true;
+  if (opts.computer) { share.computer = true; config.machine ??= randomBytes(9).toString("base64url"); }
   if (opts.computer && opts.runCode) share.runCode = true;
   if (opts.reusable) { share.reusable = true; share.redeemed = 0; }
   config.shares.push(share);
@@ -325,13 +326,20 @@ export function parseDuration(text: string): number | undefined {
   return Math.round(Number(m[1]) * unit);
 }
 
-/** Every credential a WebRTC host should be reachable on: unused invites and devices. */
+/** How long a computer whose access was revoked still hears that. */
+const REVOKED_ROOM_MS = 30 * 86_400_000;
 /** Live credentials of shares offered on a WebRTC listener (`rtcNames`; the legacy "webrtc" always counts). */
 export function webrtcCredentials(config: ShareConfig, now = Date.now(), rtcNames: Iterable<string> = [DEFAULT_RTC]): Credential[] {
   const names = new Set([WEBRTC, DEFAULT_RTC, ...rtcNames]);
   const out: Credential[] = [];
   for (const share of config.shares) {
-    if (!share.via.some(v => names.has(v)) || shareProblem(share, now)) continue;
+    if (!share.via.some(v => names.has(v))) continue;
+    if (shareProblem(share, now)) {
+      // Another computer of the owner's would take a missing room for a computer that is switched off, and wait for it.
+      if (share.computer && share.revokedAt && now - share.revokedAt < REVOKED_ROOM_MS)
+        for (const device of share.devices) out.push({ share, kind: "device", token: device.token, device });
+      continue;
+    }
     // A used-up or expired invite keeps its room while the share lives, so whoever tries it hears
     // "already used" (a sign the link leaked) or "expired" rather than "host offline". Such a
     // room only ever answers with that refusal (see inviteProblem).

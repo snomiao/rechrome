@@ -61,6 +61,8 @@ export type AuditEntry = {
   // ---- what ----
   profile?: string;
   session?: string;
+  /** The other computer of the owner's where it ran (computers.ts). */
+  computer?: string;
   cmd?: string;
   args?: string[];
   /** The page it acted on, when known (query values masked). */

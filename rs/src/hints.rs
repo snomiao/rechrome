@@ -6,7 +6,7 @@
 use crate::jsstr::{ascii_ci_at, ascii_ci_find, find, is_line_terminator, is_space, lower_for_ascii, units};
 
 /// rechrome.ts RECH_COMMANDS, in its order.
-pub const RECH_COMMANDS: [&str; 21] = ["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade", "computer"];
+pub const RECH_COMMANDS: [&str; 22] = ["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade", "computer", "computers"];
 
 fn line_start(text: &[u16], at: usize) -> bool {
     at == 0 || is_line_terminator(text[at - 1])

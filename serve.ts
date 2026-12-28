@@ -1,12 +1,13 @@
 import { commandFirst, commandWordFirst, editorWire, isPlainClose, isPlainDetach, onlyPrints, operandIndex, parseEditor, pasteIntoPage, sessionArgs as splitSessionArgs, takeForeground, unreadableSession, withoutOpenOptions } from "./editor-input.ts";
 import { listsTabs, receiveUpload, readRequestJson, reapInputFiles, uploadsUnderWay } from "./scoped-upload.ts";
 import { createAudioHandler } from "./audio-bridge-server.ts";
-import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
+import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, canonicalProfileKeys, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
 import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
 import { EVAL_GUARD, errorOf, guardEval, guardPage, type PageGuard } from "./computer-share.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
+import { Computers, RETRY_CLOSE_MS, Ways, deviceKey, hasComputers, isTailnet, namedSession, readOn, sessionIdOf, type Here, type Route, type SessionState } from "./computers.ts";
 import { appendAudit, auditArgs, maskAddresses, pageUrlOf, transportOf, lastAuditTime, whyOf, SECRET_COMMANDS, type NewAuditEntry } from "./audit.ts";
 import { file } from "bun";
 import { createConnection } from "node:net";
@@ -181,6 +182,8 @@ const secretMasker = new SecretMasker();
 const secretSessions = new Set<string>();
 /** So long an installed update waits for a session to open, when none could keep the secrets for the next daemon. */
 const KEEPER_WAIT_MS = 12 * 60 * 60_000;
+/** A text file from another computer is held in memory, to look for secrets in it. */
+const ELSEWHERE_TEXT_BYTES = 100 * 1024 * 1024;
 const TEXT_OUTPUT = /\.(?:ya?ml|json|md|txt|log)$/i;
 // /run commands in flight, with the (real) output dir each writes to once known. A snapshot file
 // exists on disk before its command has checked it for password values, so a text download waits
@@ -1137,7 +1140,6 @@ export async function serve() {
    * again (`isBridgeTimeout` in rechrome.ts), which is not somebody closing the session.
    */
   const unansweredOpens = new Map<string, number>();
-  const RETRY_CLOSE_MS = 5_000;
   const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB");
   /** Its tabs may still be open: nobody closed them, and Chrome is still running. */
   const wasLost = (end: SessionEnd | undefined) => end?.cause === "extension-gone" || end?.cause === "process-gone";
@@ -1248,6 +1250,35 @@ export async function serve() {
     } finally { reaperRunning = false; }
   }, REAP_INTERVAL_MS);
 
+  /** What a session is doing, for another computer that asks (`/load`) and for this one. */
+  const stateOf = async (session: string): Promise<SessionState> => {
+    if (ending.has(session)) return "closing";
+    if (liveSessions().has(session) && await inputSessionLive(session)) return "open";
+    if ((sessionBusy.get(session) ?? 0) > 0) return "opening";
+    const end = endedSessions.get(session);
+    return end && wasLost(end) && !end.closed && Date.now() < end.at + (end.graceMs ?? 0) ? "waiting" : "none";
+  };
+  // The owner's other computers (computers.ts). Undefined without ~/.rechrome/computers.json: then nothing of it runs.
+  let computers: Computers | undefined;
+  const reloadComputers = () => {
+    if (!computers && !hasComputers()) return;
+    computers ??= new Computers({
+      dir: RECH_DIR, me: versionFields(ownVersion), way: new Ways(log, versionFields(ownVersion)), now: Date.now, sleep: Bun.sleep, log, here: stateOf,
+      account: async body => {
+        const registry = await readTokenRegistry(), keys = canonicalProfileKeys(registry), wanted = body.identity?.profile ?? body.env?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
+        if (!wanted && keys.length === 1) return keys[0]!;
+        const names = Object.fromEntries(Object.entries(await readChromeProfileCache().catch(() => null) ?? {}).flatMap(([dir, info]) => info.name ? [[dir, info.name]] : []));
+        try { return resolveAllowedProfile(wanted, keys, registry, names); }
+        catch { throw new Error(`${wanted ? `"${wanted}" is not a registered profile` : "Which profile? Put --profile <name> in front"}. Registered here: ${keys.join(", ") || "none"}`); }
+      },
+      mask: text => maskPasswordLines(secretMasker.mask(text)),
+      isSecret: value => { secretMasker.add(value, Infinity); },
+    });
+    if (!computers.reload()) { computers.close(); computers = undefined; return; }
+    void computers.check();
+  };
+  reloadComputers(); // before the first command: it may be for a session on another one
+
   // What the management API (manage-api.ts) needs from this daemon. `management` is the listener
   // the request came in on; UI remote control runs through it like a local client would.
   const manageCtx = (management: Listener, caller: ManageCtx["caller"]): ManageCtx => ({
@@ -1331,6 +1362,7 @@ export async function serve() {
     if (recordings.size > 0) return "a recording is running";
     if (audioHandler.isInUse(live)) return "its audio is in use";
     if (uploadsUnderWay()) return "an upload is under way";
+    if (computers?.waitsForAnswer) return "an open on another computer has not been answered yet";
     // The next daemon would not know: files to delete or never to serve, secrets that a page can still show and that no
     // session can keep for it, and what an `open` or `close` has to do about a lost session before the extension closes
     // its tabs.
@@ -1349,6 +1381,44 @@ export async function serve() {
       hasSaidItWaits = true;
       return "no session is open that could keep the secrets for the next daemon";
     }
+  };
+  /** How else another computer reaches this one. The key goes there, so only over https or the tailnet. */
+  const routesOf = async (share: ShareConfig["shares"][number]): Promise<Route[]> => {
+    const config = await readListeners().catch(() => null);
+    return share.via.flatMap((via): Route[] => {
+      const rtc = shareRtcListeners({ via: [via], signal: share.signal }, config)[0], l = config?.listeners.find(x => x.name === via);
+      if (rtc) return [{ webrtc: rtc.signal }];
+      return l?.publicUrl?.startsWith("https:") ? [{ http: l.publicUrl }] : l && isTailnet(l.host) ? [{ http: `http://${listenerAddress(l)}${normalizePrefix(l.prefix)}` }] : [];
+    });
+  };
+  /** A file of a session on another computer. Text comes through the masker of this one: what was typed here may stand in it. */
+  const fileFromElsewhere = async (from: Computers, name: string, signal: AbortSignal): Promise<Response> => {
+    let res: Response | undefined;
+    try { res = await from.download(name, signal); }
+    catch (error) { log(`could not get a file from another computer: ${error instanceof Error ? error.message : error}`); return new Response("The other computer doesn't answer", { status: 504 }); }
+    if (!res) return new Response("Not found", { status: 404 });
+    if (!res.ok || !res.body) { void res.body?.cancel(); return new Response("Not found", { status: res.status === 200 ? 404 : res.status }); }
+    const reader = res.body.getReader(), first = await reader.read();
+    // By content too: `snapshot --filename=x.png` writes text.
+    const isText = TEXT_OUTPUT.test(name) || secretMasker.active && !first.value?.subarray(0, 8192).includes(0);
+    if (!isText) return new Response(new ReadableStream({
+      start(c) { if (first.value) c.enqueue(first.value); if (first.done) c.close(); },
+      async pull(c) { const { done, value } = await reader.read(); if (done) c.close(); else c.enqueue(value); },
+      cancel() { void reader.cancel(); },
+    }));
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (let next = first; !next.done; next = await reader.read()) {
+      if ((size += next.value.length) > ELSEWHERE_TEXT_BYTES) {
+        void reader.cancel();
+        log(`a text file from another computer is over ${ELSEWHERE_TEXT_BYTES / 1024 / 1024} MB, too large to look for secrets in it: not passed on`);
+        return new Response("Too large", { status: 413 });
+      }
+      chunks.push(next.value);
+    }
+    const bytes = Buffer.concat(chunks), text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes), masked = secretMasker.mask(text);
+    const shown = TEXT_OUTPUT.test(name) ? maskPasswordLines(masked) : masked;
+    return new Response(shown === text ? bytes : shown); // unchanged: byte for byte, whatever its encoding
   };
   const handle = async (req: Request, initialListener: Listener, remoteAddr: () => string, socketAddr?: () => string | undefined): Promise<Response> => {
       let listener = initialListener;
@@ -1438,6 +1508,26 @@ export async function serve() {
         return Response.json({ share: cred?.share.label, profiles: await profileInfo(listener.profiles) });
       }
 
+      // What another computer of the owner's asks about its own sessions here. A GET, which doesn't count as use: it asks
+      // every 30 s, and that must not hold back a restart. Nobody else gets an answer: it shows who is working here.
+      if (reqUrl.pathname === "/load" && req.method === "GET" && cred?.kind === "device" && cred.share.computer) {
+        const asked = reqUrl.searchParams.getAll("session").slice(0, 50);
+        const isOwn = (session: string) => (sessionOwners.get(session)?.owner || owner) === owner; // unknown after a crash
+        const states = await Promise.all(asked.map(async s => [s, isOwn(s) ? await stateOf(s) : "none"]));
+        return Response.json({ profiles: cred.share.profiles, sessions: Object.fromEntries(states), ...versionFields(ownVersion) });
+      }
+
+      // `rech computer`, for this computer's own commands.
+      if (reqUrl.pathname === "/computers" || reqUrl.pathname === "/computers/close" && req.method === "POST") {
+        if (cred || !canManage(listener)) return new Response("rech server: nothing at this path\n", { status: 404 });
+        const denied = authCheck(req, key);
+        if (denied) return denied;
+        reloadComputers();
+        if (reqUrl.pathname === "/computers") return Response.json({ computers: reqUrl.searchParams.has("quick") ? [] : await computers?.list() ?? [], ...versionFields(ownVersion) });
+        const { name } = await req.json().catch(() => ({})) as { name?: unknown };
+        return Response.json({ left: await computers?.closeAll(String(name)) ?? 0 });
+      }
+
       if (reqUrl.pathname === "/sessions") {
         const denied = authCheck(req, key);
         if (denied) return denied;
@@ -1445,9 +1535,11 @@ export async function serve() {
         const all = listener.profiles === "*" && !cred;
         const rows = [...sessionOwners.entries()]
           .filter(([, o]) => all || o.owner === owner)
-          .map(([session, o]) => ({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: o.lastUsed, live: live.has(session), ...(o.version ? { version: o.version } : {}) }))
+          .map(([session, o]) => ({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: o.lastUsed, live: live.has(session), ...(o.version ? { version: o.version } : {}), ...(cred?.share.computer ? { id: session } : {}) }))
           .sort((a, b) => b.lastUsed - a.lastUsed);
-        return Response.json({ sessions: rows, ...versionFields(ownVersion) });
+        const isQuick = reqUrl.searchParams.has("quick"); // only the names
+        const others = computers && !cred && canManage(listener) ? isQuick ? { rows: computers.names.map(session => ({ session })) } : await computers.sessions() : undefined;
+        return Response.json({ sessions: [...rows, ...others?.rows ?? []], ...(others && "unanswered" in others ? { unanswered: others.unanswered } : {}), ...versionFields(ownVersion) });
       }
 
       // `rech session prune`: close this link's sessions idle at least `idleMs` (the same sessions
@@ -1470,9 +1562,10 @@ export async function serve() {
         for (const { session, o, last } of picked) {
           const ended = !dryRun && await endSession(session, "rech session prune", { asked: true });
           if (!dryRun && !ended) continue;
-          pruned.push({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: last, ...(ended && ended.tabsLeft ? { tabsLeft: ended.tabsLeft } : {}) });
+          pruned.push({ session: o.name, profile: o.profile, client: o.label, owner: all ? o.owner : undefined, lastUsed: last, ...(cred?.share.computer ? { id: session } : {}), ...(ended && ended.tabsLeft ? { tabsLeft: ended.tabsLeft } : {}) });
         }
-        return Response.json({ pruned, dryRun, idleMs, ...versionFields(ownVersion) });
+        const others = computers && !cred && canManage(listener) ? await computers.prune(idleMs, dryRun) : undefined;
+        return Response.json({ pruned: [...pruned, ...others?.rows ?? []], dryRun, idleMs, ...(others ? { unanswered: others.unanswered } : {}), ...versionFields(ownVersion) });
       }
 
       // `rech session leftovers`: tabs rech opened in a profile that belong to no session any more.
@@ -1495,7 +1588,7 @@ export async function serve() {
           const openPage = async (url: string) => { if (!await links?.open(entry.token, url, folder)) await openExtensionPage(entry, url); };
           const found = await leftoverTabs({ extensionId: entry.extensionId, token: entry.token, openPage, close });
           log(`leftovers: ${found.tabs.length} tab(s) rech left behind${found.report ? `, closed ${found.report.closed}` : ""} (profile ${name})`);
-          return Response.json({ profile: name, ...found, ...versionFields(ownVersion) });
+          return Response.json({ profile: name, ...found, ...(computers ? { onlyHere: true } : {}), ...versionFields(ownVersion) });
         } catch (error) {
           return refuse(error instanceof Error ? error.message : String(error));
         }
@@ -1507,6 +1600,7 @@ export async function serve() {
         if (denied) return denied;
         const name = decodeURIComponent(reqUrl.pathname.slice(7));
         if (!isUnderDir(workDir, name)) return new Response("Forbidden", { status: 403 });
+        if (computers && !cred && canManage(listener) && computers.hasFile(name)) return fileFromElsewhere(computers, name, req.signal);
         const readable = (path: string) => canReadProfileFile(listener, path)
           && (cred?.kind !== "device" || cred.share.profiles.some(p => path.startsWith(`${profileOutputPrefix(p)}d-${cred.device.id}/`)));
         if (!readable(name)) return new Response("Forbidden", { status: 403 });
@@ -1561,6 +1655,7 @@ export async function serve() {
             ...(!scoped ? { windowsSession, windowsSessionHint, windowsSessionError, adminApi: 1, extensionLinks: await extensionLinks() } : {}),
             ...(cred ? {
               share: cred.share.label, kind: cred.kind, host: hostname().replace(/\.local$/, ""), ...(cred.kind === "device" ? { device: { id: cred.device.id, name: cred.device.name, approved: cred.device.approved } } : { invite: inviteState(cred.share) }), expiresAt: cred.share.expiresAt,
+              ...(cred.share.computer ? { computer: { machine: shares.machine, share: cred.share.id, ...(cred.share.runCode ? { runCode: true } : {}), routes: await routesOf(cred.share) } } : {}),
               profileInfo: await profileInfo(cred.share.profiles), sessions: shareSessions(cred.share, sessionOwners, liveSessions()),
             } : {}),
           });
@@ -1605,6 +1700,7 @@ export async function serve() {
       let guard: PageGuard | undefined; // of a computer share's command
       let guardedArgs: string[] = [], guardedFolder = "";
       let sessionEnded = false; // a `close`: don't track the session after it
+      let placedHere: Here | undefined; // with other computers: this one was chosen
       // Typed text never reaches the log or the audit trail, even inside an error message, nor does what an address holds.
       const maskTyped = (text: string) => maskAddresses(typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text));
       // What a computer share's command answers, unless its tab was on another page than a website: then only why not.
@@ -1679,7 +1775,7 @@ export async function serve() {
             PLAYWRIGHT_MCP_LOAD_EXTENSION: entry.loadExtension || "",
           };
           // A share's devices never share browser state with each other or with legacy links.
-          body.identity.key = cred?.kind === "device" ? `share:${cred.share.id}:${cred.device.id}:${body.identity.key}` : `scoped:${body.identity.key}`;
+          body.identity.key = cred?.kind === "device" ? deviceKey(cred.share.id, cred.device.id, body.identity.key) : `scoped:${body.identity.key}`;
           if (cred) body.identity.label = cred.share.label;
           body.env = {}; // Server-owned profile configuration wins over every client override.
         } catch (error) {
@@ -1717,8 +1813,7 @@ export async function serve() {
         const labelBase = id?.label || legacy || keyBase;
         if (keyBase) {
           // Hash the key (+ profile via a NUL separator that never appears in a label).
-          const hashInput = id?.profile ? `${keyBase}\u0000${id.profile}` : keyBase;
-          sessionId = createHash("sha256").update(hashInput).digest("hex").slice(0, 8);
+          sessionId = sessionIdOf(keyBase, id?.profile);
           clientName = labelBase || keyBase;
           projectBase = keyBase;
           log(`session from identity: ${clientName}${id?.profile ? ` profile:${id.profile}` : ""} [${keyBase}] -> ${sessionId}`);
@@ -1742,10 +1837,32 @@ export async function serve() {
       try { editor = parseEditor(parsed.args); }
       catch { return Response.json({status:1,stdout:"",stderr:"Invalid editor arguments. Use -- before literal text.\n"}, {status:400}); }
       const filteredArgs = editor ? editorWire(editor) : commandFirst(parsed.args);
-      const namespacedSession = clientSession ? `${sessionId}-${clientSession}` : sessionId;
+      const namespacedSession = namedSession(sessionId, clientSession);
       rec.session = namespacedSession;
       rec.profile = scopedProfile ?? rec.profile ?? clientEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY;
       rec.client ??= clientName || undefined;
+      // Before anything here knows of the session: one on another computer leaves no traces of a local one.
+      if (!cred && canManage(listener) && !Array.isArray(body)) {
+        const on = readOn(body.on);
+        if (on && on.from !== "address" && !computers) reloadComputers(); // added a moment ago
+        const placed = await computers?.route({
+          session: namespacedSession, name: clientSession, args: filteredArgs, body, label: clientName, labelThere: groupLabel(clientName), arrived: started,
+          leaves: () => {
+            // It writes nothing here, and must not hold up a download until the other computer has answered.
+            runsInFlight.delete(running); runDone();
+            if (typeof body.secret === "string" && body.secret) secretMasker.add(body.secret, filteredArgs.includes("--totp") ? undefined : Infinity);
+          },
+        });
+        if (placed && "status" in placed) {
+          if (placed.computer) rec.computer = placed.computer;
+          log(`exit: ${placed.status} | ${rec.cmd} (session=${namespacedSession}${placed.computer ? ` on ${placed.computer}` : ""})`);
+          rec.url = pageUrlOf(placed.stdout) ?? rec.url;
+          return Response.json(placed);
+        }
+        if (!placed && on && !["here", "this"].includes(on.computer) && (on.from === "option" || on.from === "setting" && filteredArgs[0] === "open" && !onlyPrints(filteredArgs)))
+          return Response.json({ status: 1, stdout: "", stderr: `[rech] There is no computer "${on.computer}" here${on.from === "setting" ? ` (RECH_ON=${on.computer})` : ""}. Add it: \`rech computer invite\` there, then \`rech computer add -\` here\n`, files: [], notReplayed: true });
+        placedHere = placed;
+      }
       // Track --isolate sessions so the idle-TTL reaper can close them later.
       const nowMs = Date.now();
       const client = Array.isArray(body) ? {} : peerVersionOf(body);
@@ -2007,7 +2124,7 @@ export async function serve() {
         return Response.json({ status: 1, stdout: "", stderr: `[rech] write -s=<name> for a session, with "=", and only letters, digits, _ and - in the name (at most 64). Nothing was done.\n`, files: [] });
       }
       const isOpenCmd = filteredArgs[0] === "open" && !prints;
-      let openNote = "";
+      let openNote = placedHere?.note ? `[rech] ${placedHere.note}\n` : "";
       const isOpenNoUrl = isOpenCmd && operandIndex(filteredArgs) < 0;
       if (isOpenNoUrl) filteredArgs.push("about:blank");
 
@@ -2084,7 +2201,7 @@ export async function serve() {
             log(`session ${namespacedSession} already has tabs, converting open to goto`);
             const { args: gotoArgs, dropped } = withoutOpenOptions(filteredArgs);
             filteredArgs.splice(0, filteredArgs.length, "goto", ...gotoArgs.slice(1));
-            if (dropped.length) openNote = `[rech] this session's browser is already open, so ${dropped.join(", ")} changed nothing\n`;
+            if (dropped.length) openNote += `[rech] this session's browser is already open, so ${dropped.join(", ")} changed nothing\n`;
           }
         } catch (e) {
           log(`tab-list check failed: ${e}`);
@@ -2153,7 +2270,7 @@ export async function serve() {
       // `close` ends the session: first close the tabs it drives in the user's Chrome, or the
       // extension only ungroups them and they stay open for good (#183). --keep-tabs leaves them.
       let closedTabs: CloseTabsReport | undefined;
-      let tabsNote = "";
+      let tabsNote = computers && ["close-all", "kill-all"].includes(filteredArgs[0]!) ? `[rech] ${filteredArgs[0]} is about this computer: sessions on other computers stay as they are\n` : "";
       let tabsLeftOpen = false; // `close` then exits TABS_LEFT_EXIT
       let tabsNotAsAsked = false; // the same for --keep-tabs, when they will be closed
       let lateDownloads: DownloadedFile[] = []; // arrived since the last command, and gone with the session
@@ -2461,6 +2578,7 @@ export async function serve() {
         throw error;
       } finally {
         runsInFlight.delete(running); runDone();
+        placedHere?.done(unansweredOpens.has(rec.session!));
         if (busySession) {
           const n = (sessionBusy.get(busySession) ?? 1) - 1;
           if (n > 0) sessionBusy.set(busySession, n); else sessionBusy.delete(busySession);
@@ -2764,7 +2882,7 @@ export async function serve() {
     // One room per share credential on each WebRTC listener the share names.
     const creds = webrtcCredentials(next, now, rtcListeners(listenerConfig).map(l => l.name));
     const rooms = creds.flatMap(c => shareRtcListeners(c.share, listenerConfig).map(l => ({
-      token: c.token, signal: l.signal, listener: l.name, ...(l.ice?.length ? { ice: l.ice } : {}),
+      token: c.token, signal: l.signal, listener: l.name, ...(l.ice?.length ? { ice: l.ice } : {}), ...(c.share.revokedAt ? { ended: true as const } : {}),
       label: `${c.kind === "device" ? `${c.share.label}/${c.device.name}` : `${c.share.label} (invite)`} via ${l.name}`,
     })));
     webrtc.sync(rooms);
@@ -2811,6 +2929,7 @@ export async function serve() {
     try { await reloadShares(); } catch (error) { log(`shares.json reload rejected; previous shares retained: ${error}`); }
     try { await reloadAdmin(); adminError = ""; }
     catch (error) { if (String(error) !== adminError) log(`admin.json reload rejected; previous admin access retained: ${error}`); adminError = String(error); }
+    try { reloadComputers(); } catch (error) { log(`computers: ${error instanceof Error ? error.message : error}`); }
     try { await reload(); lastError = ""; }
     catch (error) {
       const message = String(error);

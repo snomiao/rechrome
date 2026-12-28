@@ -45,5 +45,6 @@ onboard.js
 token-handover.js
 desktop-apps.js
 computer-share.js
+computers.js
 computer-load.js
 /ui/dist

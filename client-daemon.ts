@@ -29,6 +29,10 @@ export type ClientDaemonRunRequest = {
   args?: string[];
   webrtc?: { token: string; signal: string; path: string };
   timeoutMs?: number;
+  /** How long a connection may take, over http and over WebRTC. */
+  dialMs?: number;
+  /** An answer that is larger is given up (TOO_LARGE). */
+  maxBytes?: number;
 };
 
 /** A name whose addresses all refused (`localhost`) gives an error without a message: its code says it. */
@@ -37,10 +41,23 @@ const messageOf = (err: unknown): string => err instanceof Error ? err.message |
 /** Longer than a lost packet or two takes. After that, nothing answers at that address. */
 const DIAL_TIMEOUT_MS = 10_000;
 
-type Answer = { status: number; body: string; headers?: Record<string, string> };
+export const TOO_LARGE = "the answer is too large";
+
+async function readText(res: Response, maxBytes = Infinity): Promise<string> {
+  if (!res.body || maxBytes === Infinity) return res.text();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    if ((size += chunk.length) > maxBytes) throw new Error(TOO_LARGE); // leaving the loop cancels the rest
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export type Answer = { status: number; body: string; headers?: Record<string, string> };
 
 /** `sent`: the other side may have the command. Only when no connection stood is it certain that it has not. */
-class NoAnswer extends Error {
+export class NoAnswer extends Error {
   constructor(cause: unknown, readonly sent: boolean) { super(messageOf(cause)); }
 }
 
@@ -136,14 +153,44 @@ export class PersistentTransportPool {
     return entry;
   }
 
+  /** A connected client for the other end of `token`, for an answer that is not text. */
+  async rtc(token: string, signal: string, dialMs: number): Promise<WebrtcClient> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no connection within ${dialMs / 1000} s`)), dialMs); });
+    try { return (await Promise.race([this.getRtcClient(token, signal), late])).client; }
+    finally { clearTimeout(timer); }
+  }
+
+  /** The next request makes a new connection. Commands that are under way keep theirs. */
+  forget(req: Pick<ClientDaemonRunRequest, "url" | "webrtc">): void {
+    if (!req.webrtc) { this.httpAgents.delete(new URL(req.url).origin); return; }
+    const key = `${roomOf(req.webrtc.token)}\0${req.webrtc.signal}`;
+    const client = this.rtcClients.get(key)?.client;
+    this.rtcClients.delete(key);
+    const close = () => { if (client?.waits) setTimeout(close, 1_000); else client?.close(); };
+    close();
+  }
+
   /** Sends a command and gives the answer, or a 502 that says whether it can have run (`notSent`, `notReplayed`). */
   async forward(req: ClientDaemonRunRequest): Promise<Answer> {
+    try { return await this.exchange(req); }
+    catch (err) {
+      const failed = err as NoAnswer;
+      if (failed.sent) return { status: 502, body: JSON.stringify(mayHaveRun(req.args, failed.message)) };
+      // The cause stays in the text: an older client looks for ECONNREFUSED in it (wasRefused).
+      const where = req.webrtc ? "WebRTC" : `cannot connect to ${new URL(req.url).host}`;
+      return { status: 502, body: JSON.stringify({ status: 1, stdout: "", stderr: `[rech] ${where}: ${failed.message}. Nothing was sent\n`, files: [], notSent: true }) };
+    }
+  }
+
+  /** The other side's own answer, or a NoAnswer. */
+  async exchange(req: ClientDaemonRunRequest): Promise<Answer> {
     const until = Date.now() + (req.timeoutMs ?? 70_000);
     const sendOnce = () => req.webrtc ? this.sendOverRtc(req, req.webrtc, until) : this.sendOverHttp(req, until);
     let failed: NoAnswer;
     try { return await sendOnce(); }
     catch (err) { failed = err as NoAnswer; }
-    if (isIdempotentCommand(req.args) && Date.now() < until) {
+    if (isIdempotentCommand(req.args) && Date.now() < until && failed.message !== TOO_LARGE) {
       // It only reads: once more, on a fresh connection.
       if (req.webrtc) {
         const key = `${roomOf(req.webrtc.token)}\0${req.webrtc.signal}`;
@@ -153,16 +200,13 @@ export class PersistentTransportPool {
       try { return await sendOnce(); }
       catch (err) { failed = new NoAnswer(err, failed.sent || (err as NoAnswer).sent); }
     }
-    if (failed.sent) return { status: 502, body: JSON.stringify(mayHaveRun(req.args, failed.message)) };
-    // The cause stays in the text: an older client looks for ECONNREFUSED in it (wasRefused).
-    const where = req.webrtc ? "WebRTC" : `cannot connect to ${new URL(req.url).host}`;
-    return { status: 502, body: JSON.stringify({ status: 1, stdout: "", stderr: `[rech] ${where}: ${failed.message}. Nothing was sent\n`, files: [], notSent: true }) };
+    throw failed;
   }
 
   private async sendOverRtc(req: ClientDaemonRunRequest, { token, signal, path }: { token: string; signal: string; path: string }, until: number): Promise<Answer> {
     let sent = false;
     try {
-      const { client } = await this.getRtcClient(token, signal);
+      const client = req.dialMs ? await this.rtc(token, signal, req.dialMs) : (await this.getRtcClient(token, signal)).client;
       if (!client.connected) throw new Error("the connection closed at once");
       const left = until - Date.now();
       if (left <= 0) throw new Error("connecting took too long");
@@ -171,7 +215,7 @@ export class PersistentTransportPool {
       const res = await client.request(req.method || "POST", path, req.body, ct, AbortSignal.timeout(left));
       return {
         status: res.status,
-        body: await res.text(),
+        body: await readText(res, req.maxBytes),
         headers: { "content-type": res.headers.get("content-type") || "application/json" },
       };
     } catch (err) {
@@ -201,7 +245,11 @@ export class PersistentTransportPool {
         },
         (res: http.IncomingMessage) => {
           const chunks: Buffer[] = [];
-          res.on("data", (c: Buffer) => chunks.push(c));
+          let size = 0;
+          res.on("data", (c: Buffer) => {
+            if ((size += c.length) > (req.maxBytes ?? Infinity)) { giveUp(TOO_LARGE); chunks.length = 0; return; }
+            chunks.push(c);
+          });
           res.on("end", () => {
             stopTimers();
             const headers: Record<string, string> = {};
@@ -219,7 +267,8 @@ export class PersistentTransportPool {
       clientReq.on("socket", socket => {
         // One that was open already. Or it has failed at once, for example without a route: then it is destroyed.
         if (!socket.connecting) { isConnected = !socket.destroyed; return; }
-        dialTimer = setTimeout(() => giveUp(`no connection within ${this.dialMs / 1000} s`), this.dialMs);
+        const dialMs = req.dialMs ?? this.dialMs;
+        dialTimer = setTimeout(() => giveUp(`no connection within ${dialMs / 1000} s`), dialMs);
         // Over TLS, the command goes out only once the certificate was accepted.
         socket.once(isHttps ? "secureConnect" : "connect", () => { isConnected = true; clearTimeout(dialTimer); });
       });

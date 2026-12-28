@@ -255,6 +255,30 @@ invite + devices. Sessions stay playwright-cli `-s=` sessions, namespaced per sh
   before the certificate was accepted), else `notReplayed`, "it may have run". Only `notSent`, a refused connection or the
   daemon's `restarting` lets a client send it again; read-only commands (`isIdempotentCommand`) aside. A timeout or a helper
   (`client-daemon.ts`) that dies once it has the command counts as sent. Test with `client-sent.integration.test.ts`.
+- **Another computer by name** (`computers.ts`, `rech --on desk open …`): the daemon here (A) sends the commands of a session to
+  the daemon there (B), with a computer share's key. Without `~/.rechrome/computers.json` nothing of it runs. Easy to break:
+  - A session's place (`computer-sessions.json`) is on disk before the first byte leaves, and never changes by itself. It goes only
+    when no other command of the session is under way and no `open` was sent since: one too many does no harm, one too few leaves
+    a session there that nobody can reach. An `open` without an answer keeps it for 70 s, whatever B says, also through a
+    `close`, an owed one, and a crash of A: the file says for each session whether an `open` is unanswered, and how many were
+    sent. After every `await`, look at the binding again: another command may have ended it meanwhile.
+  - A command goes again only when it certainly wasn't sent (`NoAnswer.sent`). B's 401, 502 and 503 never reach the client: it
+    would blame this computer's key, or wait for this daemon. A text about a failed connection must not have `ECONNREFUSED` or
+    "Extension connection timeout" in it: both clients react to these.
+  - The request for B is built field by field. `env` has this computer's extension token, and the identity key is a folder: B gets
+    A's session id for it. `sessionIdOf` is the same on both, so another formula orphans open sessions.
+  - Everything that comes back, files too, goes through A's masker: a page there can show what was typed here.
+  - A tailnet address is used only while this computer has the very address of its own that was saved with it (`from`), looked up
+    before each request. Without Tailscale, it leads to whoever runs the network.
+  - A close that couldn't be sent is owed, and goes out before anything else does: the next session of the same name has the same
+    id there.
+  - B may be in other hands: `shortText` for every name of its that is printed, a limit for whatever is held in memory, and its
+    `secretOut` counts only for a command that reads a secret. No error of the JSON parser goes out: it quotes the key.
+  - B refuses paths and unknown commands anyway, so `unfit` refuses them before anything is sent: a path names a person and a folder.
+  - A computer whose access was revoked keeps its WebRTC room for 30 days, which only says so. Without a room, it looks like a
+    computer that is switched off.
+  - `/load` is a GET, so asking doesn't count as use and holds back no restart.
+  Test with `computers.test.ts` (the rules, with a clock of its own) and `computers.integration.test.ts` (two daemons).
 - **Signal servers are untrusted** (`signal-relay.ts`, `signal/cloudflare/`, protocol in
   `docs/signal-selfhost.md`). Deploying the default one (rechrome.pages.dev) touches the user's
   Cloudflare account: ask first.

@@ -29,6 +29,8 @@ import { installEnv, isDeprecatedPm2Fallback, launchdArguments, launchdJob, list
 import { DEFAULT_SIGNAL, INVITE_PATH, WEBRTC, createShare, normalizeSignal, findDevice, findShare, inviteLink, inviteProblem, parseDuration, REUSABLE_DEFAULT_TTL, REUSABLE_MAX_DEVICES, readShares, rotateInvite, computerRemoved, updateShares, type Share } from "./shares.ts";
 import { bearerOf, looksLikeToken, parseToken, redactSecrets, roomOf } from "./secret.ts";
 import { WebrtcClient, loadRTC, runBridge, spawnBridge } from "./webrtc.ts";
+import { Ways, ago, checkComputerName, findComputer, hasComputers, isLoopbackHost, isTailnet, meansHere, readComputers, shortText, updateComputers, wayProblem, type Computer, type On, type Route } from "./computers.ts";
+import { appendAudit } from "./audit.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
@@ -2187,6 +2189,20 @@ export function remoteClientEnv(url: string, profile?: string): Record<string, s
   }).filter(([, v]) => typeof v === "string" && v)) as Record<string, string>;
 }
 
+/** Which computer was asked for (computers.ts), for this computer's own daemon. */
+let chosen: On | undefined;
+
+/**
+ * `--on <name>`, then RECH_ON. An exported RECHROME_URL means this computer: the daemon only wants to know that when there
+ * are others.
+ */
+function chosenComputer(option: string | undefined): On | undefined {
+  const setting = process.env.RECH_ON?.trim();
+  if (option) return { computer: option, from: "option" };
+  if (setting) return { computer: setting, from: "setting" };
+  return hasComputers() ? { computer: "here", from: "address" } : undefined;
+}
+
 async function callServe(
   url: string,
   args: string[],
@@ -2196,7 +2212,7 @@ async function callServe(
   upload?: UploadPayload,
   secret?: string,
   foreground = false,
-): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean }> {
+): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean; computer?: string; advice?: string }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
   // and run() has already done so for its log line. Recomputing here would double those git
@@ -2211,7 +2227,7 @@ async function callServe(
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
   const runTimeoutMs = 70_000 + recordHoldMs(args);
-  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...versionFields(rechromeVersion()) });
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...(chosen ? { on: chosen } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
   if (!webrtcTarget) await waitForRestart(host); // that one is a daemon elsewhere, behind this machine's bridge
@@ -2379,8 +2395,12 @@ export async function probeSetupBridge(
 }
 
 export function normalizeCommandArgs(args: string[]): string[] {
-  const normalized = commandFirst(args);
-  if (normalized[0] === "tabs" || normalized[0] === "list") normalized[0] = "tab-list";
+  const all = commandFirst(args);
+  let lead = 0;
+  while (all[lead]?.startsWith("-s=")) lead++;
+  // `-s=a list` stays the CLI's own list.
+  const normalized = lead ? all.slice(lead) : all;
+  if (!lead && (normalized[0] === "tabs" || normalized[0] === "list")) normalized[0] = "tab-list";
   // `rech open hello.com`: profile-scoped listeners accept only HTTP(S)/about:blank targets, so
   // give a bare host an https:// scheme the way a browser address bar would.
   if (["open", "goto", "tab-new"].includes(normalized[0])) {
@@ -2389,7 +2409,7 @@ export function normalizeCommandArgs(args: string[]): string[] {
     const i = operandIndex(normalized);
     if (i > 0) normalized[i] = withDefaultScheme(normalized[i]!);
   }
-  return normalized;
+  return lead ? [...all.slice(0, lead), ...normalized] : normalized;
 }
 
 /** `hello.com` -> `https://hello.com`, `localhost:3000` -> `http://localhost:3000`; URLs with a scheme and paths are unchanged. */
@@ -2408,7 +2428,7 @@ export function withDefaultScheme(target: string): string {
 // `open --profile <dir>`, a user-data-dir path) and must pass through untouched. Throws on a
 // missing value; accepts multiple occurrences (last one wins).
 /**
- * `rech [--profile X] [--isolate[=<name>]] pw <args>` forwards <args> to playwright-cli verbatim, so
+ * `rech [--profile X] [--on Y] [--isolate[=<name>]] pw <args>` forwards <args> to playwright-cli verbatim, so
  * `rech pw --version` or `rech pw status` reach playwright instead of rech. `--` works the
  * same after a rech flag (`rech --profile X -- status`); a bare leading `--` cannot, because
  * Bun consumes the `--` right after the script path. The separator counts only when
@@ -2419,8 +2439,8 @@ export function rechSeparatorIndex(args: string[]): number {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--" || a === "pw" || a === "playwright") return i;
-    if (a === "--profile") { i++; continue; }
-    if (a.startsWith("--profile=") || a === "--isolate" || a === "--isolated" || /^--isolated?=/.test(a)) continue;
+    if (a === "--profile" || a === "--on") { i++; continue; }
+    if (a.startsWith("--profile=") || a.startsWith("--on=") || a === "--isolate" || a === "--isolated" || /^--isolated?=/.test(a)) continue;
     return -1;
   }
   return -1;
@@ -2455,29 +2475,36 @@ export function rechromeVersion(): string {
 }
 
 export function extractGlobalProfileArg(args: string[]): { args: string[]; selector?: string } {
-  const rest = [...args];
-  let selector: string | undefined;
+  const { args: rest, value } = takeLeadingOption(args, "--profile", "you@gmail.com");
+  return { args: rest, selector: value };
+}
+
+/** `--on <computer>`, by the same rule: only in front of the command. */
+export function extractOnArg(args: string[]): { args: string[]; on?: string } {
+  const { args: rest, value } = takeLeadingOption(args, "--on", "desk");
+  if (value !== undefined && !/^[a-z0-9][a-z0-9_-]{0,30}$/i.test(value)) throw new Error(`--on takes a computer's name, as \`rech computer\` shows it, or here (got "${value}")`);
+  return { args: rest, on: value };
+}
+
+function takeLeadingOption(args: string[], option: string, example: string): { args: string[]; value?: string } {
+  const rest = [...args], missing = `${option} requires a value (e.g. ${option} ${example})`;
+  let found: string | undefined;
   for (let i = 0; i < rest.length && rest[i].startsWith("-"); i++) {
     const a = rest[i];
-    if (a === "--profile") {
+    if (a === option) {
       const value = rest[i + 1];
-      if (!value || value.startsWith("--"))
-        throw new Error("--profile requires a value (e.g. --profile you@gmail.com)");
-      selector = value;
+      if (!value || value.startsWith("--")) throw new Error(missing);
+      found = value;
       rest.splice(i, 2);
       i--;
-      continue;
-    }
-    if (a.startsWith("--profile=")) {
-      const value = a.slice("--profile=".length);
-      if (!value) throw new Error("--profile requires a value (e.g. --profile you@gmail.com)");
-      selector = value;
+    } else if (a.startsWith(`${option}=`)) {
+      found = a.slice(option.length + 1);
+      if (!found) throw new Error(missing);
       rest.splice(i, 1);
       i--;
-      continue;
-    }
+    } else if (["--profile", "--on"].includes(a)) i++; // the other one's value is no command
   }
-  return { args: rest, selector };
+  return { args: rest, value: found };
 }
 
 function editDistance(a: string, b: string): number {
@@ -2754,14 +2781,19 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     const command = ["rech"];
     if (profile) command.push("--profile", hintArg(profile, "<profile>"));
     if (session) command.push(`-s=${hintArg(session, "<session>")}`);
+    const there = served.computer ?? (chosen?.from === "option" ? chosen.computer : undefined);
+    if (there) command.splice(1, 0, `--on ${there}`);
     command.push("open", "<url>");
     const vendorSuggestion = /^[ \t]*playwright-cli(?:[ \t]+-s=[^\r\n]+)?[ \t]+open \[params\][ \t]*(?:\r?\n|$)/gm;
     stdout = stdout.replace(vendorSuggestion, "");
     stderr = stderr.replace(vendorSuggestion, "");
-    console.error(`[rech] From this worktree, run \`${command.join(" ")}\` to open the session. If the extension times out, reload Playwright MCP Bridge at chrome://extensions and retry.`);
+    console.error(`[rech] From this worktree, run \`${command.join(" ")}\` to open the session.${served.computer ? "" : " If the extension times out, reload Playwright MCP Bridge at chrome://extensions and retry."}`);
   }
   if (stderr) {
-    if (stderr.includes('Extension connection timeout')) {
+    if (stderr.includes('Extension connection timeout') && served.advice) {
+      // From another computer (computers.ts): what follows is about this one.
+      console.error(`[rech] ${served.advice}`);
+    } else if (stderr.includes('Extension connection timeout')) {
       // The daemon resolves registered profiles' bridge tokens itself and then asks for a reload;
       // only blame a missing install when neither side had credentials.
       const hasToken = !!effectiveEnv["PLAYWRIGHT_MCP_EXTENSION_TOKEN"] || /reload the .*extension/i.test(stderr);
@@ -5605,8 +5637,248 @@ function printComputerInvite(share: Share, links: { via: string; link: string }[
     const width = Math.max(...links.map(l => l.via.length));
     for (const { via, link } of links) console.log(`  ${via.padEnd(width)}  ${link}`);
   } else console.log(`  ${links[0]!.link}`);
-  console.log(`\nOn the other computer: rech connect     then paste ${links.length > 1 ? "one of the links" : "the link"}`);
-  console.log(`rech commands there then work in ${share.profiles.length > 1 ? "these profiles" : "this Chrome profile"}, not in a browser of that computer.`);
+  const paste = `then paste ${links.length > 1 ? "one of the links" : "the link"}`, these = share.profiles.length > 1 ? "these profiles" : "this Chrome profile";
+  console.log(`\nOn the other computer: rech computer add -     ${paste}`);
+  console.log(`rech --on <name> open <url> there then opens in ${these}, and everything else in that computer's own Chrome.`);
+  console.log(`If that computer has no rechrome daemon of its own: rech connect     ${paste}`);
+  console.log(`All rech commands there then work in ${these}.`);
+}
+
+// ---- this computer's other computers (computers.ts) ----------------------------------------------
+
+export type OtherComputerOptions = { name?: string; profiles?: string[]; yes?: boolean; close?: boolean; json?: boolean };
+
+/** Which options belong to which `rech computer` action: one that is ignored would leave something as it was without a word. */
+export function computerOptionProblem(action: string, given: Record<string, unknown>): string | undefined {
+  const own: Record<string, string[]> = { ls: ["json"], invite: ["name", "profile", "tailscale", "run-code"], add: ["name", "yes"], set: ["name", "profile"], rm: ["close", "yes"] };
+  const wrong = [...new Set(Object.values(own).flat())].filter(o => given[o] !== undefined && !own[action]!.includes(o));
+  if (wrong.length) return `rech computer ${action} has no ${wrong.map(o => `--${o}`).join(", ")}. It has: ${own[action]!.map(o => `--${o}`).join(", ")}`;
+  const which = given.which;
+  if (["ls", "invite"].includes(action) && which !== undefined) return `rech computer ${action} takes no name in that place${action === "invite" ? `: --name ${which}` : ""}`;
+  if (["set", "rm"].includes(action) && !which) return `Which computer? rech computer ${action} <name>   (see rech computer)`;
+}
+
+type OtherComputer = {
+  name: string; state: "up" | "down" | "refused"; lastSeen?: number; mayHaveEnded?: true; version?: string; accounts: string[]; routes: string[]; ms?: number;
+  /** This computer's sessions there. Without an answer, only how many there may be. */
+  open?: { session: string; client: string; profile: string }[]; bound?: number; owed: number; profiles?: string[];
+};
+
+/** Asks this computer's own daemon, whatever RECHROME_URL says. */
+async function askOwnDaemon(path: string, body?: object): Promise<any> {
+  const own = (await readListeners().catch(() => null))?.listeners.find(l => l.profiles === "*" && isLoopback(l.host));
+  if (own) await waitForRestart(own.host);
+  const res = own && await fetch(`${serviceUrl(listenerUrl(own))}${path}`, {
+    method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${own.key}` }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(body ? 90_000 : 20_000),
+  }).catch(() => undefined);
+  if (!res) throw new Error("This computer's rechrome daemon doesn't answer, and only through it can sessions be on another computer. Start it: rech setup");
+  if (!res.ok) throw new Error(`This computer's rechrome daemon is older than this rech. Restart it: ${restartCommand()} (Chrome is not touched)`);
+  return res.json();
+}
+const askComputers = async (): Promise<OtherComputer[]> => (await askOwnDaemon("computers")).computers;
+
+async function computerCommand(action: "ls" | "add" | "rm" | "set", which: string | undefined, opts: OtherComputerOptions): Promise<void> {
+  if (action === "ls") return computerList(!!opts.json);
+  if (action === "rm") return computerRemove(which!, opts);
+  if (action === "set") return computerSet(which!, opts);
+  // yargs gives a bare `-` as "".
+  if (which) {
+    if (which !== "-") throw new Error("The link is a key, so rech computer add doesn't take it as an argument: other programs and the shell's history would show it. Use: rech computer add -     then paste the link");
+  }
+  // As in connect: node-datachannel's threads can keep the process alive.
+  try { process.exit(await computerAdd(which !== undefined, opts)); }
+  catch (error) {
+    // Some of it can be the other side's words.
+    console.error((error instanceof Error ? error.message : String(error)).split("\n").map(line => shortText(line, 1000)).join("\n"));
+    process.exit(1);
+  }
+}
+
+/** This computer's profiles that belong to an account. */
+const ownAccounts = async () => canonicalProfileKeys(await readTokenRegistry().catch(() => ({}))).filter(k => k.includes("@"));
+const sameAccount = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
+
+async function computerList(json: boolean): Promise<void> {
+  const known = (await readComputers())?.computers ?? [];
+  if (!known.length) {
+    console.log(json ? JSON.stringify({ computers: [] }) : "No other computers yet. On the other one: rech computer invite     Then here: rech computer add -");
+    return;
+  }
+  let others: OtherComputer[] | undefined, problem = "";
+  try { others = await askComputers(); } catch (error) { problem = (error as Error).message; }
+  const mine = await ownAccounts();
+  const rows = known.map(c => {
+    const o = others?.find(x => x.name === c.name);
+    const accounts = c.accounts.map(a => a.email), notAccepted = (o?.profiles ?? []).filter(p => mine.some(sameAccount(p)) && !accounts.some(sameAccount(p)));
+    return { name: c.name, state: o?.state ?? "unknown", ms: o?.ms, lastSeen: o?.lastSeen, mayHaveEnded: o?.mayHaveEnded, version: o?.version, sessions: o?.open?.length ?? o?.bound, accounts, notAccepted, routes: c.routes.map(r => "http" in r ? "http" : "webrtc") };
+  });
+  if (problem) process.exitCode = 1;
+  if (json) { console.log(JSON.stringify({ computers: rows, ...(problem ? { problem } : {}) }, null, 2)); return; }
+  const table = [["COMPUTER", "STATE", "DELAY", "SESSIONS", "RECHROME", "ACCOUNTS"]];
+  for (const r of rows) table.push([
+    r.name, r.state === "down" ? `no answer${r.lastSeen ? ` (last seen ${ago(Date.now() - r.lastSeen)})` : ""}` : r.state === "refused" ? "refuses this computer" : r.state,
+    r.ms === undefined ? "-" : `${r.ms} ms`, r.sessions === undefined ? "-" : String(r.sessions), versionCell(r.version), r.accounts.join(", ") || "-",
+  ]);
+  printTable(table);
+  console.log("");
+  for (const r of rows) {
+    const anew = `New link: rech computer invite there, then here: rech computer rm ${r.name} --yes, and rech computer add -`;
+    if (r.state === "refused") console.log(`${r.name} has ended this computer's access. ${anew}`);
+    else if (r.mayHaveEnded) console.log(`${r.name} is off, or it has ended this computer's access. If it is on: ${anew}`);
+    if (r.notAccepted.length) console.log(`${r.name} also has ${r.notAccepted.join(", ")}, not accepted here: rech computer set ${r.name} --profile ${r.notAccepted[0]}`);
+  }
+  console.log(`Use one: rech --on ${rows[0]!.name} open <url>. Without --on, a session opens on this computer.`);
+  if (problem) console.error(`[rech] ${problem}`);
+}
+
+async function computerRemove(which: string, opts: OtherComputerOptions): Promise<void> {
+  const c = findComputer(await readComputers(), which);
+  let other: OtherComputer | undefined, problem = "";
+  try { other = (await askComputers()).find(o => o.name === c.name); } catch (error) { problem = `${(error as Error).message}\n`; }
+  if (other?.open) {
+    if (other.open.length && !opts.close) {
+      printTable([["SESSION", "PROFILE", "CLIENT"], ...other.open.map(s => [s.session, s.profile, s.client])]);
+      throw new Error(`\nThis computer has ${other.open.length} open session${other.open.length === 1 ? "" : "s"} on ${c.name}, so nothing was removed. To close them first: rech computer rm ${c.name} --close`);
+    }
+    if (opts.close) {
+      const { left } = await askOwnDaemon("computers/close", { name: c.name });
+      if (left) throw new Error(`${left} session${left === 1 ? "" : "s"} on ${c.name} did not close completely, so nothing was removed. See: rech session ls`);
+    } else if (other.owed && !opts.yes) throw new Error(`${c.name} has yet to close ${other.owed === 1 ? "1 session" : `${other.owed} sessions`} of this computer, so nothing was removed. Try again, or: rech computer rm ${c.name} --yes`);
+  } else if (!opts.yes) {
+    const count = other ? (other.bound ?? 0) + other.owed : undefined;
+    throw new Error(`${problem}${c.name} ${other?.state === "refused" ? "refuses this computer" : "can't be asked"}, so ${count === undefined ? "sessions" : count === 1 ? "1 session" : `${count} sessions`} of this computer may be left open there. To remove it anyway: rech computer rm ${c.name} --yes`);
+  }
+  await updateComputers(file => { file.computers = file.computers.filter(x => x.id !== c.id); });
+  auditComputer("computer-removed", c.name);
+  console.log(`Removed ${c.name}. Its access ends only there: rech share ls, then rech share revoke <share>`);
+}
+
+async function computerSet(which: string, opts: OtherComputerOptions): Promise<void> {
+  if (opts.name === undefined && !opts.profiles) throw new Error(`What? rech computer set ${which} --name <new name>, or --profile <account>`);
+  const c = findComputer(await readComputers(), which), added: { email: string; remote: string }[] = [];
+  if (opts.profiles) {
+    const other = (await askComputers()).find(o => o.name === c.name);
+    if (!other?.profiles) throw new Error(`${c.name} doesn't answer, so rech can't see which profiles it lets this computer use. Nothing was changed.`);
+    for (const email of await resolveProfileKeys(opts.profiles)) {
+      const remote = other.profiles.find(sameAccount(email));
+      if (!email.includes("@") || !remote) throw new Error(`${c.name} doesn't let this computer use ${email}. It has: ${other.profiles.join(", ")}. Nothing was changed.`);
+      added.push({ email, remote });
+    }
+  }
+  const name = opts.name === undefined ? undefined : checkComputerName(opts.name.toLowerCase());
+  await updateComputers(file => {
+    const entry = file.computers.find(x => x.id === c.id);
+    if (!entry) throw new Error(`${c.name} was removed meanwhile.`);
+    if (name) {
+      if (file.computers.some(x => x.name === name && x.id !== c.id)) throw new Error(`There is a "${name}" already.`);
+      entry.name = name;
+    }
+    entry.accounts = [...entry.accounts.filter(a => !added.some(x => sameAccount(x.email)(a.email))), ...added];
+  });
+  if (name) { auditComputer("computer-renamed", `${c.name}, now ${name}`); console.log(`${c.name} is called ${name} now: rech --on ${name} open <url>`); }
+  if (added.length) { auditComputer("computer-account", `${name ?? c.name}, for ${added.map(a => a.email).join(", ")}`); console.log(`Accepted for ${name ?? c.name}: ${added.map(a => a.email).join(", ")}`); }
+}
+
+const auditComputer = (event: string, detail: string) => { appendAudit({ kind: "share", event, detail, by: { kind: "terminal" } }); };
+
+/** An account or a name. The other side may be anybody's, and what it says stands next to the question whether to trust it. */
+const isProfileName = (p: unknown): p is string => typeof p === "string" && p.length <= 100 && /^[\p{L}\p{N}\p{M} ._@+'()-]+$/u.test(p);
+const ownTailnetAddress = async () => (await detectListenChoices()).find(c => c.kind === "tailscale")?.address;
+
+/** `rech computer add -`. The exit code: 2 when it wasn't said that it shall be added. */
+async function computerAdd(fromStdin: boolean, opts: OtherComputerOptions): Promise<number> {
+  const wanted = opts.name === undefined ? undefined : checkComputerName(opts.name.toLowerCase());
+  const before = (await readComputers())?.computers ?? [];
+  if (wanted && before.some(c => c.name === wanted)) throw new Error(`There is a "${wanted}" already. Pick another --name.`);
+  if (!process.stdin.isTTY && !fromStdin) throw new Error("Which link? In a terminal, rech computer add - asks for it. Or pipe it in: pbpaste | rech computer add - --yes");
+  const link = process.stdin.isTTY ? await promptConnectLink() : firstLink(await Bun.stdin.text());
+  const parts = shareLinkParts(looksLikeToken(link) ? `${DEFAULT_SIGNAL}#${link}` : link);
+  if (!parts) throw new Error("That is not a link from rech computer invite.");
+  const newLink = "Make one on the other computer: rech computer invite";
+  let own: string | undefined;
+  const { ping, webrtc } = await askShare(parts, async () => {
+    const { protocol, hostname: host } = new URL(parts.origin);
+    if (protocol !== "http:" || isLoopbackHost(host)) return;
+    if (!isTailnet(host)) throw new Error("This link is plain http in a network, where others could read the key. Use the WebRTC link: it finds the direct way by itself.");
+    // Without Tailscale, the address leads to whoever runs the network, who would get the key.
+    if (!(own = await ownTailnetAddress())) throw new Error("This link's address is in a tailnet, and Tailscale doesn't run here. Nothing was sent. Start it, or paste the WebRTC link.");
+  });
+  const host = shortText(ping?.host) || "the other computer", there = ping?.computer;
+  if (!there || typeof there.share !== "string") throw new Error(`This link leads to "${host}", but it isn't one for another computer of yours: it was made with rech share, which leaves out a lot, or rechrome there${shortText(ping?.version) && ` (${shortText(ping.version)})`} is too old. ${newLink}`);
+  const ownShares = await readShares();
+  if (ownShares.shares.some(s => s.id === there.share) || (there.machine && ownShares.machine === there.machine)) throw new Error("This link leads to this computer itself. Paste it on the other one.");
+  const twin = there.machine && before.find(c => c.machine === there.machine);
+  if (twin) throw new Error(`That computer is here already, as "${twin.name}". To add it anew: rech computer rm ${twin.name}, then rech computer add -`);
+  if (ping.kind !== "invite") throw new Error(`This link belongs to a computer already. ${newLink}`);
+  if (ping.invite?.state !== "open") throw new Error(`This link ${ping.invite?.state === "used" ? "was used already" : "has expired"}. ${newLink}`);
+  const mine = await ownAccounts(), theirs: string[] = Array.isArray(ping.profiles) ? ping.profiles.filter(isProfileName) : [];
+  const accounts = mine.flatMap(email => { const remote = theirs.find(sameAccount(email)); return remote ? [{ email, remote }] : []; });
+  if (!accounts.length) throw new Error(`"${host}" lets this computer use ${theirs.join(", ") || "no profile"}, and no profile here has the same account (here: ${mine.join(", ") || "none"}). Sessions only go to another computer with the same account. To use that profile anyway, as the only one: rech connect`);
+  const base = (host.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+/, "").slice(0, 28).replace(/-+$/, "") || "computer").replace(/^(here|this)$/, "$1-1");
+  let name = wanted ?? base;
+  for (let i = 2; !wanted && before.some(c => c.name === name); i++) name = `${base}-${i}`;
+
+  const emails = accounts.map(a => a.email).join(", ");
+  console.log(`This link leads to "${host}", with the Chrome profile${theirs.length > 1 ? "s" : ""} ${theirs.join(", ")}. You have ${accounts.length === 1 && theirs.length === 1 ? "the same account" : emails} here${accounts.length < theirs.length ? " too" : ""}.`);
+  console.log("Add only a computer of your own: what your sessions open, type and upload goes through it.");
+  console.log(`Website sign-ins can differ between the two, even with the same account.`);
+  console.log(`Not possible there: ${there.runCode ? "" : "run-code, "}state-save, state-load, audio, upload --host`);
+  for (const w of await uselessHere(name)) console.log(`Note: ${w}`);
+  if (!opts.yes) {
+    if (!isInteractive()) { console.error("Nothing was added. To add it: the same command with --yes"); return 2; }
+    if (!/^y(es)?$/i.test((await askLine(`Add it${name === host.toLowerCase() ? "" : ` as "${name}"`}? [y/N] `))?.trim() ?? "")) { console.log("Nothing was added."); return 2; }
+  }
+
+  const res = await shareRequest(parts.origin, parts.token, webrtc, "POST", "redeem", { name: hostname().replace(/\.local$/, "") });
+  const redeemed = await res.json().catch(() => ({})) as any;
+  if (!res.ok || !redeemed.token || !redeemed.device?.id) throw new Error(redeemed.error ?? `"${host}" refused this link (HTTP ${res.status}).`);
+  const computer: Computer = { id: randomBytes(6).toString("hex"), name, key: redeemed.token, share: there.share, device: redeemed.device.id, ...(there.machine ? { machine: String(there.machine) } : {}), accounts, routes: await usableRoutes(parts.origin, webrtc, there.routes, own) };
+  await updateComputers(file => {
+    if (file.computers.some(c => c.name === name)) throw new Error(`There is a "${name}" by now. ${newLink}`);
+    file.computers.push(computer);
+  });
+  auditComputer("computer-added", `${name}, for ${emails}`);
+  const way = await measure(computer);
+  console.log(`Added "${name}"${way ? ` (${way})` : ", but it doesn't answer right now"}, for ${emails}.`);
+  console.log(`Use it with: rech --on ${name} open <url>\nWithout --on, everything opens on this computer, as before.`);
+  return 0;
+}
+
+/** Why `--on` would have no effect here, or another one than expected. */
+async function uselessHere(name: string): Promise<string[]> {
+  const out: string[] = [], url = process.env[ENV_KEY], setting = process.env.RECH_ON?.trim();
+  if (url && !(await isLocalDaemon(url).catch(() => false))) out.push(`RECHROME_URL (${rechromeUrlSource === "environment" ? "exported in this shell" : rechromeUrlSource}) leads to another computer, where every command goes. --on works only with this computer's own daemon.`);
+  if (setting && setting.toLowerCase() !== name) out.push(`RECH_ON=${setting} is set here: without --on, new sessions open ${/^(here|this)$/i.test(setting) ? "on this computer" : `on ${setting}`}.`);
+  await askOwnDaemon("computers?quick").catch(error => out.push((error as Error).message));
+  return out;
+}
+
+/** The link's own way, and what else the other computer offers, the tailnet first. */
+async function usableRoutes(origin: string, webrtc: boolean, offered: unknown, own?: string): Promise<Route[]> {
+  const isAddress = (v: unknown) => typeof v === "string" && URL.canParse(v);
+  const more = (Array.isArray(offered) ? offered : []).flatMap((r): Route[] => isAddress(r?.http) ? [{ http: r.http }] : isAddress(r?.webrtc) ? [{ webrtc: r.webrtc }] : []);
+  const all: Route[] = [webrtc ? { webrtc: origin } : { http: origin }, ...more];
+  if (all.some(r => "http" in r && isTailnet(new URL(r.http).hostname))) own ??= await ownTailnetAddress();
+  const usable = all.flatMap((r): Route[] => {
+    if (!("http" in r)) return [r];
+    const isOffered = r !== all[0], { hostname: host } = new URL(r.http);
+    if (isTailnet(host)) return own ? [{ http: r.http, from: own }] : [];
+    return wayProblem(r.http) || isOffered && isLoopbackHost(host) ? [] : [{ http: r.http }];
+  });
+  const seen = new Set<string>();
+  return usable.filter(r => { const key = JSON.stringify(r); return !seen.has(key) && seen.add(key); }).sort((a, b) => Number("webrtc" in a) - Number("webrtc" in b));
+}
+
+/** "4 ms, over WebRTC" */
+async function measure(c: Computer): Promise<string | undefined> {
+  const ways = new Ways(() => {}, versionFields(rechromeVersion()));
+  try {
+    const ask = () => ways.request(c, { method: "GET", path: "/load", sendBy: Date.now() + 10_000, until: Date.now() + 10_000 });
+    if ((await ask()).status !== 200) return;
+    const start = performance.now(); // the first one had to connect
+    await ask();
+    return `${Math.max(1, Math.round(performance.now() - start))} ms, over ${ways.last === "webrtc" ? "WebRTC" : "http"}`;
+  } catch { return; } finally { ways.close(); }
 }
 
 async function shareList(): Promise<void> {
@@ -5731,8 +6003,8 @@ async function shareRequest(origin: string, token: string, webrtc: boolean, meth
   } finally { client.close(); }
 }
 
-/** `rech connect` for a rech1_ link: find the transport, redeem the invite, save this device's link. */
-async function connectShare(url: string, parts: { token: string; origin: string }, opts: { global?: boolean; project?: boolean }): Promise<void> {
+/** Who is at the other end of a rech1_ link, and over which transport. `checkWay`: called before the key goes out over HTTP. */
+async function askShare(parts: { token: string; origin: string }, checkWay?: () => Promise<void>): Promise<{ ping: any; webrtc: boolean }> {
   const parsed = parseToken(parts.token);
   if (!parsed.ok) throw new Error(parsed.reason === "checksum"
     ? "This rech1_ link is damaged (checksum mismatch): it was copied incompletely or mistyped. Ask for it again."
@@ -5746,12 +6018,19 @@ async function connectShare(url: string, parts: { token: string; origin: string 
   let { text: probeText, body: probeBody } = await read(probe);
   if (probe.status === 503 && !probeBody && probeText.trim()) throw new Error(probeText.trim());
   const webrtc = !!probeBody?.["rech-signal"];
+  if (!webrtc) await checkWay?.();
   if (!webrtc && probe.status === 401) ({ text: probeText, body: probeBody } = await read(probe = await get(true)));
   if (!webrtc && probe.status === 401) throw new Error("The host rejected this link. Ask for a fresh one (rech share rotate <share> on the host).");
   if (!webrtc && !probe.ok) throw new Error(probeBody?.error ?? `${serviceUrl(parts.origin, "ping")} answered ${probe.status}; is this a rech link?`);
   if (webrtc) console.error(`[rech] connecting to the host over WebRTC via ${new URL(parts.origin).host}…`);
   const ping = webrtc ? await (await shareRequest(parts.origin, parts.token, true, "GET", "ping")).json() as any : probeBody;
   if (ping?.error) throw new Error(ping.error);
+  return { ping, webrtc };
+}
+
+/** `rech connect` for a rech1_ link: find the transport, redeem the invite, save this device's link. */
+async function connectShare(url: string, parts: { token: string; origin: string }, opts: { global?: boolean; project?: boolean }): Promise<void> {
+  const { ping, webrtc } = await askShare(parts);
   let token = parts.token, device = ping?.device, profiles: string[] = Array.isArray(ping?.profiles) ? ping.profiles : [];
   const share = ping?.share;
   if (ping?.kind === "invite") {
@@ -5814,8 +6093,8 @@ export function isAudioInvocation(args: string[]): boolean {
   if (separator !== -1) return args[separator + 1] === "audio";
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "--profile") { i++; continue; }
-    if (arg.startsWith("--profile=") || /^--isolated?(=|$)/.test(arg) || arg === "--isolate" || arg.startsWith("--isolate=") || arg.startsWith("-s=")) continue;
+    if (arg === "--profile" || arg === "--on") { i++; continue; }
+    if (arg.startsWith("--profile=") || arg.startsWith("--on=") || /^--isolated?(=|$)/.test(arg) || arg === "--isolate" || arg.startsWith("--isolate=") || arg.startsWith("-s=")) continue;
     return arg === "audio";
   }
   return false;
@@ -5847,11 +6126,12 @@ async function clientDaemonCommand(): Promise<void> {
 
 // ---- sessions (client view) -----------------------------------------------------------------
 
-type SessionRow = { session: string; profile?: string; client?: string; owner?: string; lastUsed: number; live: boolean; version?: string };
+type SessionRow = { session: string; profile?: string; client?: string; owner?: string; lastUsed: number; live: boolean; version?: string; computer?: string };
 
-async function fetchSessions(url: string): Promise<{ res: Response; body: { sessions?: SessionRow[]; stderr?: string } | null }> {
-  const res = await fetch(serviceUrl(url, "sessions"), { headers: { Authorization: `Bearer ${parseUrl(url).key}` }, signal: AbortSignal.timeout(10_000) });
-  return { res, body: await res.json().catch(() => null) as { sessions?: SessionRow[]; stderr?: string } | null };
+/** `quick`: the names are enough, so other computers aren't asked. */
+async function fetchSessions(url: string, quick = false): Promise<{ res: Response; body: { sessions?: SessionRow[]; unanswered?: string[]; stderr?: string } | null }> {
+  const res = await fetch(`${serviceUrl(url, "sessions")}${quick ? "?quick" : ""}`, { headers: { Authorization: `Bearer ${parseUrl(url).key}` }, signal: AbortSignal.timeout(10_000) });
+  return { res, body: await res.json().catch(() => null) as { sessions?: SessionRow[]; unanswered?: string[]; stderr?: string } | null };
 }
 
 /** `name` as given, unless only the named isolated session `iso_<name>` exists. */
@@ -5861,7 +6141,7 @@ export function pickSessionName(name: string, known: string[]): string {
 }
 
 async function resolveSessionName(url: string, name: string): Promise<string> {
-  const known = await fetchSessions(url).then(({ body }) => (body?.sessions ?? []).map(s => s.session)).catch(() => [] as string[]);
+  const known = await fetchSessions(url, true).then(({ body }) => (body?.sessions ?? []).map(s => s.session)).catch(() => [] as string[]);
   return pickSessionName(name, known);
 }
 
@@ -5880,12 +6160,15 @@ async function sessionCommand(action: string, name?: string, opts: { idle?: stri
   }
   const { res, body } = await fetchSessions(url);
   if (!res.ok || !body?.sessions) throw new Error(body?.stderr?.trim() || `The host does not list sessions (HTTP ${res.status}); it may run an older rech.`);
+  sayUnanswered(body.unanswered);
   if (!body.sessions.length) { console.log("No sessions yet (since the host's daemon started)."); return; }
-  const rows = [["SESSION", "PROFILE", "CLIENT", "RECHROME", "LAST USED", "STATE"]];
-  for (const s of body.sessions) rows.push([s.session, s.profile ?? "-", s.client ?? "-", versionCell(s.version), fmtDate(s.lastUsed), s.live ? "open" : "closed"]);
+  const rows = [["SESSION", "PROFILE", "CLIENT", "RECHROME", "LAST USED", "STATE", ...body.unanswered ? ["COMPUTER"] : []]];
+  for (const s of body.sessions) rows.push([s.session, s.profile ?? "-", s.client ?? "-", versionCell(s.version), fmtDate(s.lastUsed), s.live ? "open" : "closed", ...body.unanswered ? [s.computer ?? "here"] : []]);
   printTable(rows);
   console.log(`\nUse one: rech -s=<session> open https://example.com (an ${NAMED_ISO_PREFIX}<name> session: rech --isolate=<name> …) · close it: rech session close <session>`);
 }
+
+const sayUnanswered = (names: string[] | undefined) => { if (names?.length) console.error(`[rech] no answer from ${names.join(", ")}: sessions there are not in this list`); };
 
 /** Which options belong to which `rech session` action: one that is ignored could close more than was meant. */
 export function sessionOptionProblem(action: string, given: Record<string, unknown>): string | undefined {
@@ -5904,11 +6187,12 @@ async function pruneSessions(url: string, idleMs: number, idleText: string, dryR
     body: JSON.stringify({ idleMs, dryRun }),
     signal: AbortSignal.timeout(300_000), // each session's tabs close one at a time
   });
-  const body = await res.json().catch(() => null) as { pruned?: (SessionRow & { tabsLeft?: number })[]; stderr?: string } | null;
+  const body = await res.json().catch(() => null) as { pruned?: (SessionRow & { tabsLeft?: number })[]; unanswered?: string[]; stderr?: string } | null;
   if (!res.ok || !Array.isArray(body?.pruned)) throw new Error(body?.stderr?.trim() || `The host can't prune sessions (HTTP ${res.status}); it may run an older rech.`);
+  sayUnanswered(body.unanswered);
   if (!body.pruned.length) { console.log(`No open sessions unused for ${idleText} or more.`); return; }
-  const rows = [["SESSION", "PROFILE", "CLIENT", "LAST USED"]];
-  for (const s of body.pruned) rows.push([s.session, s.profile ?? "-", s.client ?? "-", fmtDate(s.lastUsed)]);
+  const rows = [["SESSION", "PROFILE", "CLIENT", "LAST USED", ...body.unanswered ? ["COMPUTER"] : []]];
+  for (const s of body.pruned) rows.push([s.session, s.profile ?? "-", s.client ?? "-", fmtDate(s.lastUsed), ...body.unanswered ? [s.computer ?? "here"] : []]);
   printTable(rows);
   const n = `${body.pruned.length} session${body.pruned.length === 1 ? "" : "s"}`;
   const left = body.pruned.filter(s => s.tabsLeft).map(s => s.session);
@@ -5928,9 +6212,10 @@ async function leftoversCommand(url: string, ids: string | undefined, opts: { cl
     body: JSON.stringify({ profile: opts.profile ?? (process.env.RECHROME_PROFILE?.trim() || undefined) ?? resolveEffectiveProfile(parseUrl(url).profileDirectory), ...(opts.close ? { close: picked?.map(Number) ?? "all" } : {}) }),
     signal: AbortSignal.timeout(300_000),
   });
-  const body = await res.json().catch(() => null) as { profile?: string; tabs?: { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse?: boolean; closesAt?: number; closed?: boolean }[]; report?: { visible: number; blanked: boolean }; stderr?: string } | null;
+  const body = await res.json().catch(() => null) as { profile?: string; tabs?: { id: number; url: string; title: string; openedAt?: number; lastUsedAt?: number; inUse?: boolean; closesAt?: number; closed?: boolean }[]; report?: { visible: number; blanked: boolean }; onlyHere?: boolean; stderr?: string } | null;
   if (!res.ok || !Array.isArray(body?.tabs)) throw new Error(body?.stderr?.trim() || `The host can't look for tabs left behind (HTTP ${res.status}); it may run an older rech.`);
   const { tabs, report } = body;
+  if (body.onlyHere) console.error("[rech] this is about this computer. For another one, run it there");
   const left = tabs.filter(t => !t.closed);
   if (opts.json) console.log(JSON.stringify({ profile: body.profile, tabs, closed: tabs.length - left.length, left: left.length }, null, 2));
   else if (!tabs.length) console.log(`No tabs left behind by rech in ${body.profile}${picked ? " with these numbers" : opts.close ? ", or only some that still wait for their session" : ""}.`);
@@ -6069,6 +6354,10 @@ async function status(): Promise<void> {
   const current = effective ? await resolveProfileEmail(effective).catch(() => effective) : undefined;
   const allowed = pingBody?.profiles === "*" ? "all registered profiles" : pingBody?.profiles?.join(", ");
   console.log(`profile:  ${current ?? "(none selected; add ?profile= to the URL or pass --profile)"}${allowed ? `  — this listener serves: ${allowed}` : ""}`);
+  if (isHost && answered && hasComputers()) {
+    const others = await askComputers().catch(() => null);
+    console.log(others ? `computers: ${others.length}, ${others.filter(c => c.state === "up").length} up` : "computers: unknown (the daemon doesn't say)");
+  }
   if (isHost) {
     const listeners = (await readListeners().catch(() => null))?.listeners ?? [];
     for (const line of formatTailscaleHealth(await inspectTailscaleServe(listeners))) console.log(line);
@@ -6226,6 +6515,7 @@ export type RechHandlers = {
   shareDevices(name: string, remove?: string): Promise<void>;
   shareEdit(action: string, name: string, args: string[], opts?: { expires?: string }): Promise<void>;
   computerInvite(opts: ComputerOptions): Promise<void>;
+  computer(action: "ls" | "add" | "rm" | "set", name: string | undefined, opts: OtherComputerOptions): Promise<void>;
   session(action: string, name?: string, opts?: { idle?: string; dryRun?: boolean; close?: boolean; profile?: string; json?: boolean }): Promise<void>;
   signalServe(opts: { host?: string; port?: number; minVersion?: string }): Promise<void>;
   bridge(): Promise<void>;
@@ -6236,7 +6526,7 @@ export type RechHandlers = {
 const SHARE_ACTIONS = new Set(["new", "allow", "deny", "rotate", "revoke", "rm", "renew", "approve", "devices"]);
 
 /** Commands rech handles itself; anything else is forwarded verbatim to playwright-cli. */
-export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade", "computer"]);
+export const RECH_COMMANDS = new Set(["serve", "status", "listener", "listeners", "profile", "profiles", "share", "connect", "session", "sessions", "signal", "bridge", "client-daemon", "setup", "tray", "provision-profile", "uninstall", "ui", "admin", "upgrade", "computer", "computers"]);
 
 const portOption = { type: "number", requiresArg: true, describe: "Listener port (1-65535)" } as const;
 
@@ -6246,12 +6536,14 @@ const HELP_USAGE = `rechrome (rech) — drive your real, logged-in Chrome from s
 Usage: rech <command> [options]   ·   rech <browser-command> [args]`;
 
 const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
-  rech [--profile <p>] [--isolate[=<name>]] <browser-command> [args]
+  rech [--profile <p>] [--on <name>] [--isolate[=<name>]] <browser-command> [args]
       open, goto, click, fill, screenshot, eval, tab-list…  (\`rech pw --help\` lists all)
       --profile <p>  as another registered profile (email, name or folder); put it first
       --isolate      in a throwaway session (a new one per command; closed after 15 idle minutes)
       --isolate=<n>  in the named isolated session <n>: made on first use, reused by later
                      commands (same tabs, same page) until \`rech session close <n>\`
+      --on <name>    open a session on another computer of yours (\`rech computer\`), or here; put it first.
+                     The session's later commands follow it there without --on
   rech open|goto|tab-new|tab-select … [--fg | --bg]
                      put the tab in front (--fg) or leave what you look at alone (--bg). At a terminal,
                      open and the tab commands default to --fg; scripts, agents and other machines to --bg
@@ -6286,6 +6578,7 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
 Environment:
   ${ENV_KEY}      connection URL; read from the nearest .rechrome/.env.local or .env.local
   RECHROME_PROFILE  default browser profile selector; --profile overrides it
+  RECH_ON           the computer where new sessions open, as with --on (a name, or here)
   RECH_IDENTITY     session key: worktree (default) | branch | cwd
   RECH_TOKEN        extension token for \`rech setup\` (same as --token)
   RECH_SETUP_AGENT  setup hints: codex | claude | none (auto-detected)
@@ -6299,6 +6592,7 @@ Examples:
   rech share you@example.com --webrtc          invite link for another machine (WebRTC, no open port)
   rech connect '<link>'                        use that link in this project
   rech computer invite                         let another computer of yours use this Chrome
+  rech --on desk open https://example.com      open a session on another computer (rech computer add -)
   rech share ls                                shares, devices, expiry
 
 Run \`rech <command> --help\` for a command's options. Tutorial: https://github.com/snomiao/rechrome#tutorial`;
@@ -6425,14 +6719,28 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
         const link = await resolveConnectLink(a.url, a.file, undefined, { fromEnv: a.fromEnv as boolean | undefined });
         return a.global || a.project ? handlers.connect(link, { global: a.global, project: a.project }) : handlers.connect(link);
       })())
-    .command("computer <action>", "Your other computers: `computer invite` makes a link that lets one of them do everything in a Chrome profile here", y => y
-      .positional("action", { type: "string", choices: ["invite"] as const, demandOption: true, describe: "invite: a single-use link for one computer, valid for 1 hour" })
-      .option("name", { type: "string", requiresArg: true, describe: "A name for that computer (default: computer, computer-2, …)" })
-      .option("profile", { type: "string", array: true, requiresArg: true, describe: "The Chrome profile it may use (default: the only one, or this folder's); repeat for several" })
-      .option("tailscale", { type: "boolean", describe: "Also give a link over your tailnet (the other one is over WebRTC, from anywhere)" })
-      .option("run-code", { type: "boolean", describe: "It may also use run-code, which can run any program on this computer" })
-      .example("rech computer invite --name desk --profile you@example.com", "a link for one computer; end it with rech share revoke computer-desk"),
-      a => handlers.computerInvite({ name: a.name, profiles: a.profile as string[] | undefined, tailscale: a.tailscale, runCode: a.runCode }))
+    .command(["computer [action] [which]", "computers [action] [which]"], "Your other computers: ls (default) | invite (a link that lets one of them use a Chrome profile here) | add - (use another one from here, with its link) | set <name> | rm <name>", y => y
+      .positional("action", { type: "string", choices: ["ls", "list", "invite", "add", "rm", "set"], default: "ls" })
+      .positional("which", { type: "string", describe: "With set and rm: the computer. With add: - (the link comes from a hidden prompt, or from stdin)" })
+      .option("name", { type: "string", requiresArg: true, describe: "invite, add, set: a name for the other computer" })
+      .option("profile", { type: "string", array: true, requiresArg: true, describe: "invite: the Chrome profile it may use (default: the only one, or this folder's); repeat for several. set: accept this account there too" })
+      .option("tailscale", { type: "boolean", describe: "invite: also give a link over your tailnet (the other one is over WebRTC, from anywhere)" })
+      .option("run-code", { type: "boolean", describe: "invite: it may also use run-code, which can run any program on this computer" })
+      .option("yes", { type: "boolean", describe: "add: don't ask. rm: also when it doesn't answer" })
+      .option("close", { type: "boolean", describe: "rm: close this computer's sessions there first" })
+      .option("json", { type: "boolean", describe: "ls: print JSON" })
+      .epilogue("A session goes to another computer only when you say so: rech --on <name> open <url>. All its later commands follow it there, until rech close.")
+      .example("rech computer invite --name desk --profile you@example.com", "there: a link for one computer, valid for 1 hour; end it with rech share revoke computer-desk")
+      .example("rech computer add -", "here: paste that link, look whose computer it is, and add it")
+      .example("rech --on desk open https://example.com", "open a session on it"),
+      a => {
+        const action = a.action === "list" ? "ls" : a.action!;
+        const problem = computerOptionProblem(action, a);
+        if (problem) throw new Error(problem);
+        const profiles = a.profile as string[] | undefined;
+        if (action === "invite") return handlers.computerInvite({ name: a.name, profiles, tailscale: a.tailscale, runCode: a.runCode });
+        return handlers.computer(action as "ls" | "add" | "rm" | "set", a.which, { name: a.name, profiles, yes: a.yes, close: a.close, json: a.json });
+      })
     .command(["listener", "listeners"], "Control who can connect: listeners, allowed profiles, keys, public URLs", y => y
       .command(["ls", "list", "$0"], "List listeners (keys hidden)", {}, () => handlers.listListeners())
       .command("add <name>", "Expose registered profiles on an address (local for a proxy, lan, tailscale, IP), or add a WebRTC signal server (--webrtc)", y => y
@@ -6594,7 +6902,7 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
       await provisionProfile(name, { headed });
     },
     uninstall: daemonUninstall,
-    shareNew, shareList, shareDevices, shareEdit, computerInvite,
+    shareNew, shareList, shareDevices, shareEdit, computerInvite, computer: computerCommand,
     session: sessionCommand,
     signalServe: async opts => { await signalServe(opts); await new Promise(() => {}); },
     bridge: async () => { await bridgeCommand(); await new Promise(() => {}); },
@@ -6637,16 +6945,23 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
     });
     // --profile: target a registered Chrome profile globally (see extractGlobalProfileArg for
     // the leading-flags-only rule that protects the forwarded CLI's own --profile).
-    let profileSelector: string | undefined;
+    let profileSelector: string | undefined, on: string | undefined;
     let overrideEnv: Record<string, string> | undefined;
     // Everything after rech's `pw` (or `--`) goes to playwright-cli untouched; only the flags before it are rech's.
     const separator = rechSeparatorIndex(args);
     const forwarded = separator === -1 ? [] : args.slice(separator + 1);
     if (separator !== -1) args = args.slice(0, separator);
     try {
-      const extracted = extractGlobalProfileArg(args);
+      const extracted = extractGlobalProfileArg(args), placed = extractOnArg(extracted.args);
       profileSelector = extracted.selector ?? (process.env.RECHROME_PROFILE?.trim() || undefined);
-      args = extracted.args;
+      ({ args, on } = placed);
+      const word = args.find(a => !a.startsWith("-")) ?? "";
+      if (on && separator === -1 && RECH_COMMANDS.has(word)) throw new Error(`--on belongs only in front of browser commands (open, click…), and "${word}" is one of rech's own. Without it: rech ${word}`);
+      const isLocal = (on || process.env.RECH_ON?.trim()) && await isLocalDaemon(url);
+      if (on && !isLocal && !meansHere(on.toLowerCase())) throw new Error("--on works only with this computer's own daemon, and RECHROME_URL leads to another computer: every command goes there.");
+      if (isLocal || rechromeUrlSource === "environment" && hasComputers() && await isLocalDaemon(url)) chosen = chosenComputer(on);
+      // An older daemon would open it here without a word.
+      if (chosen && chosen.from !== "address" && !meansHere(chosen.computer.toLowerCase())) await askOwnDaemon("computers?quick");
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
       envWatcher?.close();
