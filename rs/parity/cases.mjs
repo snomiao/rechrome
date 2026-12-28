@@ -198,10 +198,18 @@ back("args: computer --help", "rech's own commands are not ported", ["computer",
 for (const special of ["audio", "read-cookie", "read-storage", "read-secret", "read-headers", "fill-secret", "upload", "drop", "record"])
   back(`args: ${special} --help`, "a client path of its own", [special, "--help"]);
 back("args: a special word anywhere", "the check is a superset", ["click", "upload"]);
+native("args: an address behind -s=", ["-s=a", "open", "example.org"]);
+native("args: -s= in front of localhost", ["-s=a", "goto", "localhost:3000"]);
+native("args: -s= in front of list", ["-s=a", "list"]);
 back("args: focus --help", "a client path of its own", ["focus", "--help"]);
 back("args: focus", "a client path of its own", ["focus", "1"]);
 for (const flag of ["--fg", "--background"])
   back(`args: tab-new ${flag}`, "a tab in front is the JavaScript's", ["tab-new", flag, "example.org"]);
+for (const on of [["--on", "desk"], ["--on=desk"], ["--on", "here"]])
+  back(`args: ${on.join(" ")}`, "another computer is the JavaScript's", [...on, "open", "example.org"]);
+back("args: RECH_ON", "another computer is the JavaScript's", ["open", "example.org"], { env: { RECH_ON: "desk" } });
+back("url: computers.json", "the JavaScript says whether another computer may be chosen", ["open", "example.org"], { setup: ["mkdir -p <HOME>/.rechrome && printf '{\"version\":1,\"computers\":[]}' > <HOME>/.rechrome/computers.json"] });
+back("args: computers", "rech's own commands are not ported", ["computers"]);
 back("args: RECH_BACKGROUND", "a tab in front is the JavaScript's", ["open", "example.org"], { env: { RECH_BACKGROUND: "0" } });
 
 // ---- the daemon's answer ---------------------------------------------------------------
@@ -210,6 +218,8 @@ native("answer: status 3 with both streams", ["click", "e1"], withStub({ "*": [o
 for (const status of [null, -1, 255, 256, 70000, -2147483648])
   native(`answer: status ${status}`, ["click", "e1"], withStub({ "*": [ok("x\n", "", status)] }));
 native("answer: no stdout or stderr keys", ["click", "e1"], withStub({ "*": [reply({ status: 0 })] }));
+native("answer: another computer's extension doesn't answer", ["snapshot"], withStub({ "*": [ok("", "[rech] on desk:\nError: Extension connection timeout.\n", 1, { computer: "desk", advice: "Repair it on desk: `rech setup` there." })] }));
+native("answer: a session that is not open on another computer", ["snapshot"], withStub({ "*": [ok("", "[rech] on desk:\nThe browser 'ab12' is not open.\n", 1, { computer: "desk" })] }));
 native("answer: null streams, null files", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: null, stderr: null, files: null, existingSession: null })] }));
 native("answer: extra keys are ignored", ["click", "e1"], withStub({ "*": [reply({ status: 0, stdout: "y\n", secretOut: "s", audioOut: 1 })] }));
 native("answer: chunked", ["snapshot"], withStub({ "*": [ok("chunked body\n", "", 0, {}), ].map((r) => ({ ...r, chunked: true })) }));

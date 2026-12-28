@@ -33,7 +33,7 @@ async function run(argv: string[]) {
   const handlers = Object.fromEntries(["serve", "status", "listListeners", "addListener", "removeListener", "listProfiles",
     "printProfileUri", "setup", "tray", "provisionProfile", "uninstall",
     "urlList", "shareProfiles", "removeProfile", "connect", "listenerPort", "allowListener", "denyListener", "rotateKey", "setListener",
-    "shareNew", "shareList", "shareDevices", "shareEdit", "computerInvite", "session", "signalServe", "bridge", "ui"].map(n => [n, record(n)])) as unknown as RechHandlers;
+    "shareNew", "shareList", "shareDevices", "shareEdit", "computerInvite", "computer", "session", "signalServe", "bridge", "ui"].map(n => [n, record(n)])) as unknown as RechHandlers;
   await rechCli(argv, handlers).exitProcess(false).parseAsync();
   return calls;
 }
@@ -807,4 +807,32 @@ test("listener page eval can be enabled and disabled explicitly", async () => {
     expect(calls[0][1]).toBe("qa");
     expect(calls[0][2]).toMatchObject({ evalCode: enabled });
   }
+});
+
+test("--on names a computer only in front of the command, in any order with --profile", async () => {
+  const { extractOnArg, extractGlobalProfileArg, rechSeparatorIndex } = await import("./rechrome.ts");
+  expect(extractOnArg(["--on", "desk", "open", "x"])).toEqual({ args: ["open", "x"], on: "desk" });
+  expect(extractOnArg(["--isolate=a", "--on=here", "open"])).toEqual({ args: ["--isolate=a", "open"], on: "here" });
+  expect(extractOnArg(["type", "--on", "desk"])).toEqual({ args: ["type", "--on", "desk"], on: undefined });
+  for (const args of [["--on", "desk", "--profile", "qa", "open"], ["--profile", "qa", "--on", "desk", "open"]]) {
+    const profile = extractGlobalProfileArg(args);
+    expect(profile.selector).toBe("qa");
+    expect(extractOnArg(profile.args)).toEqual({ args: ["open"], on: "desk" });
+  }
+  for (const wrong of [["--on"], ["--on="], ["--on", "--profile"], ["--on", "a b", "open"]]) expect(() => extractOnArg(wrong)).toThrow("--on");
+  expect(rechSeparatorIndex(["--on", "desk", "pw", "open"])).toBe(2);
+  expect(isAudioInvocation(["--on", "desk", "audio"])).toBe(true);
+});
+
+test("rech computer: its actions, and options that belong to another one are refused", async () => {
+  for (const argv of [["computer"], ["computers"], ["computer", "ls"], ["computer", "list"]]) expect(await run(argv)).toMatchObject([["computer", "ls", undefined, {}]]);
+  expect(await run(["computers", "--json"])).toMatchObject([["computer", "ls", undefined, { json: true }]]);
+  expect(await run(["computer", "rm", "desk", "--close"])).toMatchObject([["computer", "rm", "desk", { close: true }]]);
+  expect(await run(["computer", "set", "desk", "--name", "tower", "--profile", "you@example.com"])).toMatchObject([["computer", "set", "desk", { name: "tower", profiles: ["you@example.com"] }]]);
+  expect(await run(["computer", "invite", "--name", "desk"])).toMatchObject([["computerInvite", { name: "desk" }]]);
+  const { computerOptionProblem } = await import("./rechrome.ts");
+  expect(computerOptionProblem("add", { which: "-", yes: true })).toBeUndefined();
+  expect(computerOptionProblem("add", { close: true })).toContain("has no --close");
+  expect(computerOptionProblem("rm", {})).toContain("Which computer?");
+  expect(computerOptionProblem("invite", { which: "desk" })).toContain("--name desk");
 });

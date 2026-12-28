@@ -112,6 +112,15 @@ test("the WebRTC host listens for the invite and every device of live shares onl
   expect(webrtcCredentials(config, NOW).map(c => c.kind)).toEqual(["invite"]);
   redeemInvite(config, a.id, "d", NOW);
   expect(webrtcCredentials(config, NOW).map(c => c.kind)).toEqual(["invite", "device"]);
+  // Another computer of the owner's hears for a while that its access has ended, and nothing else.
+  const mine = createShare(config, { label: "computer", profiles: ["p"], via: ["webrtc"], computer: true, now: NOW });
+  redeemInvite(config, mine.id, "lap", NOW);
+  mine.revokedAt = NOW;
+  const ended = webrtcCredentials(config, NOW).filter(c => c.share === mine);
+  expect(ended.map(c => c.kind)).toEqual(["device"]);
+  expect(authorizeCredential(ended[0]!, "webrtc", "ping", NOW)?.message).toMatch(/revoked/);
+  expect(webrtcCredentials(config, NOW + 31 * 86_400_000).filter(c => c.share === mine)).toEqual([]);
+  config.shares.pop();
   // An expired invite keeps its room, so the taker hears "expired", not "host offline"…
   a.inviteExpiresAt = NOW;
   const creds = webrtcCredentials(config, NOW);

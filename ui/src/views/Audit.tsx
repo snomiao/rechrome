@@ -15,6 +15,8 @@ const SHARE_EVENTS: Record<string, string> = {
   created: "Share created", rotated: "New invite (the old link stopped working)", revoked: "Share revoked", renewed: "Share renewed",
   profiles: "Profiles changed", deleted: "Share deleted", expired: "Share expired", redeemed: "Invite redeemed",
   approved: "Device approved", "device-removed": "Device removed", "invite-refused": "Invite refused",
+  "computer-added": "Computer added", "computer-removed": "Computer removed", "computer-changed": "Computer changed", "computer-renamed": "Computer renamed",
+  "computer-account": "Account accepted for a computer", "computer-choice": "Choosing among computers",
 };
 const ADMIN_EVENTS: Record<string, string> = {
   "link-created": "Admin link made", "link-opened": "Admin link opened", "link-refused": "Admin link refused",

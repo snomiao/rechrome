@@ -21,6 +21,8 @@ import { PROTOCOL, UPGRADE_REQUIRED, peerVersionOf, type PeerVersion } from "./p
 
 export { SIGNAL_PROTO, signalSocketUrl } from "./rtc-channel.ts";
 
+/** In the error when the signal server has nobody at the other end. */
+export const NOBODY_THERE = "nobody is answering this link";
 const CONNECT_TIMEOUT_MS = 25_000;
 const MAX_PEERS_PER_ROOM = 8;
 const DEFAULT_STUN = [{ urls: "stun:stun.cloudflare.com:3478" }, { urls: "stun:stun.l.google.com:19302" }];
@@ -95,8 +97,9 @@ export async function hostIceServers(log: Log, env = process.env, extra: IceServ
 }
 
 // ---- host ------------------------------------------------------------------------------
-// listener: the WebRTC listener this room belongs to (a share's `via` entry); ice: its STUN/TURN.
-export type HostCredential = { token: string; signal: string; label: string; listener?: string; ice?: IceServer[] };
+// listener: the WebRTC listener this room belongs to (a share's `via` entry); ice: its STUN/TURN. ended: the access was
+// taken away, and the room only says so.
+export type HostCredential = { token: string; signal: string; label: string; listener?: string; ice?: IceServer[]; ended?: true };
 export type HostHandler = (req: Request, token: string, listener?: string) => Promise<Response>;
 
 /** Keeps one signal room per credential and serves each joining peer through `handler`.
@@ -109,9 +112,10 @@ export class WebrtcHost {
 
   /** Open rooms for new credentials, close rooms for ones that are gone. */
   sync(creds: HostCredential[]): void {
-    // One room per (signal server, credential): the first listener naming a signal server wins.
+    // One room per (signal server, credential): the first listener naming a signal server wins. When the access ends, the
+    // room is opened anew, so that connections from before are cut.
     const wanted = new Map<string, HostCredential>();
-    for (const c of creds) { const key = `${c.signal}\0${c.token}`; if (!wanted.has(key)) wanted.set(key, c); }
+    for (const c of creds) { const key = `${c.signal}\0${c.token}${c.ended ? "\0ended" : ""}`; if (!wanted.has(key)) wanted.set(key, c); }
     for (const [key, room] of this.rooms) if (!wanted.has(key)) { this.stopRoom(room); this.rooms.delete(key); }
     for (const [key, cred] of wanted) {
       const live = this.rooms.get(key);
@@ -265,6 +269,9 @@ export class WebrtcClient {
 
   get connected(): boolean { return !!this.channel?.open && this.channel.confirmed; }
 
+  /** Whether an answer is still to come. */
+  get waits(): boolean { return this.pending.size > 0; }
+
   /** The host's version and protocol, from its confirm frame once connected. */
   get peer(): PeerVersion { return this.channel?.peer ?? {}; }
 
@@ -277,7 +284,7 @@ export class WebrtcClient {
       const timer = setTimeout(() => fail("timed out connecting to the host over WebRTC (no direct path; the host may be behind a strict NAT: ask them to enable TURN, or use a Tailscale/LAN share)"), CONNECT_TIMEOUT_MS);
       sock = new SignalSocket(signalSocketUrl(this.signal, roomOf(token)), { role: "client", auth: roomAuthOf(token), ...this.me }, async m => {
         try {
-          if (m.type === "welcome" && m.hostPresent === false) fail("nobody is answering this link: the host's rech daemon may be down, or the link was revoked. Ask the host to check, or for a fresh link");
+          if (m.type === "welcome" && m.hostPresent === false) fail(`${NOBODY_THERE}: the host's rech daemon may be down, or the link was revoked. Ask the host to check, or for a fresh link`);
           else if (m.type === "host-leave" && !this.connected) fail("the host left before the connection finished");
           else if (m.type === "offer" && typeof m.sdp === "string" && !this.pc) {
             const pc = new RTCPeerConnection({ iceServers: Array.isArray(m.ice) ? m.ice : iceServersFromEnv() });
@@ -309,7 +316,7 @@ export class WebrtcClient {
             await this.pc.addIceCandidate(m.candidate).catch(() => {});
           }
         } catch (error) { fail(String(error)); }
-      }, (code, reason) => { if (!this.connected) fail(code === 4404 ? "nobody is answering this link: the host's rech daemon may be down, or the link was revoked. Ask the host to check, or for a fresh link" : code === 1008 ? `the signal server refused this link (${reason || "forbidden"})` : code === UPGRADE_REQUIRED ? `the signal server refused this rech (${reason})` : `signal server closed the connection (${reason || code})`); });
+      }, (code, reason) => { if (!this.connected) fail(code === 4404 ? `${NOBODY_THERE}: the host's rech daemon may be down, or the link was revoked. Ask the host to check, or for a fresh link` : code === 1008 ? `the signal server refused this link (${reason || "forbidden"})` : code === UPGRADE_REQUIRED ? `the signal server refused this rech (${reason})` : `signal server closed the connection (${reason || code})`); });
       sock.open().catch(e => fail(e.message));
     });
     try { await result; }

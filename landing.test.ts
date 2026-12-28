@@ -49,7 +49,7 @@ test("the copied URL survives sh (and PowerShell, if installed) even with shell 
   };
   same(Bun.spawnSync(["sh", "-c", `printf %s ${arg}`]).stdout.toString());
   if (Bun.which("pwsh")) same(Bun.spawnSync(["pwsh", "-NoProfile", "-Command", `[Console]::Write(${arg})`]).stdout.toString());
-});
+}, 30_000); // PowerShell can take long to start
 
 test("a link without its key warns instead of pretending to work", async () => {
   expect((await render("https://host.example.ts.net/rechrome/?profile=you%40example.com")).noKeyWarning).toBe(true);

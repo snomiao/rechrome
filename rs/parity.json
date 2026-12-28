@@ -1819,6 +1819,47 @@
       "handback": "the check is a superset"
     },
     {
+      "name": "args: an address behind -s=",
+      "args": [
+        "-s=a",
+        "open",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "args: -s= in front of localhost",
+      "args": [
+        "-s=a",
+        "goto",
+        "localhost:3000"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "args: -s= in front of list",
+      "args": [
+        "-s=a",
+        "list"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "args: focus --help",
       "args": [
         "focus",
@@ -1875,6 +1916,98 @@
         "sort -u <ROOT>/requests.log 2>/dev/null || true"
       ],
       "handback": "a tab in front is the JavaScript's"
+    },
+    {
+      "name": "args: --on desk",
+      "args": [
+        "--on",
+        "desk",
+        "open",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "another computer is the JavaScript's"
+    },
+    {
+      "name": "args: --on=desk",
+      "args": [
+        "--on=desk",
+        "open",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "another computer is the JavaScript's"
+    },
+    {
+      "name": "args: --on here",
+      "args": [
+        "--on",
+        "here",
+        "open",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "another computer is the JavaScript's"
+    },
+    {
+      "name": "args: RECH_ON",
+      "args": [
+        "open",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "RECH_ON": "desk"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "another computer is the JavaScript's"
+    },
+    {
+      "name": "url: computers.json",
+      "args": [
+        "open",
+        "example.org"
+      ],
+      "setup": [
+        "mkdir -p <HOME>/.rechrome && printf '{\"version\":1,\"computers\":[]}' > <HOME>/.rechrome/computers.json"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "the JavaScript says whether another computer may be chosen"
+    },
+    {
+      "name": "args: computers",
+      "args": [
+        "computers"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "rech's own commands are not ported"
     },
     {
       "name": "args: RECH_BACKGROUND",
@@ -1998,6 +2131,32 @@
       "env": {
         "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
         "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: another computer's extension doesn't answer",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"[rech] on desk:\\nError: Extension connection timeout.\\n\",\"computer\":\"desk\",\"advice\":\"Repair it on desk: `rech setup` there.\"}}]}}"
+      },
+      "after": [
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
+      "name": "answer: a session that is not open on another computer",
+      "args": [
+        "snapshot"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":1,\"stdout\":\"\",\"stderr\":\"[rech] on desk:\\nThe browser 'ab12' is not open.\\n\",\"computer\":\"desk\"}}]}}"
       },
       "after": [
         "cat <ROOT>/requests.log 2>/dev/null || true"

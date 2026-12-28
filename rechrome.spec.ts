@@ -135,6 +135,9 @@ describe("normalizeCommandArgs", () => {
     expect(normalizeCommandArgs(["--json", "tabs"])).toEqual(["tab-list", "--json"]);
     expect(normalizeCommandArgs(["--raw", "open", "hello.com"])).toEqual(["open", "--raw", "https://hello.com"]);
     expect(normalizeCommandArgs(["--raw", "eval", "hello.com"])).toEqual(["--raw", "eval", "hello.com"]);
+    expect(normalizeCommandArgs(["-s=x", "open", "hello.com"])).toEqual(["-s=x", "open", "https://hello.com"]);
+    expect(normalizeCommandArgs(["-s=x", "--raw", "open", "localhost:3000"])).toEqual(["-s=x", "open", "--raw", "http://localhost:3000"]);
+    expect(normalizeCommandArgs(["-s=x", "list"])).toEqual(["-s=x", "list"]);
   });
 });
 

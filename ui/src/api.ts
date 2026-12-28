@@ -37,6 +37,18 @@ export type AdminGrant = {
   status: string; active: boolean; self: boolean;
 };
 export type AdminTransport = { name: string; kind: "http" | "webrtc"; base: string; address: string; publicUrl: string | null };
+/** Another computer of the owner's (computers.ts on the daemon). `asked`: when it last was. `why`: rech doesn't choose it for this account. */
+export type OtherComputer = {
+  id: string; name: string; state: "up" | "down" | "refused" | "unknown"; asked?: number; lastSeen?: number; version?: string; mayHaveEnded?: boolean; ms?: number;
+  cores?: number; cpu?: number; memory?: number; pressure?: boolean;
+  accounts: { email: string; why?: string }[]; notAccepted: string[]; routes: string[]; speed: number; drain: boolean; sessions: number; owed: number;
+};
+/** Without computers, only `enabled` counts: it was left on. */
+export type OthersState = {
+  enabled: boolean; computers: OtherComputer[]; sessions: { id: string; name: string; profile: string; client: string; computer: string; computerId: string; since: number }[];
+  policy?: string; policies?: string[]; problem?: string; fine?: Record<string, { value: string | number; usual: string | number }>;
+  here?: { speed: number; cores?: number; cpu?: number; memory?: number; pressure?: boolean };
+};
 export type State = {
   version: string; chromeAccessProblem: string | null; profiles: Profile[]; listeners: HttpListener[]; rtcListeners: RtcListener[];
   shares: Share[]; sessions: Session[]; networks: Network[]; levels: Exposure[];
@@ -45,7 +57,9 @@ export type State = {
   /** The protocol the daemon speaks (peer-version.ts); daemons before it don't send it. */
   protocol?: number;
   /** What the daemon takes from this page (manage-api.ts); older daemons don't send it, and take none of it. */
-  can?: { newNetworks: boolean; hostFolders: boolean; listenerLinks: boolean; connect: boolean; adminSocket: boolean; localDownloads: boolean };
+  can?: { newNetworks: boolean; hostFolders: boolean; listenerLinks: boolean; connect: boolean; adminSocket: boolean; localDownloads: boolean; computers?: boolean };
+  /** null: there are none. Older daemons don't send it. */
+  computers?: OthersState | null;
   admin?: { page: string; transports: AdminTransport[]; grants: AdminGrant[] };
 };
 export type Link = { via: string; link: string };

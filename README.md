@@ -221,7 +221,59 @@ rech computer invite --name desk --profile you@example.com
 # End the access with: rech share revoke computer-desk
 ```
 
-On the other computer, run `rech connect` and paste the link.
+On the other computer, run `rech computer add -` and paste the link. It shows whose computer that is and asks first. Then you say where a session opens:
+
+```bash
+rech --on desk open https://example.com   # on the other one, in the same account's profile
+rech snapshot                             # follows the session there, without --on
+rech close                                # and ends it there
+rech open https://example.com             # without --on: on this computer, as before
+rech computer                             # which there are, and whether they answer
+```
+
+- **A session stays where it was opened** until you close it. `--on` counts for that one session. `RECH_ON=desk` (in the shell, or in the project's `.rechrome/.env.local`) opens new sessions there without it, and `--on here` overrides that.
+- **The same account email counts as the same profile.** Websites can still be signed in differently on the two. Only accounts that you accepted are used: if the other computer offers another one later, `rech computer set desk --profile <email>` accepts it.
+- **`localhost` is the other computer's** in a session that is there. rech refuses it unless you opened the session with `--on`.
+- **When the other one doesn't answer**, rech says whether the command was sent. It never sends one again that may have run, and never moves a session. `rech close` works meanwhile: the other computer closes the tabs when it is back.
+- **`rech session ls`** also shows the sessions on the other computers. `close-all`, `kill-all` and `rech session leftovers` are about this computer only.
+- **`rech computer rm desk`** forgets it here. `rech share revoke computer-desk` over there ends the access. Removing the last one also turns [choosing](#let-rech-choose-the-quicker-computer) off.
+- It works in one direction. For the other one, make a link on this computer too.
+- **In the settings window** (`rech ui`), the Computers tab does all of this and the next section too: make a link, paste one, see how each computer is, and turn choosing on or off.
+
+#### Let rech choose the quicker computer
+
+Off, until you turn it on. Do that on the computer where commands are typed, once for all projects there:
+
+```bash
+rech computer on                          # and: rech computer off
+rech computer why https://example.com     # which one a new session would get now, with the numbers
+```
+
+From then on, rech chooses a computer for each **new session that a program opens** (an agent, a script), and says so when that isn't the usual one:
+
+```
+[rech] this session runs on desk: about 105 ms per command there, 333 ms here (CPU 85 %)
+```
+
+- **How it chooses:** by the way there and back, the CPU and the free memory. A project goes back to its last computer unless another takes less than 0.7 of the time. Usually, not always: websites can be signed in differently on the two. To keep a project in one place, put `RECH_ON=here` or `RECH_ON=desk` in its `.rechrome/.env.local`.
+- **What always opens here:** what a person opens in a terminal (except with `--bg`), an `open` without an address, `localhost` and addresses of your network, logins that return to `localhost` or to an app, `--config` and other options that name this computer's files or browsers, and everything with a `RECHROME_URL` that is exported in the shell.
+- **Which computers it uses:** those that answer, where the account was accepted, and where a session has opened in it since its rechrome was started (with a new extension, that is remembered). `rech computer` says why one is left out. For a new one, start with `rech --on desk open <url>` once.
+- **When a computer is away**, a new session goes to the next one. One that is open there never moves.
+- **When something isn't allowed there**, such as `run-code`, it fails once, and the project's next sessions open where it works: for 30 days without use, or until you open one there with `--on desk`. An option that only has to be written differently (`--filename /tmp/x.png`) isn't remembered.
+
+| Command | Effect |
+|---|---|
+| `rech computer set desk --drain` | No new sessions there, except with `--on`; `--no-drain` ends that |
+| `rech computer set desk --speed 2` | Counts as twice as fast as measured: its 100 ms are 50, so it gets nearly every new session while it is idle. `set here --speed 2` is for this computer |
+| `rech computer policy <name>` | `least_time` (as above), or as in Caddy: `first` (in the order of the file), `least_conn`, `random`, `round_robin` |
+
+The settings are in `~/.rechrome/computers.json`, most with Caddy's names and with times such as `"5s"`: `lb_retries` (2), `lb_try_duration` (5s), `dial_timeout` (3s), `health_interval` (30s), `health_timeout` (5s), `fail_duration` (30s), `max_fails` (1).
+
+#### Without a daemon, and what the access allows
+
+A computer without a rechrome daemon of its own can use the link with `rech connect` instead. Then all its commands go to the other one.
+
+About the access itself:
 
 - **What it allows**: everything that works in a tab of that profile, with all its options: `eval`, `pdf`, mouse and keyboard, cookies, storage, network requests, `read-*`, uploads from the other computer, `rech record`. Not: this computer's files, its other profiles, `run-code`, `audio`, traces, or anything about rechrome itself. A command that a later version adds is refused until it was looked at.
 - **Websites only**: as for every share, commands work on `http(s)` pages and `about:blank`. On any other page (the extension's own, for example) only going elsewhere, listing tabs and closing them work.
@@ -314,14 +366,14 @@ rech admin link          # single-use link to https://rechrome.pages.dev/admin/
 rech admin link --webrtc # manage from anywhere over WebRTC, no open port
 ```
 
-One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending approvals, revoke), live sessions, quick remote control (local window only), the [audit trail](#audit), and authorized browsers.
+One panel for profiles, HTTP and WebRTC listeners, shares (invites, pending approvals, revoke), your [other computers](#use-this-chrome-from-another-computer-of-yours), live sessions, quick remote control (local window only), the [audit trail](#audit), and authorized browsers.
 
 - `rech ui`, or "Settings…" in the tray's menu, reads the local management key directly outside any browser.
 - The window and the tray icon aren't in the npm package. `rech ui` and `rech tray show` download theirs once from rechrome's GitHub releases (a few MB, macOS and Windows, arm64 and x64), check its checksum and keep it in `~/.rechrome/apps`. `RECH_APP_DOWNLOAD=0` forbids that. On Linux, or for your own build: `bun run ui:app:build`, or `cargo build --release` in `tray/`. A copy of yours on `PATH` comes first, and rechrome doesn't update it. On Windows the window needs Microsoft's [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 has.
 - `rech admin link` prints a URL like `https://rechrome.pages.dev/admin/#?base=http://127.0.0.1:13777/api/&token=rech1_admin_…`. The page immediately strips the token from the address bar (keeping `#?base=…`), asks for confirmation, and trades the single-use invite (`--ttl`, default `24h`) for its own per-browser key (`--expires`, default `30d`). A second visit reports the link was already used.
 - Opening an `http://127.0.0.1` link in Chrome triggers Chrome's Local Network Access prompt once; allow it. For another machine, use `--webrtc`, `--listen tailscale`, or a loopback socket behind HTTPS (`--public-url`). Plain LAN HTTP admin sockets are refused because the key would travel unencrypted. Allowed CORS origins default to `https://rechrome.pages.dev` and loopback pages (add custom origins to `"origins": [...]` in `~/.rechrome/admin.json`).
-- Every sharing option of `rech share`, `rech listener`, `rech connect` and `rech admin link` has a field; those that few need are under **More**.
-- **Only on the machine itself** (the window or a terminal), not with an admin key: opening folders to `rech upload --host` or, while there are some, widening what leaves them; a listener's own links, which hold its key; and saving another machine's link (`rech connect`). An admin key can still make shares, and a share over a listener with an open folder reaches that folder.
+- Every sharing option of `rech share`, `rech listener`, `rech connect`, `rech computer` and `rech admin link` has a field; those that few need are under **More**.
+- **Only on the machine itself** (the window or a terminal), not with an admin key: opening folders to `rech upload --host` or, while there are some, widening what leaves them; a listener's own links, which hold its key; saving another machine's link (`rech connect`); and everything that changes the Computers tab, also turning choosing on or off, so that a lost admin key can't send this computer's sessions to another one. With an admin key, that tab only shows how they are. An admin key can still make shares, and a share over a listener with an open folder reaches that folder.
 - **Isolation**: admin keys (`rech1_admin_…` in `~/.rechrome/admin.json`) only talk to `/api/*` on admin sockets/rooms; `/run` and profile routes refuse them, and share transports never serve `/api/*`. New admin links can only be created locally (`rech admin link` or `rech ui`), not from an admin browser session. Inspect and revoke with `rech admin ls`, `rech admin revoke <name>`, and `rech admin rm <name>`.
 
 #### Audit
@@ -620,6 +672,7 @@ Quote URLs containing `#` so `.env` loaders don't treat `#` as a comment. Fragme
 |---|---|---|
 | `RECHROME_URL` | Connection URL (`http(s)://…#key=…` or `#rech1_…`; accepts `?profile=`, `?extension_id=`, `?token=`, `?user_data_dir=`) | Generated `127.0.0.1:13775` on `serve` |
 | `RECHROME_PROFILE` | Default profile selector (`--profile` overrides it; ignored by `status`/`profile`) | — |
+| `RECH_ON` | The computer where new sessions open, as with `--on`: a name from `rech computer`, or `here` | `here` |
 | `RECH_IDENTITY` | Session bucket mode: `worktree` \| `branch` \| `cwd` | `worktree` |
 | `RECH_BACKGROUND` | Whether commands leave the tab you look at in front: `1` always, `0` never (`--fg`, `--bg` override it) | Yes, except at a terminal ([details](#tabs-in-the-background)) |
 | `RECH_LINK_PORT` | Port of the extension's link to the daemon. `off`: every session starts through the connect page, in front ([details](#tabs-in-the-background)), ends when the extension is reloaded, and the extension doesn't update itself | A free one, kept |

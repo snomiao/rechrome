@@ -14,7 +14,7 @@ const read = (path: string) => readFileSync(join(import.meta.dir, path), "utf8")
 // ---- every option of the command line has a field ----------------------------------------------
 
 // Option → the view that has it, and words on its field. A new option fails the test until it has a line here.
-const SHARES = "ui/src/views/Shares.tsx", TRANSPORTS = "ui/src/views/Transports.tsx", ADMIN = "ui/src/views/Admin.tsx";
+const SHARES = "ui/src/views/Shares.tsx", TRANSPORTS = "ui/src/views/Transports.tsx", ADMIN = "ui/src/views/Admin.tsx", COMPUTERS = "ui/src/views/Computers.tsx";
 const PLACES: Record<string, Record<string, [string, string]>> = {
   share: {
     name: [SHARES, 'label="Name"'], via: [SHARES, 'label="Transports"'], lan: [SHARES, '"This network"'], tailscale: [SHARES, '"Tailscale"'],
@@ -43,11 +43,16 @@ const PLACES: Record<string, Record<string, [string, string]>> = {
     webrtc: [ADMIN, "over WebRTC"], local: [ADMIN, 'label="HTTP address"'], listen: [ADMIN, 'label="HTTP address"'], port: [ADMIN, 'label="Port"'],
     "public-url": [ADMIN, 'label="Public address"'], name: [ADMIN, 'label="Name"'], expires: [ADMIN, 'label="Access lasts"'], ttl: [ADMIN, 'label="Link can be opened for"'],
   },
+  // --json is for scripts.
+  computer: {
+    name: [COMPUTERS, 'label="Name"'], profile: [COMPUTERS, 'label="Profiles"'], speed: [COMPUTERS, 'label="Speed"'], drain: [COMPUTERS, "Takes new sessions"], tailscale: [COMPUTERS, "Also over Tailscale"],
+    "run-code": [COMPUTERS, "It may also use run-code"], yes: [COMPUTERS, "Remove it anyway"], close: [COMPUTERS, "Close them and remove it"], json: [COMPUTERS, ""],
+  },
 };
 
 test("every sharing option of the command line has a field in the settings", () => {
   const source = read("rechrome.ts");
-  const starts: Record<string, string> = { share: '.command("share [', connect: '.command("connect [', "listener add": '.command("add <name>"', "listener set": '.command("set <name>"', admin: '.command("admin [' };
+  const starts: Record<string, string> = { share: '.command("share [', connect: '.command("connect [', "listener add": '.command("add <name>"', "listener set": '.command("set <name>"', admin: '.command("admin [', computer: '.command(["computer [' };
   for (const [command, start] of Object.entries(starts)) {
     const from = source.indexOf(start);
     expect(from).toBeGreaterThan(0);
@@ -365,6 +370,6 @@ test("another machine's link is saved from the machine itself only, and never sh
 });
 
 test("the page is told what this caller may do", async () => {
-  expect((await call("local", "GET", "state")).body.can).toEqual({ newNetworks: true, hostFolders: true, listenerLinks: true, connect: true, adminSocket: true, localDownloads: true });
-  expect((await call("admin", "GET", "state")).body.can).toEqual({ newNetworks: true, hostFolders: false, listenerLinks: false, connect: false, adminSocket: false, localDownloads: false });
+  expect((await call("local", "GET", "state")).body.can).toEqual({ newNetworks: true, hostFolders: true, listenerLinks: true, connect: true, adminSocket: true, localDownloads: true, computers: true });
+  expect((await call("admin", "GET", "state")).body.can).toEqual({ newNetworks: true, hostFolders: false, listenerLinks: false, connect: false, adminSocket: false, localDownloads: false, computers: false });
 });

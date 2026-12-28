@@ -198,7 +198,7 @@ function SharesTable({ shares, focused, ...props }: Omit<ShareProps, "share" | "
 /** What to do with the link of a computer's share, as `rech computer invite` says it. Undefined for other shares. */
 export function computerHint(share?: Share): ReactNode {
   if (!share?.computer) return undefined;
-  return <>Secret: whoever has {share.via.length > 1 ? "one of these links" : "this link"} can do everything in the Chrome profile{share.profiles.length > 1 ? "s" : ""} {share.profiles.join(", ")}{share.runCode ? ", and run any program on this computer" : ""}. It works for one computer. There, run <code>rech connect</code>, then paste {share.via.length > 1 ? "one of them" : "the link"}.</>;
+  return <>Secret: whoever has {share.via.length > 1 ? "one of these links" : "this link"} can do everything in the Chrome profile{share.profiles.length > 1 ? "s" : ""} {share.profiles.join(", ")}{share.runCode ? ", and run any program on this computer" : ""}. It works for one computer. There, open Computers in the settings window, or run <code>rech computer add -</code>, and paste {share.via.length > 1 ? "one of them" : "the link"}.</>;
 }
 
 /** A share for another computer: an admin key can end it, and nothing else (manage-api.ts). */
