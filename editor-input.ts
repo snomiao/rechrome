@@ -232,6 +232,24 @@ export function scopedWire(args: readonly string[], own?: {booleans?: string[]; 
   return needsBoundary ? [command!, ...options, "--", ...values] : [command!, ...values, ...options];
 }
 
+const POINTER = new Set(["mousewheel", "mousemove"]);
+const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+/**
+ * `mousewheel <dx> <dy>` and `mousemove <x> <y>` as the CLI takes them: it reads a number below 0 as an option unless a `--`
+ * stands in front. Undefined for any other command, and unless there are exactly two numbers. `output`: `--raw` and `--json`
+ * may be there too, also in front of the command; links to only some profiles don't take them.
+ */
+export function pointerWire(argv: readonly string[], output = false): string[] | undefined {
+  const end = argv.includes("--") ? argv.indexOf("--") : argv.length;
+  const isFlag = (a: string, i: number) => output && i < end && (a === "--raw" || a === "--json");
+  const flags = argv.filter(isFlag), [command, ...rest] = argv.filter((a, i) => !isFlag(a, i));
+  if (!POINTER.has(command!)) return;
+  const values = rest[0] === "--" ? rest.slice(1) : rest;
+  if (values.length !== 2 || !values.every(v => NUMBER.test(v) && Math.abs(Number(v)) <= 1e6)) return;
+  return [command!, ...flags, ...(values.some(v => v.startsWith("-")) ? ["--"] : []), ...values];
+}
+export const needsNumbers = (command: string) => POINTER.has(command);
+
 export type EditorArgs = { command: "type" | "fill" | "paste"; values: string[]; submit: boolean; markdown: boolean };
 export function parseEditor(args: readonly string[]): EditorArgs | undefined {
   const [command,...rest] = args;

@@ -384,6 +384,26 @@ test("options in front of the command change nothing: close closes, open reuses,
   expect(h.audit() + h.daemonLog()).not.toContain("do-not-log-this");
 }, 60_000);
 
+test("the computer's own link: a number below 0 reaches the CLI behind a --, also with --raw or --json", async () => {
+  const h = await startHost({}, { profiles: "*" });
+  await h.rech("open", "https://a.test");
+  for (const [args, params] of [
+    [["mousewheel", "0", "-300"], ["--", "0", "-300"]],
+    [["mousemove", "-5", "10"], ["--", "-5", "10"]],
+    [["mousewheel", "0", "300"], ["0", "300"]],
+    [["--raw", "mousewheel", "0", "-300"], ["--raw", "--", "0", "-300"]],
+    [["mousewheel", "0", "-300", "--json"], ["--json", "--", "0", "-300"]],
+    [["mousewheel", "--raw", "--", "0", "-300"], ["--raw", "--", "0", "-300"]],
+    // Not what these two take: as written, and the CLI explains it.
+    [["mousewheel", "--", "0", "1", "--raw"], ["--", "0", "1", "--raw"]],
+    [["mousewheel", "0", "-300", "--bogus"], ["0", "-300", "--bogus"]],
+  ] as const) {
+    await h.rech(...args);
+    const { cmd, params: got } = h.cli().at(-1)!;
+    expect([args, cmd, got]).toEqual([args, args.find(a => a.startsWith("mouse")), params]);
+  }
+}, 60_000);
+
 test("a live session that answers slowly is not started again by `open` (#184)", async () => {
   const h = await startHost({}, { modern: true, profiles: "*" });
   await h.rech("-s=busy", "open", "https://a.test");
@@ -568,7 +588,7 @@ test.each(["a guest's share", "a listener's own link"])("%s only uses websites, 
     await moveTo(session, `${extension}/${page}`);
     const before = ran();
     for (const args of [["eval", "() => 1"], ["read-storage", "local", "k", `--allow-domain=${"a".repeat(32)}`], ["read-secret", "e1", `--allow-domain=${"a".repeat(32)}`], ["read-headers", "--allow-domain=a.test", "--seconds=1"],
-      ["snapshot"], ["screenshot"], ["console"], ["click", "https://a.test"], ["type", "a"], ["paste", "a"], ["reload"], ["network", "start"], ["record", "--seconds=1"]])
+      ["snapshot"], ["screenshot"], ["console"], ["click", "https://a.test"], ["type", "a"], ["paste", "a"], ["mousewheel", "0", "-300"], ["mousemove", "10", "20"], ["reload"], ["network", "start"], ["record", "--seconds=1"]])
       expect({ args, ...await run(args) }).toMatchObject({ args, status: 1, stdout: "", stderr: `[rech] The tab shows ${extension}/${page.split("?")[0]}. Shares only use websites. Go to one, or close this tab.\n`, files: [] });
     expect(ran()).toBe(before);
     // Which tabs there are, and going elsewhere.

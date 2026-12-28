@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
+import { pointerWire } from "./editor-input.ts";
 import { TimeoutStreak, commandTime, loadReadCommand, runOnSession } from "./serve.ts";
 
 const MODULES = ["rechrome.ts", "serve.ts", "manage-api.ts", "admin.ts", "admin-client.ts", "audit.ts", "audio-bridge.ts", "audio-bridge-browser.ts", "audio-bridge-server.ts", "audio-bridge-client.ts", "audio-bridge-files.ts", "audio-stream.ts", "audio-stream-server.ts", "audio-stream-client.ts", "listeners.ts", "extension-token.ts", "daemon-manager.ts", "fill-secret.ts", "network.ts", "client-daemon.ts", "session-tabs.ts", "computer-share.ts", "computers.ts", "computer-load.ts", "record.ts", "scoped-upload.ts", "editor-input.ts", "shares.ts", "secret.ts", "token.ts", "rtc-channel.ts", "peer-version.ts", "extension-link.ts", "extension-update.ts", "onboard.ts", "token-handover.ts", "desktop-apps.ts", "desktop-apps.json", "e2e.ts", "webrtc.ts", "signal-relay.ts", "redact.ts", "updates.mjs", "secret-rules/gitleaks.toml"];
@@ -437,3 +438,14 @@ test("a snapshot file comes at once while other sessions work, unless one of the
   await endSecond();
   expect(await rewritten).toContain("textbox");
 }, 60_000);
+
+test("a number below 0 reaches the session as a number, by both ways", async () => {
+  const mine = await session("0123abcd-wheel");
+  for (const [args, params] of [[["mousewheel", "0", "-300"], ["0", "-300"]], [["mousewheel", "-50", "12.5"], ["-50", "12.5"]], [["mousemove", "10", "-5"], ["10", "-5"]], [["mousewheel", "--raw", "0", "-300"], ["0", "-300"]]] as const) {
+    const wire = pointerWire(args, true)!;
+    expect((await mine.cli([mine.s, ...wire])).sent.map(p => p.args._.map(String))).toEqual([[args[0], ...params]]);
+    expect((await mine.daemon([mine.s, ...wire]))!.sent.map((p: any) => p.args._.map(String))).toEqual([[args[0], ...params]]);
+  }
+  // Without the `--`, the CLI takes it for an option.
+  expect((await mine.cli([mine.s, "mousewheel", "0", "-300"])).sent).toEqual([]);
+});
