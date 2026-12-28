@@ -92,6 +92,7 @@ input[readonly], input:disabled { background: var(--surface-2); color: var(--mut
 .btn.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
 .btn.ghost { background: transparent; }
 .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn.danger:hover:not(:disabled) { filter: brightness(1.08); background: var(--bad); }
 .link { border: 0; background: none; color: var(--accent); padding: 0 2px; font: inherit; cursor: pointer; }
 .link:disabled { color: var(--muted); cursor: default; }
 
@@ -192,6 +193,7 @@ tr.dim td { opacity: .65; }
 .audit-more { margin-top: 10px; }
 
 @media (max-width: 760px) {
+  .section > header { flex-wrap: wrap; }
   .audit-filters { grid-template-columns: 1fr 1fr; }
   .audit-row { padding: 8px 10px; }
   .top { flex-wrap: wrap; padding: 10px 16px; gap: 8px; }
