@@ -3,6 +3,7 @@ import { listsTabs, receiveUpload, readRequestJson, reapInputFiles, uploadsUnder
 import { createAudioHandler } from "./audio-bridge-server.ts";
 import { readListeners, listenerAddress, listenerUrl, authorizeProfileCommand, canReadProfileFile, profileOutputPrefix, normalizePrefix, resolveAllowedProfile, shareRtcListeners, rtcListeners, isLoopback, type Listener } from "./listeners.ts";
 import { readAdmin, updateAdmin, emptyAdmin, adminHttpProblem, adminCredentialForBearer, authorizeAdmin, redeemGrant, adminRtcCredentials, grantProblem, originAllowed, corsHeaders, normalizeAdminPrefix, type AdminConfig, type AdminCredential, type AdminHttp } from "./admin.ts";
+import { EVAL_GUARD, errorOf, guardEval, guardPage, type PageGuard } from "./computer-share.ts";
 import { WEBRTC, authorizeCredential, credentialForBearer, inviteState, readShares, redeemInvite, shareProblem, shareSessions, updateShares, webrtcCredentials, type Credential, type ShareConfig } from "./shares.ts";
 import { bearerOf, safeEqual } from "./secret.ts";
 import { WebrtcHost } from "./webrtc.ts";
@@ -1396,6 +1397,9 @@ export async function serve() {
         }
         if (cred.kind === "device") noteDeviceUse(cred);
         listener = { ...listener, key: presented, profiles: cred.share.profiles };
+        // A computer share has its own rights (computer-share.ts), not those of the listener it comes in on: files
+        // arrive as bytes, never from a folder that this listener opened to somebody else.
+        if (cred.share.computer) listener.uploads = {};
       }
       const key = listener.key;
       const listenHost = listener.host;
@@ -1598,11 +1602,27 @@ export async function serve() {
       };
       let typedValues: string[] = [];
       let busySession: string | undefined; // counted in sessionBusy until this command is answered
+      let guard: PageGuard | undefined; // of a computer share's command
+      let guardedArgs: string[] = [], guardedFolder = "";
       let sessionEnded = false; // a `close`: don't track the session after it
       // Typed text never reaches the log or the audit trail, even inside an error message, nor does what an address holds.
       const maskTyped = (text: string) => maskAddresses(typedValues.filter(v => v.length >= 3).sort((a, b) => b.length - a.length).reduce((t, v) => t.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***"), text));
+      // What a computer share's command answers, unless its tab was on another page than a website: then only why not.
+      const onlyFromWebsites = async (answer: Response): Promise<Response> => {
+        const problem = await guard?.problem();
+        if (!problem) return answer;
+        const { stdout = "", files = [] } = await answer.json() as { stdout?: string; files?: string[] };
+        // Its files too, if it wrote them: also those that the answer doesn't name.
+        const named = guardedArgs.filter(a => a.startsWith("--filename=")).map(a => join(guardedFolder, a.slice(11)));
+        for (const path of [...files.map(f => join(workDir, f)), ...named]) {
+          try { if (statSync(path).mtimeMs >= started - 1000) unlinkSync(path); }
+          catch { try { deniedFiles.add(realpathSync(path)); } catch { /* there is none */ } }
+        }
+        log(`withheld: ${problem} (session=${busySession})`);
+        return Response.json({ status: 1, stdout: errorOf(guardedArgs, stdout), stderr: `[rech] ${problem}\n`, files: [] });
+      };
       try {
-      const res = await versioned(await (async () => {
+      const answer = await (async () => {
 
       let body: any;
       try { body = await readRequestJson(req); }
@@ -1646,7 +1666,7 @@ export async function serve() {
             if (typeof body.env?.PLAYWRIGHT_MCP_PROFILE_DIRECTORY === "string")
               body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY = resolveAllowedProfile(body.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY, allowed, registry, chromeNames);
           }
-          const authorized = authorizeProfileCommand(listener, body);
+          const authorized = authorizeProfileCommand(listener, body, cred?.share.computer ? { runCode: !!cred.share.runCode } : undefined);
           scopedProfile = authorized.profile;
           body.args = authorized.args;
           const entry = registry[scopedProfile];
@@ -1757,11 +1777,27 @@ export async function serve() {
         return Response.json(reply);
       }
       log(`run: rech ${[rec.cmd, ...rec.args ?? []].join(" ")} (session=${namespacedSession})`);
-      const onPersonsPage = async (args: string[]) => scoped && await usesPersonsPage({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, args);
+      const onPersonsPage = async (args: string[]) => scoped && !cred?.share.computer && await usesPersonsPage({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, args);
       if (await onPersonsPage(filteredArgs)) {
         log(`refused: the tab is on the extension's own page (session=${namespacedSession})`);
         rec.result = "refused";
         return Response.json({ status: 1, stdout: "", stderr: `[rech] ${EXTENSION_PAGE_REFUSED}\n`, files: [] });
+      }
+
+      if (cred?.share.computer) {
+        // A capture (`network`) can hold the address of the page where the session's tab started.
+        secretMasker.hide(profileEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN);
+        guardedArgs = [...filteredArgs];
+        guardedFolder = runWorkDir;
+        guard = await guardPage({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, filteredArgs);
+        if (guard.refusal) {
+          log(`refused: ${guard.refusal} (session=${namespacedSession})`);
+          rec.result = "refused";
+          const stderr = `[rech] ${guard.refusal}\n`;
+          guard = undefined; // nothing ran
+          return Response.json({ status: 1, stdout: "", stderr, files: [] });
+        }
+        filteredArgs.splice(0, filteredArgs.length, ...guardEval(filteredArgs));
       }
 
       // fill-secret: the value arrives in body.secret, never in args; it is handed to the live
@@ -1880,7 +1916,7 @@ export async function serve() {
           const { action, json } = parseNetworkWire(filteredArgs);
           const result = await networkOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, action });
           const stdout = json
-            ? `${JSON.stringify(result)}\n`
+            ? `${cred?.share.computer ? secretMasker.mask(JSON.stringify(result)) : JSON.stringify(result)}\n`
             : action === "start"
               ? `[rech] network capture started (session=${namespacedSession})\n`
               : `[rech] network ${action}: ${Number(result.count ?? 0)} request(s)\n`;
@@ -1918,10 +1954,13 @@ export async function serve() {
           const out = join(runWorkDir, `.recording-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}.${format}.part`);
           const id = randomBytes(6).toString("hex");
           const code = buildCaptureChunkCode({ ...a, id }), finalCode = buildCaptureChunkCode({ ...a, id, final: true });
+          const chunkGuard = guard; // also after `record start` was answered
           const capture = async (final?: boolean): Promise<CaptureChunk> => {
             const { isError, text } = await runCodeOnSession({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir, code: final ? finalCode : code, json: true, timeoutMs: RECORD_CHUNK_MS + 30_000 });
             if (isError) throw new Error(text.trim().split("\n")[0] || "record: could not screenshot the tab");
             if (await onPersonsPage(["screenshot"])) throw new Error(EXTENSION_PAGE_REFUSED); // opened meanwhile, so it may be in these pictures
+            const elsewhere = await chunkGuard?.problem();
+            if (elsewhere) throw new Error(elsewhere);
             // The run-code return (a JSON string) comes back JSON-wrapped by the daemon; unwrap up to twice.
             let parsed: unknown; try { parsed = JSON.parse(text).result; } catch { parsed = text.match(/### Result\n([^\n]*)/)?.[1]; }
             for (let i = 0; i < 2 && typeof parsed === "string"; i++) { try { parsed = JSON.parse(parsed); } catch { parsed = undefined; } }
@@ -2191,6 +2230,7 @@ export async function serve() {
       if (sessionEnded) void whileStopping(namespacedSession, { detail: "closed by command", tabsLeft: tabsLeftOpen }, () => answer.catch(() => {}));
       const { stderr: rawStderr, timedOut, downloaded, ...ran } = await answer;
       let { status, stdout } = ran;
+      if (cred?.share.computer) stdout = stdout.replaceAll(EVAL_GUARD, "");
 
       const configuredHandshakeTimeout = Number(childEnv.PWMCP_TEST_CONNECTION_TIMEOUT);
       const handshakeTimeoutMs = Number.isFinite(configuredHandshakeTimeout) && configuredHandshakeTimeout > 0
@@ -2412,7 +2452,8 @@ export async function serve() {
         files: [...outputFiles].map((p) => (outputPrefix + p).replaceAll("\\", "/")),
         ...(closedTabs ? { tabs: { closed: closedTabs.closed, left: tabsLeft(closedTabs) } } : {}),
       });
-      })());
+      })();
+      const res = await versioned(await onlyFromWebsites(answer));
       await recordRun(rec, res, started, maskTyped);
       return res;
       } catch (error) {

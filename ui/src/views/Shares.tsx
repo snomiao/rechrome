@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, fmtAgo, fmtDate, fmtDay, type Exposure, type Link, type Share, type State } from "../api";
 import type { ViewProps } from "../App";
-import { EXPIRY, accessBody, linkLifetimes, openFolders, shareBody, shareReady } from "../forms";
+import { EXPIRY, accessBody, linkLifetimes, openFolders, renewFor, shareBody, shareReady } from "../forms";
 import { Badge, Button, ConfirmButton, CopyButton, Duration, Empty, ExposureBadge, Field, FolderNote, More, PUBLIC_SIGNAL_NOTE, Picker, Section, Toggle, Version, useWide } from "../ui";
 
 /** What a share over these transports really exposes (mirrors manage-api.ts shareExposure). */
@@ -33,7 +33,7 @@ export function Shares({ state, refresh, notify, go, focus }: ViewProps) {
     : <div className="cards">{shares.map(s => <ShareCard key={s.id} share={s} state={state} refresh={refresh} notify={notify} go={go} focused={focused === s.id} onLinks={(label, links) => setFresh({ label, links })} />)}</div>;
   return (
     <>
-      {fresh && <LinksPanel title={`Invite for "${fresh.label}"`} links={fresh.links} onClose={() => setFresh(null)} />}
+      {fresh && <LinksPanel title={`Invite for "${fresh.label}"`} links={fresh.links} onClose={() => setFresh(null)} hint={computerHint(state.shares.find(s => s.label === fresh.label))} />}
       <Section
         title="Shares"
         hint="A share lets other machines use some of this computer's Chrome profiles. Each one is labelled by what it really exposes."
@@ -133,7 +133,7 @@ export function lastUsed(share: Pick<Share, "devices">): number | null {
   return share.devices.reduce<number | null>((m, d) => d.lastSeen && (!m || d.lastSeen > m) ? d.lastSeen : m, null);
 }
 
-const statusTone = (s: Share) => s.revokedAt ? "muted" : s.status.includes("waiting") ? "warn" : s.active ? "ok" : "bad";
+const statusTone = (s: Share) => s.revokedAt || s.status === "computer removed" ? "muted" : s.status.includes("waiting") ? "warn" : s.active ? "ok" : "bad";
 
 type SortKey = "label" | "status" | "exposure" | "devices" | "lastUsed" | "expires";
 const SORT_VALUE: Record<SortKey, (s: Share) => string | number> = {
@@ -172,19 +172,19 @@ function SharesTable({ shares, focused, ...props }: Omit<ShareProps, "share" | "
           {th("devices", "Devices")}{th("lastUsed", "Last used")}{th("expires", "Expires")}<th />
         </tr></thead>
         <tbody>{rows.map(s => {
-          const used = lastUsed(s), pending = s.devices.filter(d => !d.approved).length, isOpen = open === s.id, folders = s.revokedAt ? [] : openFolders(props.state.listeners, s.via);
+          const used = lastUsed(s), pending = s.devices.filter(d => !d.approved).length, isOpen = open === s.id, folders = s.revokedAt || s.computer ? [] : openFolders(props.state.listeners, s.via);
           return (
             <Fragment key={s.id}>
               <tr id={`share-${s.id}`} className={`share-row ${isOpen ? "open" : ""} ${focused === s.id ? "focused" : ""}`} onClick={e => { if (!(e.target as HTMLElement).closest("button")) setOpen(isOpen ? null : s.id); }}>
                 <td><button className="link strong" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : s.id)}>{s.label}</button></td>
                 <td><Badge tone={statusTone(s)}>{s.status}</Badge></td>
-                <td><ExposureBadge exposure={s.exposure} short />{folders.length > 0 && <> <span className="badge warn" title={`Devices can also take files out of ${folders.join(", ")}`}>+ folders</span></>}</td>
+                <td><ExposureBadge exposure={s.exposure} short={!s.computer} />{folders.length > 0 && <> <span className="badge warn" title={`Devices can also take files out of ${folders.join(", ")}`}>+ folders</span></>}</td>
                 <td className="clip" title={s.profiles.join(", ")}>{s.profiles.join(", ")}</td>
                 <td className="clip" title={s.via.join(", ")}>{s.via.join(", ")}</td>
                 <td className="nowrap">{s.devices.length}/{s.maxDevices}{pending > 0 && <span className="pending" title="waiting for approval"> · {pending} waiting</span>}</td>
                 <td className="nowrap" title={used ? fmtDate(used) : "No device has used it yet"}>{fmtAgo(used)}</td>
                 <td className="nowrap" title={fmtDate(s.expiresAt)}>{fmtDay(s.expiresAt)}</td>
-                <td className="actions">{!s.revokedAt && <Button kind="ghost" title="Each link holds the invite secret" onClick={() => links(s)}>Links</Button>}</td>
+                <td className="actions">{!s.revokedAt && !onlyThere(s, props.state) && <Button kind="ghost" title="Each link holds the invite secret" onClick={() => links(s)}>Links</Button>}</td>
               </tr>
               {isOpen && <tr className="detail"><td colSpan={9}><ShareCard share={s} {...props} embedded /></td></tr>}
             </Fragment>
@@ -194,6 +194,15 @@ function SharesTable({ shares, focused, ...props }: Omit<ShareProps, "share" | "
     </div>
   );
 }
+
+/** What to do with the link of a computer's share, as `rech computer invite` says it. Undefined for other shares. */
+export function computerHint(share?: Share): ReactNode {
+  if (!share?.computer) return undefined;
+  return <>Secret: whoever has {share.via.length > 1 ? "one of these links" : "this link"} can do everything in the Chrome profile{share.profiles.length > 1 ? "s" : ""} {share.profiles.join(", ")}{share.runCode ? ", and run any program on this computer" : ""}. It works for one computer. There, run <code>rech connect</code>, then paste {share.via.length > 1 ? "one of them" : "the link"}.</>;
+}
+
+/** A share for another computer: an admin key can end it, and nothing else (manage-api.ts). */
+const onlyThere = (s: Share, state: ShareProps["state"]) => !!s.computer && state.caller === "admin";
 
 function ShareCard({ share, state, refresh, notify, onLinks, embedded, go, focused }: ShareProps) {
   // `was`: the profiles when Edit was clicked.
@@ -205,6 +214,9 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded, go, focus
     catch (e) { notify(e instanceof Error ? e.message : String(e), "bad"); return false; }
   };
   const registered = state.profiles.filter(p => p.registered).map(p => p.key);
+  const locked = onlyThere(share, state);
+  // Its link can be made anew until a computer has used it.
+  const taken = !!share.computer && share.invite.state === "used";
   return (
     <article id={embedded ? undefined : `share-${share.id}`} className={`card share ${share.revokedAt ? "dim" : ""} ${embedded ? "embedded" : ""} ${focused ? "focused" : ""}`}>
       {embedded
@@ -214,7 +226,7 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded, go, focus
             <Badge tone={statusTone(share)}>{share.status}</Badge>
             <ExposureBadge exposure={share.exposure} />
           </header>}
-      {!share.revokedAt && <FolderNote folders={openFolders(state.listeners, share.via)} />}
+      {!share.revokedAt && !share.computer && <FolderNote folders={openFolders(state.listeners, share.via)} />}
       <dl>
         <dt>Profiles</dt>
         <dd>{edit
@@ -223,7 +235,7 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded, go, focus
               const body = accessBody({ profiles: edit.was, publicUrl: "" }, { profiles: edit.profiles, publicUrl: "" });
               if (!body || await act("PATCH", `shares/${share.id}`, body, "Profiles updated")) setEdit(null);
             }}>Save</Button><Button kind="ghost" onClick={() => setEdit(null)}>Cancel</Button></div></>
-          : <>{share.profiles.join(", ")} {!share.revokedAt && <button className="link" onClick={() => setEdit({ was: share.profiles, profiles: share.profiles })}>edit</button>}</>}
+          : <>{share.profiles.join(", ")} {!share.revokedAt && !locked && <button className="link" onClick={() => setEdit({ was: share.profiles, profiles: share.profiles })}>edit</button>}</>}
         </dd>
         <dt>Transports</dt><dd>{share.via.join(", ")}</dd>
         <dt>Invite</dt>
@@ -243,7 +255,7 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded, go, focus
               <td>{fmtDate(d.addedAt)}</td>
               <td>{fmtAgo(d.lastSeen)}</td>
               <td className="actions">
-                {!d.approved && !share.revokedAt && <Button kind="primary" onClick={() => act("POST", `shares/${share.id}/devices/${d.id}/approve`, undefined, `Approved ${d.name}`)}>Approve</Button>}
+                {!d.approved && !share.revokedAt && !locked && <Button kind="primary" onClick={() => act("POST", `shares/${share.id}/devices/${d.id}/approve`, undefined, `Approved ${d.name}`)}>Approve</Button>}
                 <ConfirmButton confirm="Remove device?" onConfirm={() => act("DELETE", `shares/${share.id}/devices/${d.id}`, undefined, `Removed ${d.name}`)}>Remove</ConfirmButton>
               </td>
             </tr>
@@ -257,12 +269,13 @@ function ShareCard({ share, state, refresh, notify, onLinks, embedded, go, focus
           <Button kind="ghost" onClick={() => setRenewing(false)}>Cancel</Button>
         </div>
       )}
+      {locked && !share.revokedAt && <p className="hint">This share is for another computer. Its link, its profiles and how long it lasts are changed only on that machine: in its settings window (<code>rech ui</code>) or a terminal. You can revoke it here.</p>}
       <footer className="actions">
         {go && <Button kind="ghost" title="What its devices did, in the Audit tab" onClick={() => go("audit", share.id)}>Activity</Button>}
         {!share.revokedAt && <>
-          <Button kind="ghost" onClick={() => act("GET", `shares/${share.id}/links`)} title="Each link holds the invite secret">Show invite links</Button>
-          <ConfirmButton confirm="New invite? Old link stops" onConfirm={() => act("POST", `shares/${share.id}/rotate`, undefined, "New invite made; the old link no longer works")}>New invite</ConfirmButton>
-          <Button kind="ghost" onClick={() => { setExpires("30d"); setRenewing(!renewing); }}>Renew…</Button>
+          {!locked && !taken && <Button kind="ghost" onClick={() => act("GET", `shares/${share.id}/links`)} title="Each link holds the invite secret">Show invite links</Button>}
+          {!locked && !taken && <ConfirmButton confirm="New invite? Old link stops" onConfirm={() => act("POST", `shares/${share.id}/rotate`, undefined, "New invite made; the old link no longer works")}>New invite</ConfirmButton>}
+          {!locked && <Button kind="ghost" onClick={() => { setExpires(renewFor(share)); setRenewing(!renewing); }}>Renew…</Button>}
           <ConfirmButton confirm="Revoke? Devices stop now" onConfirm={() => act("POST", `shares/${share.id}/revoke`, undefined, `Revoked "${share.label}"`)}>Revoke</ConfirmButton>
         </>}
         {share.revokedAt && <ConfirmButton confirm="Delete for good?" onConfirm={() => act("DELETE", `shares/${share.id}`, undefined, `Removed "${share.label}"`)}>Delete</ConfirmButton>}

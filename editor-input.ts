@@ -205,15 +205,16 @@ const scopedOptions: Record<string, {booleans?: string[]; strings?: string[]}> =
 };
 const internal = new Set(["record","upload","fill-secret","read-secret","read-cookie","read-storage","read-headers","network"]);
 
-export function scopedWire(args: readonly string[]): string[] {
+/** `own`: the options of a caller with a list of its own (computer-share.ts), which may also submit. */
+export function scopedWire(args: readonly string[], own?: {booleans?: string[]; strings?: string[]}): string[] {
   const editor = parseEditor(args);
   if (editor) {
-    if (editor.submit) throw Error("CLI option overrides are unavailable on profile-scoped listeners");
+    if (editor.submit && !own) throw Error("CLI option overrides are unavailable on profile-scoped listeners");
     return editorWire(editor);
   }
   const [command,...tail] = args;
   const parser = commandParser(tail);
-  const spec = Object.hasOwn(scopedOptions,command!) ? scopedOptions[command!]! : {};
+  const spec = own ?? (Object.hasOwn(scopedOptions,command!) ? scopedOptions[command!]! : {});
   for (const key of spec.booleans ?? []) parser.option(key,{type:"boolean"});
   for (const key of spec.strings ?? []) parser.option(key,{type:"string",requiresArg:true});
   const parsed = parser.parseSync();

@@ -83,6 +83,18 @@ test("connectEnvLink prefers RECH_CONNECT_URL, trims, and ignores keys not inher
   expect(connectEnvLink({ RECH_CONNECT_URL: "  " }, all)).toBeUndefined();
 });
 
+test("at a terminal, an exported RECHROME_URL is the current connection, unless it is an invite", async () => {
+  const all = new Set(["RECH_CONNECT_URL", "RECHROME_URL"]), prompt = async () => "asked";
+  const from = (env: Record<string, string>, isTTY: boolean, fromEnv = false) => resolveConnectLink(undefined, undefined, undefined, { envLink: canAsk => connectEnvLink(env, all, canAsk), isTTY, prompt, fromEnv });
+  for (const current of ["http://127.0.0.1:1/#key=k", `https://host.example/#rech1_device_${"1".repeat(28)}`]) {
+    expect(await from({ RECHROME_URL: current }, true)).toBe("asked");
+    expect(await from({ RECHROME_URL: current }, false)).toBe(current);
+    expect(await from({ RECHROME_URL: current }, true, true)).toBe(current);
+    expect(await from({ RECHROME_URL: current, RECH_CONNECT_URL: LINK }, true)).toBe(LINK);
+  }
+  for (const invite of [LINK, TOKEN]) expect(await from({ RECHROME_URL: invite }, true)).toBe(invite);
+});
+
 test("resolveConnectLink at a TTY with no link or env asks with the prompt", async () => {
   let asked = 0;
   const link = await resolveConnectLink(undefined, undefined, async () => { throw new Error("stdin must not be read"); }, { envLink: () => undefined, isTTY: true, prompt: async () => { asked++; return LINK; } });

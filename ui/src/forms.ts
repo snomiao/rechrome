@@ -2,6 +2,8 @@
 import type { HttpListener, UploadLimits } from "./api";
 
 export const EXPIRY = [["1d", "1 day"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["never", "Never"]] as const;
+/** What "Renew…" starts with. A computer's access has no end by itself, and renewing mustn't give it one. */
+export const renewFor = (share: { computer?: boolean }) => share.computer ? "never" : "30d";
 /** How long a link can be opened. "" leaves it to the machine, which knows the default for its kind. */
 export const linkLifetimes = (standard: string) => [["", `${standard} (default)`], ["1h", "1 hour"], ["3d", "3 days"], ["30d", "30 days"], ["never", "No limit"]] as const;
 /** Other… with nothing typed yet. It is not "", which stands for the default. */

@@ -133,7 +133,7 @@ function errorLine(text: string): string {
   return text.trim().split("\n")[0]!;
 }
 
-type SessionTarget = { socketRoot: string; session: string; cwd: string };
+export type SessionTarget = { socketRoot: string; session: string; cwd: string };
 
 /**
  * One CLI command on the session's live cliDaemon. `ended` when there is no live browser: no
@@ -149,7 +149,7 @@ export async function runOnSession(target: SessionTarget, args: string[], opts: 
 }
 
 /** One message to the session's live cliDaemon, whatever it answers. */
-async function callSession(target: SessionTarget, method: string, params: unknown, timeoutMs?: number): Promise<{ ended: true } | { ended: false; reply: { result?: any; error?: string } }> {
+export async function callSession(target: SessionTarget, method: string, params: unknown, timeoutMs?: number): Promise<{ ended: true } | { ended: false; reply: { result?: any; error?: string } }> {
   const candidates = [...new Set([...sessionSocketCandidates(target.socketRoot, target.session), ...daemonSessionSockets(target.session)])];
   let failure: unknown;
   for (const path of candidates) {

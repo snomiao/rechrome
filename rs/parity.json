@@ -1665,6 +1665,20 @@
       "handback": "rech's own commands are not ported"
     },
     {
+      "name": "args: computer --help",
+      "args": [
+        "computer",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "rech's own commands are not ported"
+    },
+    {
       "name": "args: audio --help",
       "args": [
         "audio",

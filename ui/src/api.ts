@@ -25,6 +25,8 @@ export type Share = {
   approve: boolean; reusable: boolean; redeemed: number; revokedAt: number | null;
   invite: { state: "open" | "used" | "expired"; maxDevices: number; used: number; expiresAt?: number };
   status: string; active: boolean; devices: Device[]; exposure: Exposure;
+  /** For another computer of the same person (`rech computer invite`); older daemons don't send it. */
+  computer?: boolean; runCode?: boolean;
 };
 export type Session = { id: string; name: string; profile?: string; client: string; owner: string; lastUsed: number; live: boolean; version?: string };
 export type Network = { kind: "local" | "lan" | "tailscale" | "other"; address: string; label: string };
