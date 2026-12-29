@@ -23,8 +23,16 @@ async function until(what: string, done: () => boolean, seconds = 40) {
 }
 async function quit() {
   await Bun.sleep(2000);
-  powershell("Get-Process chrome | ? MainWindowHandle -ne 0 | % { [void]$_.CloseMainWindow() }");
-  await until("Chrome quits", () => !running());
+  // Each call closes one window, and there may be several.
+  const closed = async (seconds: number, script: string) => {
+    for (const end = Date.now() + seconds * 1000; Date.now() < end; await Bun.sleep(1000)) { if (!running()) return true; powershell(script); }
+    return !running();
+  };
+  if (await closed(15, "Get-Process chrome | ? MainWindowHandle -ne 0 | % { [void]$_.CloseMainWindow() }")) return;
+  // Chrome writes changed cookies to the disk every 30 s. After that, it can be ended without losing any.
+  console.log("Chrome has no window that closes: ended");
+  await Bun.sleep(35_000);
+  if (!await closed(20, "Stop-Process -Name chrome -Force")) throw new Error("Chrome doesn't end");
 }
 async function visit(path: string): Promise<string> {
   seen.length = 0;
