@@ -29,9 +29,23 @@ The serve and setup guide tasks use headless conhost so PowerShell starts withou
 a console window. The guide still shows its form on the interactive desktop.
 Setup, upgrade and managed daemon startup migrate the current user's old serve
 action and RechromePm2 logon entry in place. Running processes stay up.
-Because conhost reports success even on a child failure, PowerShell retries
-failed serve launches three times at one-minute intervals. Check `rech status`
-to verify the listener.
+Because conhost reports success even on a child failure, Task Scheduler restarts
+nothing. PowerShell starts serve again itself, one minute after it ended for
+whatever reason, up to three times. Once serve has run for 5 minutes, that count
+starts anew.
+
+So after a failed start the task stays Running and tries again each minute, and
+`Start-ScheduledTask` does nothing meanwhile. When you have stopped what was in
+the way, wait a minute and check `rech status`. Ending only the serve process
+makes the task start it again.
+
+If rechrome says that it could not update the Windows logon entries and
+`rech setup` says so too, the task may have been registered from an elevated
+shell. Then run the command from that message once in an administrator's
+PowerShell as the same user:
+`powershell -NoProfile -ExecutionPolicy Bypass -File "<package>\onboard\migrate-launchers.ps1"`.
+Don't run all of `rech setup` there: it could start the process manager and the
+daemon with administrator rights.
 
 The command does not automatically stop an existing server. Do not leave the
 old manager registration enabled: after verifying the task, remove only its

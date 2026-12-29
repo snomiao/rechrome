@@ -42,6 +42,9 @@ test("hint uses an idempotent same-user interactive task without credentials or 
   expect(command).toContain("-ExecutionTimeLimit ([TimeSpan]::Zero)");
   expect(command).toContain(String.raw`-Execute "$env:SystemRoot\System32\conhost.exe"`);
   expect(command).not.toContain("-WindowStyle");
+  // However serve ended, it starts again, and a run of 5 minutes gives it all its tries back.
+  expect(command).not.toContain("exit 0");
+  expect(command).toContain("TotalMinutes -ge 5) { $i=0 } }; exit 1");
   expect(command).toContain("-AtLogOn");
   expect(command).toContain("-WorkingDirectory 'C:\\User''s files'");
   expect(command).toContain("Start-ScheduledTask -TaskName 'Rechrome Interactive Serve-S-1-5-21-123'");
@@ -100,6 +103,13 @@ ${windowsGuideTaskCommand(guide)}`;
   expect(JSON.parse(action!)).toEndWith(`-File "${guide.script}" -Dir "${guide.dir}"`);
 });
 
+test("the migration writes the same loop as a new task", () => {
+  const migration = require("node:fs").readFileSync(join(import.meta.dir, "onboard", "migrate-launchers.ps1"), "utf8");
+  const [, before, after] = /'(for \([^']*)' \+ \$serve \+\s+'([^']*)'/.exec(migration)!;
+  const fresh = windowsInteractiveServeCommand({ ...options, bun: "bun", script: "a.ts" });
+  expect(fresh).toContain(`${before}& ''bun'' ''a.ts'' serve${after}`);
+});
+
 test.skipIf(process.platform !== "win32")("migration matches a new serve action and leaves it alone on a second run", () => {
   const migration = require("node:fs").readFileSync(join(import.meta.dir, "onboard", "migrate-launchers.ps1"), "utf8");
   const script = `
@@ -109,14 +119,19 @@ function Set-ScheduledTask { param($TaskPath,$TaskName,$Action) Write-Host $Acti
 $legacy = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "$env:PATH=''C:\\Node;''+$env:PATH; $env:RECH_SERVE_MANAGED=''1''; & ''bun'' ''a.ts'' serve; exit $LASTEXITCODE"'
 $fixture = @{Actions=@(@{Execute="$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"; Arguments=$legacy})}
 $repair = { ${migration} }
+$own = $env:USERPROFILE; $env:USERPROFILE = 'C:\\Elsewhere'
+& $repair
+Write-Host $fixture.Actions[0].Execute
+$env:USERPROFILE = $own
 & $repair
 & $repair
 Write-Host $fixture.Actions[0].Execute
 `;
   const result = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 15000 });
   expect(result.exitCode).toBe(0);
-  const [args, exe, ...rest] = result.stdout.toString().trim().split(/\r?\n/);
+  const [untouched, args, exe, ...rest] = result.stdout.toString().trim().split(/\r?\n/);
   expect(rest).toEqual([]);
+  expect(untouched).toEndWith("powershell.exe"); // another profile folder than the account's own
   expect(exe).toBe(join(process.env.SystemRoot!, "System32", "conhost.exe"));
   expect(args).toStartWith('--headless "');
   const fresh = windowsInteractiveServeCommand({ ...options, bun: "bun", script: "a.ts", nodeDirectory: "C:\\Node" });

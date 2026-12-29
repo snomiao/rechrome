@@ -56,7 +56,7 @@ export async function inspectWindowsSession(pid = process.pid): Promise<WindowsD
 }
 
 export function interactiveServeHint(info: WindowsDesktopSession): string {
-  return "Stop only the existing rechrome app first (pm2 stop rechrome, or oxmgr stop rechrome, as applicable; leave the manager and Chrome running). Then run in PowerShell as the same Windows user:\n" + windowsInteractiveServeCommand({
+  return "Stop only the existing rechrome app first (pm2 stop rechrome, or oxmgr stop rechrome, as applicable; leave the manager and Chrome running). Then run this in PowerShell as the same Windows user. If serve can't start, the task tries again each minute, up to three times: wait a minute and check rech status before you run it again.\n" + windowsInteractiveServeCommand({
     bun: Bun.which("bun") ?? process.execPath, script: import.meta.filename,
     nodeDirectory: dirname(Bun.which("node") ?? process.execPath), home: HOME, userSid: info.userSid,
   });
@@ -538,7 +538,7 @@ async function runTailscaleDetailed(args: string[]): Promise<{ output: string } 
   const binary = tailscaleBinary();
   if (!binary) return { error: "not installed", missing: true };
   try {
-    const proc = Bun.spawn([binary, ...args], { env: TAILSCALE_ENV, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([binary, ...args], { env: TAILSCALE_ENV, stdout: "pipe", stderr: "pipe", windowsHide: true });
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; proc.kill(); }, 2000);
     try {
@@ -6949,7 +6949,7 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
         return;
       }
       // The updater that installed this version may predate launcher migration.
-      if (IS_WINDOWS && process.env.RECH_SERVE_MANAGED === "1") migrateWindowsLaunchers();
+      if (IS_WINDOWS && process.env.RECH_SERVE_MANAGED === "1") migrateWindowsLaunchers({ wait: false });
       const { serve } = await import("./serve.ts"); await serve();
     }, // foreground serve intentionally keeps its watcher alive
     status,

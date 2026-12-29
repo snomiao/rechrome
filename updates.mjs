@@ -1073,14 +1073,23 @@ function dropLock(file, fd) {
   } catch {}
 }
 
-// Rechrome-specific. Updates can skip setup entirely.
-export function migrateWindowsLaunchers() {
+// Rechrome-specific. Updates can skip setup entirely. `wait: false`: the daemon must not start later for it.
+export function migrateWindowsLaunchers({ wait = true } = {}) {
   if (process.platform !== "win32") return;
   const script = fileURLToPath(new URL("./onboard/migrate-launchers.ps1", import.meta.url));
   const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const result = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
-    { windowsHide: true, stdio: "ignore", timeout: 15000 });
-  if (result.status !== 0) console.warn("[rech] Could not update Windows logon entries. Run rech setup to retry.");
+  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script];
+  const failed = () => console.warn(`[rech] Could not update Windows logon entries. Run rech setup to retry. If that fails too, run this once in an administrator's PowerShell as the same user:\n  powershell -NoProfile -ExecutionPolicy Bypass -File "${script}"`);
+  if (wait) {
+    if (spawnSync(ps, args, { windowsHide: true, stdio: "ignore", timeout: 15000 }).status !== 0) failed();
+    return;
+  }
+  try {
+    const child = spawn(ps, args, { windowsHide: true, stdio: "ignore", timeout: 60000 });
+    child.once("error", failed);
+    child.once("exit", code => { if (code !== 0) failed(); });
+    child.unref();
+  } catch { failed(); }
 }
 
 /** Runs the package manager from the state directory, with only `childEnv`. */

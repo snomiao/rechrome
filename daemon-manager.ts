@@ -171,10 +171,11 @@ export function windowsSessionWarning(info: WindowsDesktopSession): string | und
 
 export const psLiteral = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-// Headless conhost reports zero even if PowerShell fails. Keep the task's
-// three one-minute retries for a failed serve inside the console host.
+// Headless conhost reports zero even if PowerShell fails, so Task Scheduler restarts nothing: this loop does. However serve
+// ended, it starts again after a minute, since it also exits on purpose for that (a renewed certificate, a stuck relay).
+// Three times, counted anew once it ran for 5 minutes. onboard/migrate-launchers.ps1 has the same text.
 function serveWithRetries(command: string): string {
-  return `for ($i=0; $i -le 3; $i++) { if ($i) { Start-Sleep 60 }; ${command}; if ($?) { exit 0 } }; exit 1`;
+  return `for ($i=0; $i -le 3; $i++) { if ($i) { Start-Sleep 60 }; $t=Get-Date; ${command}; if (((Get-Date)-$t).TotalMinutes -ge 5) { $i=0 } }; exit 1`;
 }
 
 // No URLs, tokens, or inherited credential environment in task arguments. The

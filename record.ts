@@ -182,7 +182,7 @@ export class Retimer {
 }
 
 type ProbeRun = (bin: string, args: string[]) => { status: number | null };
-const defaultProbe: ProbeRun = (bin, args) => spawnSync(bin, args, { stdio: "ignore" });
+const defaultProbe: ProbeRun = (bin, args) => spawnSync(bin, args, { stdio: "ignore", windowsHide: true });
 
 /** The first ffmpeg binary that answers `-version`, or null if none is installed. */
 export function resolveFfmpeg(run: ProbeRun = defaultProbe, candidates: string[] = FFMPEG_CANDIDATES): string | null {
@@ -278,7 +278,7 @@ export function recordSink(format: RecordFormat, ffmpegBin: string | null, fps: 
     const w = Bun.file(out).writer();
     return { write: jpeg => { w.write(jpeg); }, close: async () => { await w.end(); } };
   }
-  const proc = Bun.spawn([ffmpegBin, ...ffmpegStreamArgs(fps, format, out)], { stdin: "pipe", stdout: "ignore", stderr: "pipe" });
+  const proc = Bun.spawn([ffmpegBin, ...ffmpegStreamArgs(fps, format, out)], { stdin: "pipe", stdout: "ignore", stderr: "pipe", windowsHide: true });
   return {
     write: jpeg => { proc.stdin.write(jpeg); return proc.stdin.flush(); },
     close: async () => {
