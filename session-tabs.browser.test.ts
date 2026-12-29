@@ -65,7 +65,8 @@ async function startBrowser(root: string, before?: { token: string }, { profile 
   const userDataDir = join(root, "ud");
   const token = before?.token ?? randomBytes(32).toString("base64url");
   if (!before) {
-    await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token });
+    // By the same browser: Playwright's may be newer. After such a step back, the extension came back late from a reload, or never.
+    await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token, chromeBin: bin });
     // What its pages download is not for the folder of whoever runs this test.
     const file = join(userDataDir, "qa", "Preferences"), preferences = JSON.parse(readFileSync(file, "utf8"));
     preferences.download = { ...preferences.download, default_directory: join(root, "downloads") };
@@ -542,7 +543,7 @@ test.skipIf(!enabled)("a session goes on where it was when somebody reloads the 
     await page.mouse.move(33, 44);
     await page.evaluate(() => void setTimeout(() => { throw new Error('went wrong before'); }));
   }`);
-  const refOf = async (session: string) => /button "open" \[ref=(e\d+)\]/.exec((await show(session, "snapshot")).stdout)![1]!;
+  const refOf = async (session: string) => /button "open" \[ref=((?:f\d+)?e\d+)\]/.exec((await show(session, "snapshot")).stdout)![1]!;
   const ref = await refOf("first"), tabs = (await show("first", "tab-list")).stdout, console_ = (await show("first", "console")).stdout;
   await h.rech("-s=other", "open", h.url("/other"));
   const pages = await h.browser.pages();
@@ -569,7 +570,8 @@ test.skipIf(!enabled)("a session goes on where it was when somebody reloads the 
   await back();
   // A ref from before doesn't name another element now.
   expect(await show("first", "click", ref)).toMatchObject({ code: 1, stdout: expect.stringContaining(`Ref ${ref} not found`) });
-  expect(Number((await refOf("first")).slice(1))).toBeGreaterThan(Number(ref.slice(1)));
+  const numberOf = (ref: string) => Number(ref.split("e")[1]);
+  expect(numberOf(await refOf("first"))).toBeGreaterThan(numberOf(ref));
   // Its scripts for every new page haven't run twice in this one, and run in the next.
   await h.rech("-s=first", "reload");
   expect((await show("first", "eval", "() => [document.body.dataset.note, window.times].join()")).stdout).toContain('",1"');

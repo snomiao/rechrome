@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SecretMasker, base32Decode, buildFillCode, daemonSessionSockets, domainGlobToRegExp, fillSecretWireArgs, hostAllowed,
-  hasSnapshot, maskPasswordLines, parseScanResult, withholdSnapshots,
+  hasSnapshot, maskPasswordLines, parseScanResult, withholdSnapshots, showsPage,
   parseDotenv, parseFillSecretArgs, parseFillSecretWire, readSecretSource, sessionSocketCandidates, totpCode, totpWaitMs,
 } from "./fill-secret.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
@@ -215,6 +215,30 @@ describe("password fields in snapshots", () => {
     expect(w).toContain("### Page");
     expect(w).toContain("### Events");
     expect(w).toContain("snapshot withheld");
+  });
+  test("withholds every kind of snapshot section, and answers that are nothing else", () => {
+    const out = '### Snapshot r3\n- [Snapshot](a.yml): full page snapshot\n### Snapshot changes since r2\n```diff\n+ - textbox "A" [ref=e1]: leak\n```\n### Events\n- e';
+    const w = withholdSnapshots(out, "why");
+    expect(w).not.toContain("leak");
+    expect(w.match(/^###.*$/gm)).toEqual(["### Snapshot r3", "### Snapshot changes since r2", "### Events"]);
+    expect(withholdSnapshots('- textbox "A": leak', "why", true)).toBe("[rech] snapshot withheld: why. Retry the command.\n");
+    expect(JSON.parse(withholdSnapshots('{ "snapshot": "leak" }', "why", true))).toEqual({ isError: true, error: "[rech] snapshot withheld: why. Retry the command." });
+    expect(withholdSnapshots("", "why", true)).toBe("");
+    expect(["find", "snapshot", "recording-stop", "click", undefined].map(c => showsPage(c))).toEqual([true, true, true, false, false]);
+  });
+  test("changes since the last snapshot don't show what fields held before", () => {
+    const changes = (...lines: string[]) => ["### Snapshot changes since r2", "```diff", ...lines, "```", "### Events", '- - textbox "x": stays'].join("\n");
+    expect(maskPasswordLines(changes(
+      '- - textbox "Word: \\"a\\"" [active] [ref=e1]: old one', '+ - textbox "Word" [ref=e1]: new one',
+      '    - textbox [ref=e2]:', '-     - text: old two', '+     - text: new two',
+      '-   - searchbox "S" [ref=e4]:', '-     - /placeholder: hint', '- - \'combobox "a: b" [ref=e5]\': old three', '- - textbox "Empty" [ref=e6]',
+      '- - paragraph [ref=e7]: text', '+ - textbox "Password" [ref=e8]: hunter2',
+    ))).toBe(changes(
+      '- - textbox "Word: \\"a\\"" [active] [ref=e1]: ***', '+ - textbox "Word" [ref=e1]: new one',
+      '    - textbox [ref=e2]:', '-     - text: ***', '+     - text: new two',
+      '-   - searchbox "S" [ref=e4]:', '-     - /placeholder: ***', '- - combobox: ***', '- - textbox "Empty" [ref=e6]',
+      '- - paragraph [ref=e7]: text', '+ - textbox "Password" [ref=e8]: ***',
+    ));
   });
   test("detects snapshot-bearing output", () => {
     expect(hasSnapshot("### Snapshot\n```yaml")).toBe(true);

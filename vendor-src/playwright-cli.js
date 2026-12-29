@@ -45,6 +45,10 @@ if (_cmdName !== 'playwright-cli') {
 // exports map (ERR_PACKAGE_PATH_NOT_EXPORTED). So require the exported program
 // path and invoke it ourselves, mirroring cli.js.
 require('playwright-core/lib/tools/cli-client/program').program().catch((e) => {
+  // As program() reports its own errors. Without upstream's update check: it asks npm about another package, needs files
+  // that rechrome doesn't ship, and prints into the output of commands.
+  if (process.argv.includes('--json'))
+    console.log(JSON.stringify({ isError: true, error: e.message }, null, 2));
   console.error(e.message);
   process.exit(1);
 });

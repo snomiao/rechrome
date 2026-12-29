@@ -84,9 +84,9 @@ pub fn apply_isolate(args: &[String], random: impl FnOnce() -> String) -> Result
 }
 
 /// The CLI's options without a value (editor-input.ts BOOLEAN_OPTIONS).
-const BOOLEAN_OPTIONS: [&str; 28] = [
-    "headed", "persistent", "submit", "boxes", "clear", "full-page", "httpOnly", "secure", "static", "with-deps", "dry-run", "list", "force",
-    "only-shell", "no-shell", "annotate", "kill", "hide", "all", "help", "json", "raw", "version", "keep-tabs",
+const BOOLEAN_OPTIONS: [&str; 35] = [
+    "headed", "mobile", "persistent", "no-tab-group", "close-tabs", "submit", "boxes", "all", "clear", "full-page", "hires", "omit-background",
+    "httpOnly", "secure", "static", "global", "with-deps", "dry-run", "list", "force", "only-shell", "no-shell", "cursor", "annotate", "kill", "hide", "help", "json", "raw", "version", "keep-tabs",
     "fg", "foreground", "bg", "background",
 ];
 
@@ -96,13 +96,19 @@ fn is_option(word: &str) -> bool {
     rest.is_some_and(|r| !r.is_empty() && !r.starts_with('-'))
 }
 
+/// `isOption(word)`: `-100` and `-.5` are words, the CLI's short options are letters.
+fn is_flag(word: &str) -> bool {
+    (word.len() > 2 && word.starts_with("--")) || (word.starts_with('-') && word.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic))
+}
+
 /// `takesNext(option, next)`: whether the CLI takes `next` for the option's value.
 fn takes_next(option: &str, next: Option<&String>) -> bool {
-    if !option.starts_with('-') || option == "-" || option == "--" || option.contains('=') || (option.starts_with("--no-") && option.len() > 5) {
+    if !is_flag(option) || option.contains('=') || (option.starts_with("--no-") && option.len() > 5) {
         return false;
     }
     let Some(next) = next.filter(|n| n.as_str() != "--" && !is_option(n)) else { return false };
     match option.strip_prefix("--") {
+        None if option == "-g" => next == "true" || next == "false",
         Some(name) if BOOLEAN_OPTIONS.contains(&name) => next == "true" || next == "false",
         _ => true,
     }
@@ -115,7 +121,7 @@ fn word_index(args: &[String], from: usize) -> Option<usize> {
         if args[i] == "--" {
             return (i + 1 < args.len()).then_some(i + 1);
         }
-        if !args[i].starts_with('-') || args[i] == "-" {
+        if !is_flag(&args[i]) {
             return Some(i);
         }
         i += if takes_next(&args[i], args.get(i + 1)) { 2 } else { 1 };
@@ -129,8 +135,8 @@ fn moves(command: &str, option: &str) -> Option<bool> {
     match (command, option) {
         ("open" | "goto" | "tab-new" | "tab-select" | "tabs" | "focus" | "close", "raw" | "json") => Some(false),
         ("open" | "goto" | "tab-new" | "tab-select", "fg" | "foreground" | "bg" | "background") => Some(false),
-        ("open", "headed" | "persistent") | ("close", "keep-tabs") => Some(false),
-        ("open", "browser" | "config" | "profile") | ("open" | "goto", "wait" | "timeout") => Some(true),
+        ("open", "headed" | "mobile" | "persistent") | ("close", "keep-tabs") => Some(false),
+        ("open", "browser" | "config" | "device" | "idle-timeout" | "profile") | ("open" | "goto", "wait" | "timeout") => Some(true),
         _ => None,
     }
 }
@@ -313,6 +319,16 @@ mod tests {
         for (args, want) in [(&["screenshot"][..], true), (&["-s=a", "--raw", "snapshot"], true), (&["--raw", "-s=a", "pdf"], true), (&["read-headers", "--seconds=5"], true), (&["read-cookie"], false), (&["eval", "1", "--filename=x"], true), (&["click", "snapshot"], false), (&["--wait", "snapshot", "eval"], false), (&["open", "x.com"], false), (&["--", "pdf"], true), (&[], false)] {
             assert_eq!(wants_file(&v(args)), want, "{args:?}");
         }
+    }
+
+    #[test]
+    fn options_and_words() {
+        assert_eq!(operand_index(&v(&["mousewheel", "-100", "0"])), Some(1));
+        assert_eq!(operand_index(&v(&["mousewheel", "--raw", "-.5"])), Some(2));
+        assert_eq!(word_index(&v(&["-g", "snapshot"]), 0), Some(1));
+        assert_eq!(command_first(&v(&["-1", "close"])), v(&["-1", "close"]));
+        assert_eq!(command_first(&v(&["--mobile", "open", "https://a.test"])), v(&["open", "--mobile", "https://a.test"]));
+        assert_eq!(command_first(&v(&["--device", "iPhone 15", "open", "x"])), v(&["open", "--device", "iPhone 15", "x"]));
     }
 
     #[test]

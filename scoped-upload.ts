@@ -825,8 +825,8 @@ export async function receiveUpload(options: UploadOptions): Promise<UploadResul
     };
     let result = mode === 'auto' || mode === 'chooser' ? await options.run(['upload', browserPath]) : await script(mode);
     // No chooser open: the page's only file input, the common case that needs no click at all.
-    // The CLI's wording for "no file chooser is open" (older builds: "No file chooser visible").
-    const noChooser = (r: UploadResult) => /No file chooser visible|only be used when there is related modal state/.test(r.stdout + r.stderr);
+    // The CLI's wording for "no file chooser is open" (before Playwright 1.67 the second, older builds the first).
+    const noChooser = (r: UploadResult) => /No file chooser visible|only be used when there is related modal state|requires an open file chooser/.test(r.stdout + r.stderr);
     if (mode === 'auto' && failed(result) && noChooser(result)) result = await script('auto');
     // Playwright may report a chooser modal before the click script's result gets printed.
     // Inspect its result and modal sections only; the echoed script also contains CLICKED.
