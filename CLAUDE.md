@@ -368,6 +368,8 @@ How a profile gets its auth token and extension, and the platform constraints be
   script only draws `state.json`, opens the page, holds the folder, and writes `events.jsonl`. Easy to break:
   - "Can't be read" is not "off": `hasDeveloperMode` answers undefined, and the account's value comes first, whichever of Chrome's
     two files has it. Chrome writes both up to 10 s late, so never wait for a tick before the folder can be dragged.
+  - Chrome itself turns unpacked extensions off without Developer mode (`isHeldBack`, reason 1 << 24), and after a reset of its protected
+    settings that stays although the mode is on. The extension's own switch does nothing then: the mode has to go off and on again.
   - Never tell anybody to remove the extension: that deletes the profile's token. Another folder is replaced by dragging ours on top.
   - chrome:// addresses on the command line give an empty tab on Windows. The window opens `<route>/open/<number>` and sends that same
     tab on; it knows Chrome's window by the number in the title. That page must have no text field: it could pass for the address bar.
@@ -428,6 +430,9 @@ How a profile gets its auth token and extension, and the platform constraints be
     changes the tab belongs in `CHANGES_TAB`. One that takes long can go without a turn only if it asks its own page.
   - `token-handover.ts` here and the page in the fork have to change together: the test "Allow in the extension's page" in
     `session-tabs.browser.test.ts` has both. The rest is in `setup-access.test.ts`: a whole setup, in which no program is started.
+- **An account can move to another folder** (somebody signed in to it in another Chrome user). Until setup has saved that, everything that
+  goes by the account's name finds the former folder: the daemon's folder, its link, its version. So the check names the folder
+  (`probeProfile` in `setup`), and nothing is saved before it worked.
 - **`rech provision-profile <name> --experimental`** is the only fully-automated path: it runs on
   **Chromium / Chrome for Testing** (which still honors `--load-extension`), launches headless with
   `--load-extension`, seeds the token into `localStorage` over CDP (`provisionExtensionToken`), and

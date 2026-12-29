@@ -81,6 +81,11 @@ test("the folder that Chrome has: ours, another one, switched off, loaded again,
     writeSettings("Secure Preferences", { path: ours, more });
     expect(progress().enabled).toBe(enabled);
   }
+  // Chrome's own reason, alone or among others, as a number or in a list.
+  for (const [reasons, isHeldBack] of [[1 << 24, true], [(1 << 24) | 1, true], [[1 << 24], true], [[1, 1 << 24], true], [1, false], [[1, 8192], false], [[], false], [0, false], [undefined, false]] as const) {
+    writeSettings("Secure Preferences", { path: ours, more: { disable_reasons: reasons } });
+    expect(progress().isHeldBack).toBe(isHeldBack);
+  }
 });
 
 test("the same folder is recognised behind a link, and on Windows in other letters", () => {
@@ -119,6 +124,11 @@ test.each<[string, Partial<Facts>, string]>([
   ["another folder", { ...loaded, isOurs: false }, "otherFolder"],
   ["another folder, without Developer mode", { ...loaded, isOurs: false, devMode: false }, "developerMode"],
   ["switched off", { ...loaded, enabled: false }, "switchOn"],
+  ["held back by Chrome", { ...loaded, enabled: false, isHeldBack: true }, "developerModeAgain"],
+  ["held back, and Developer mode is seen as off", { ...loaded, enabled: false, isHeldBack: true, devMode: false }, "developerMode"],
+  ["held back, and the person says that Developer mode is on", { ...loaded, enabled: false, isHeldBack: true, devMode: false, saysItIsOn: true }, "developerModeAgain"],
+  ["held back, and Developer mode is unknown", { ...loaded, enabled: false, isHeldBack: true, devMode: undefined }, "developerModeAgain"],
+  ["another folder, held back", { ...loaded, isOurs: false, enabled: false, isHeldBack: true }, "otherFolder"],
   ["the old version runs", { ...loaded, isOld: true }, "dragAgain"],
   ["there, its token isn't yet", { ...loaded, hasToken: false }, "token"],
   ["there, and its token is late", { ...loaded, hasToken: false, isTokenLate: true }, "statusPage"],
@@ -494,6 +504,21 @@ test("an extension that is switched off has to be switched on, not dragged", asy
   expect(await runOnboarding(p.options)).toEqual({ how: "done" });
   expect(p.states[2]!.steps[1]).toEqual({ text: ONBOARD_TEXT.en.switchOn, done: false });
   expect(p.said).toEqual([ONBOARD_TEXT.en.switchOn.slice(3)]);
+});
+
+test("an extension that Chrome holds back needs Developer mode off and on again, and while that is off, only on", async () => {
+  const held = { ...loaded, enabled: false, isHeldBack: true }, text = ONBOARD_TEXT.en.developerModeAgain;
+  const p = play({
+    1: { events: [...SHOWN, { event: "pageOpened" }] }, 4: { events: [{ event: "dragged", effect: "Copy" }] }, 20: { chrome: { ...held, devMode: false } }, 23: { events: [{ event: "button", id: "isOn" }] }, 26: { chrome: loaded },
+  }, { facts: () => held });
+  expect(await runOnboarding(p.options)).toEqual({ how: "done" });
+  // Another drag doesn't help, so nobody is told to try one.
+  for (const second of [2, 18]) expect(p.states[second]).toMatchObject({ steps: [{ done: true }, { text, done: false }], note: { text: ONBOARD_TEXT.en.waiting } });
+  expect(p.states[21]!.steps[0]!.done).toBe(false);
+  expect(p.states[21]!.steps[1]!.text).not.toBe(text); // "off and on again" would have them turn it on and off
+  expect(p.states[21]!.buttons.map(b => b.id)).toContain("isOn");
+  expect(p.states[24]).toMatchObject({ steps: [{ done: true }, { text, done: false }] });
+  expect(p.said).toEqual([text, ONBOARD_TEXT.en.developerMode, text].map(said => said.slice(3)));
 });
 
 test("the person's word counts for Developer mode, until a folder didn't get anywhere", async () => {
@@ -1049,7 +1074,7 @@ onMac("macOS runs the script, builds the window and the folder to drag, and no t
   for (const lang of ["en", "zh", "ja"] as const) {
     const text = textFor(lang, "darwin");
     // The longest note that each step can have.
-    const steps = [await secondStep(lang, LONG_PATH), await secondStep(lang, `/Users/someone/${"書類".repeat(30)}/packages/extension/dist`)];
+    const steps = [await secondStep(lang, LONG_PATH), await secondStep(lang, `/Users/someone/${"書類".repeat(30)}/packages/extension/dist`), text.developerModeAgain];
     expect(steps[0]).toEndWith("/extension/dist");
     for (const [i, note] of [text.copied, text.notAllowed, `${text.waiting}\n${text.optional}`, text.statusPage, text.notOn, text.token, text.allow, `${text.notAllowed}\n${text.thenAllow}`, `${text.copied}\n${text.thenAllow}`, text.allowOpens].entries()) {
       const third = i > 5 ? [text.allowPage] : [];
