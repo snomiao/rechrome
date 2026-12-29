@@ -72,6 +72,21 @@ test.skipIf(process.platform === "win32" || !existsSync(CORE))("the vendored CLI
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// Without ProgramFiles, Chrome deletes the profile's cookies when rech starts it. For real: scripts/cookies-e2e.ts.
+test("the CLI, and so Chrome, gets what Windows and the desktop of Linux need, but no secrets and no USERNAME", () => {
+  const of = (platform: "win32" | "linux" | "darwin", env: NodeJS.ProcessEnv) => playwrightCliEnv({}, { platform, uid, env });
+  const windows = { "ProgramFiles": "D:\\Programs", "ProgramFiles(x86)": "D:\\Programs (x86)", ProgramW6432: "D:\\Programs", SystemRoot: "C:\\Windows", LOCALAPPDATA: "C:\\l" };
+  const secret = { USERNAME: "someone", RECHROME_URL: "http://key@host", SOME_TOKEN: "x" };
+  const got = of("win32", { ...windows, ...secret });
+  expect(got).toMatchObject(windows);
+  for (const name of Object.keys(secret)) expect(got[name]).toBeUndefined();
+  expect(tmpSocketRoot(got)).toBe(tmpSocketRoot(of("win32", {})));
+  expect(of("win32", {}).ProgramFiles).toBe("C:\\Program Files");
+  expect(of("win32", { SystemDrive: "E:" }).ProgramFiles).toBe("E:\\Program Files");
+  expect(of("linux", { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/bus", ...secret })).toMatchObject({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/bus" });
+  expect(of("linux", secret)).not.toHaveProperty("ProgramFiles");
+});
+
 // Match every spawn of the CLI.
 // This deliberately checks each call site, not just the number of helper mentions.
 function cliSpawns(source: string): string[] {
