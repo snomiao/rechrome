@@ -25,6 +25,14 @@ machine configuration; temporary `RECHROME_URL` overrides and other credentials
 are deliberately not copied into task arguments. Save the intended host
 configuration with `rech setup` before using this command.
 
+The serve and setup guide tasks use headless conhost so PowerShell starts without
+a console window. The guide still shows its form on the interactive desktop.
+Setup, upgrade and managed daemon startup migrate the current user's old serve
+action and RechromePm2 logon entry in place. Running processes stay up.
+Because conhost reports success even on a child failure, PowerShell retries
+failed serve launches three times at one-minute intervals. Check `rech status`
+to verify the listener.
+
 The command does not automatically stop an existing server. Do not leave the
 old manager registration enabled: after verifying the task, remove only its
 rechrome app and save the manager configuration (for pm2: `pm2 delete rechrome`

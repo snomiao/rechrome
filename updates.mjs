@@ -1073,10 +1073,20 @@ function dropLock(file, fd) {
   } catch {}
 }
 
+// Rechrome-specific. Updates can skip setup entirely.
+export function migrateWindowsLaunchers() {
+  if (process.platform !== "win32") return;
+  const script = fileURLToPath(new URL("./onboard/migrate-launchers.ps1", import.meta.url));
+  const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+    { windowsHide: true, stdio: "ignore", timeout: 15000 });
+  if (result.status !== 0) console.warn("[rech] Could not update Windows logon entries. Run rech setup to retry.");
+}
+
 /** Runs the package manager from the state directory, with only `childEnv`. */
 function runInstall(install, spec, file, env, stdio) {
   const [cmd, ...args] = installCommand(install.manager, spec).split(" ");
-  return spawnSync(cmd, args, {
+  const result = spawnSync(cmd, args, {
     stdio,
     shell: process.platform === "win32",
     timeout: 5 * 60 * 1000,
@@ -1084,6 +1094,8 @@ function runInstall(install, spec, file, env, stdio) {
     cwd: path.dirname(file),
     env: childEnv(env),
   });
+  if (result.status === 0 && spec.startsWith("rechrome@")) migrateWindowsLaunchers();
+  return result;
 }
 
 /** true, an error message, or null when another install holds the lock. */

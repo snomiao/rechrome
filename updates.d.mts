@@ -1,6 +1,7 @@
 // rustify updates template v9: types for updates.mjs. Copy beside it as
 // `updates.d.mts` when the package's TypeScript imports updates.mjs.
 
+export function migrateWindowsLaunchers(): void;
 export type Level = "off" | "notify" | "auto";
 export type State = Record<string, string>;
 export type GlobalInstall = { manager: "bun" | "npm" | "pnpm"; root: string };

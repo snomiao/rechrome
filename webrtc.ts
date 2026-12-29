@@ -53,7 +53,7 @@ export function loadRTC(log: Log = m => console.error(m)): Promise<{ RTCPeerConn
     writeFileSync(join(WEBRTC_RUNTIME_DIR, "package.json"), JSON.stringify({
       private: true, dependencies: { "node-datachannel": "^0.32.3" }, trustedDependencies: ["node-datachannel"],
     }, null, 2));
-    const proc = Bun.spawn([process.execPath, "install"], { cwd: WEBRTC_RUNTIME_DIR, stdout: "ignore", stderr: "pipe", env: { ...env, BUN_BE_BUN: "1" } });
+    const proc = Bun.spawn([process.execPath, "install"], { cwd: WEBRTC_RUNTIME_DIR, windowsHide: true, stdout: "ignore", stderr: "pipe", env: { ...env, BUN_BE_BUN: "1" } });
     const [status, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
     path = entry();
     if (status !== 0 || !path) throw new Error(`Could not install WebRTC support (node-datachannel): ${stderr.trim().slice(-400) || `bun install exited ${status}`}`);

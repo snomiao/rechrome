@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { windowsGuideTaskCommand, windowsInteractiveServeCommand, windowsSessionProbeScript, windowsSessionWarning } from "./daemon-manager.ts";
 
@@ -39,7 +40,8 @@ test("hint uses an idempotent same-user interactive task without credentials or 
   expect(command).toContain("-LogonType Interactive");
   expect(command).toContain("-MultipleInstances IgnoreNew");
   expect(command).toContain("-ExecutionTimeLimit ([TimeSpan]::Zero)");
-  expect(command).toContain("-WindowStyle Hidden");
+  expect(command).toContain(String.raw`-Execute "$env:SystemRoot\System32\conhost.exe"`);
+  expect(command).not.toContain("-WindowStyle");
   expect(command).toContain("-AtLogOn");
   expect(command).toContain("-WorkingDirectory 'C:\\User''s files'");
   expect(command).toContain("Start-ScheduledTask -TaskName 'Rechrome Interactive Serve-S-1-5-21-123'");
@@ -62,6 +64,7 @@ ${windowsInteractiveServeCommand(options)}`;
   const result = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 15000 });
   expect(result.exitCode).toBe(0);
   const action = JSON.parse(result.stdout.toString().trim());
+  expect(action).toStartWith(String.raw`--headless "${process.env.SystemRoot}\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive`);
   expect(action).toContain("& 'C:\\Program Files\\Bun\\bun.exe' 'C:\\User''s files\\rechrome.ts' serve");
 });
 
@@ -69,8 +72,10 @@ const guide = { task: "Rechrome Guide-0123", script: String.raw`C:\User's files\
 test("the guide's window comes from a one-time task: at the user's screen, without administrator rights, and told nothing but its folder", () => {
   const command = windowsGuideTaskCommand(guide);
   expect(command).toContain("-UserId 'S-1-5-21-123' -LogonType Interactive -RunLevel Limited");
-  expect(command).toContain(String.raw`-STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\User''s files\onboard\guide.ps1" -Dir "C:\User''s files\.rechrome\onboard\0123"'`);
+  expect(command).toContain(String.raw`-STA -ExecutionPolicy Bypass -File "C:\User''s files\onboard\guide.ps1" -Dir "C:\User''s files\.rechrome\onboard\0123"')`);
   expect(command).toContain(String.raw`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"`);
+  expect(command).toContain(String.raw`-Execute "$env:SystemRoot\System32\conhost.exe"`);
+  expect(command).not.toContain("-WindowStyle");
   expect(command).toEndWith("Start-ScheduledTask -TaskName 'Rechrome Guide-0123'");
   // What a setup left behind that was ended before its window came up.
   expect(command).toMatch(/Get-ScheduledTask -TaskName 'Rechrome Guide-\*'.*-ne 'Running'.*Unregister-ScheduledTask.*Register-ScheduledTask -TaskName/);
@@ -91,5 +96,29 @@ ${windowsGuideTaskCommand(guide)}`;
   expect(result.exitCode).toBe(0);
   const [deleted, action, ...more] = result.stdout.toString().trim().split(/\r?\n/);
   expect([deleted, more]).toEqual(["deleted old", []]);
+  expect(JSON.parse(action!)).toStartWith(String.raw`--headless "${process.env.SystemRoot}\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA`);
   expect(JSON.parse(action!)).toEndWith(`-File "${guide.script}" -Dir "${guide.dir}"`);
+});
+
+test.skipIf(process.platform !== "win32")("migration matches a new serve action and leaves it alone on a second run", () => {
+  const migration = require("node:fs").readFileSync(join(import.meta.dir, "onboard", "migrate-launchers.ps1"), "utf8");
+  const script = `
+function Get-ItemProperty { [CmdletBinding()] param($Path) }
+function Get-ScheduledTask { [CmdletBinding()] param($TaskPath,$TaskName) $fixture }
+function Set-ScheduledTask { param($TaskPath,$TaskName,$Action) Write-Host $Action.Arguments }
+$legacy = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "$env:PATH=''C:\\Node;''+$env:PATH; $env:RECH_SERVE_MANAGED=''1''; & ''bun'' ''a.ts'' serve; exit $LASTEXITCODE"'
+$fixture = @{Actions=@(@{Execute="$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"; Arguments=$legacy})}
+$repair = { ${migration} }
+& $repair
+& $repair
+Write-Host $fixture.Actions[0].Execute
+`;
+  const result = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 15000 });
+  expect(result.exitCode).toBe(0);
+  const [args, exe, ...rest] = result.stdout.toString().trim().split(/\r?\n/);
+  expect(rest).toEqual([]);
+  expect(exe).toBe(join(process.env.SystemRoot!, "System32", "conhost.exe"));
+  expect(args).toStartWith('--headless "');
+  const fresh = windowsInteractiveServeCommand({ ...options, bun: "bun", script: "a.ts", nodeDirectory: "C:\\Node" });
+  expect(fresh).toContain(args!.slice(args!.indexOf("-NoProfile")).replaceAll("'", "''"));
 });
