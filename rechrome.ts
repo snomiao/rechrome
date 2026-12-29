@@ -38,7 +38,7 @@ import { formatAdminBase } from "./admin-client.ts";
 import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, isRefused, isSameFolder, langOf, needsModeAgain, openAtScreen, openMacView, openWindowsView, pathState, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, tokenWait, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
 import { APP_NAMES, fetchApp, fetchedApp, whyNotFetched, type AppName } from "./desktop-apps.ts";
 import { createHandover, type Handover, type HandoverOptions } from "./token-handover.ts";
-import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
+import { migrateWindowsLaunchers, markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
 export const ENV_KEY = "RECHROME_URL";
 export const DEFAULT_PORT = 13775;
@@ -56,7 +56,7 @@ export async function inspectWindowsSession(pid = process.pid): Promise<WindowsD
 }
 
 export function interactiveServeHint(info: WindowsDesktopSession): string {
-  return "Stop only the existing rechrome app first (pm2 stop rechrome, or oxmgr stop rechrome, as applicable; leave the manager and Chrome running). Then run in PowerShell as the same Windows user:\n" + windowsInteractiveServeCommand({
+  return "Stop only the existing rechrome app first (pm2 stop rechrome, or oxmgr stop rechrome, as applicable; leave the manager and Chrome running). Then run this in PowerShell as the same Windows user. If serve can't start, the task tries again each minute, up to three times: wait a minute and check rech status before you run it again.\n" + windowsInteractiveServeCommand({
     bun: Bun.which("bun") ?? process.execPath, script: import.meta.filename,
     nodeDirectory: dirname(Bun.which("node") ?? process.execPath), home: HOME, userSid: info.userSid,
   });
@@ -554,7 +554,7 @@ async function runTailscaleDetailed(args: string[]): Promise<{ output: string } 
   const binary = tailscaleBinary();
   if (!binary) return { error: "not installed", missing: true };
   try {
-    const proc = Bun.spawn([binary, ...args], { env: TAILSCALE_ENV, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([binary, ...args], { env: TAILSCALE_ENV, stdout: "pipe", stderr: "pipe", windowsHide: true });
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; proc.kill(); }, 2000);
     try {
@@ -3341,7 +3341,8 @@ const PM2_LOGON_SCRIPT = join(RECH_DIR, "pm2-logon.ps1");
 export function pm2LogonCommand(): string {
   // Run values have a 260-character limit: keep environment data in a script.
   const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  return `"${powershell}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${PM2_LOGON_SCRIPT}"`;
+  const conhost = join(process.env.SystemRoot || "C:\\Windows", "System32", "conhost.exe");
+  return `"${conhost}" --headless "${powershell}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${PM2_LOGON_SCRIPT}"`;
 }
 const logonScriptIO = {
   exists: () => existsSync(PM2_LOGON_SCRIPT),
@@ -4772,6 +4773,7 @@ export function localDaemonBase(saved: string, tls: boolean): { protocol: "http"
 async function setup(opts: SetupOptions = {}): Promise<void> {
   const prefix = normalizePrefix(opts.prefix);
   if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) throw new Error("--port must be between 1 and 65535");
+  migrateWindowsLaunchers();
   const agent = detectSetupAgent();
   if (agent) console.error(setupAgentGuidance(agent));
   if (opts.profile !== undefined) {
@@ -6979,6 +6981,8 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
         console.log("Local daemon installed/started. Check rech status; on macOS, grant the Bun executable Full Disk Access if Chrome access is blocked.");
         return;
       }
+      // The updater that installed this version may predate launcher migration.
+      if (IS_WINDOWS && process.env.RECH_SERVE_MANAGED === "1") migrateWindowsLaunchers({ wait: false });
       const { serve } = await import("./serve.ts"); await serve();
     }, // foreground serve intentionally keeps its watcher alive
     status,

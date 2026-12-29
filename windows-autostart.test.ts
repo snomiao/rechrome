@@ -11,6 +11,7 @@ test("matches equivalent direct commands, not substrings or other installations"
 });
 test("logon command preserves custom home and quoted shim paths", () => {
   const script = pm2LogonScript(bin, { PM2_HOME: "C:\\custom home's\\pm2", PATH: "C:\\Program Files\\node", SystemRoot: "C:\\Windows" });
+  expect(pm2LogonCommand()).toContain('conhost.exe" --headless "');
   expect(pm2LogonCommand().length).toBeLessThanOrEqual(260);
   expect(script).toContain("home''s");
   expect(script).toContain(`& '${bin}' resurrect`);

@@ -844,7 +844,8 @@ test.skipIf(process.platform !== "win32")("Windows PowerShell reads the script, 
   const events = view.events();
   expect(events.filter(event => event.event === "failed")).toEqual([]);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({ code: 0, stderr: "" });
-  expect(events[0]).toMatchObject({ event: "started", lang: expect.any(String), pid: expect.any(Number) });
+  // Bun can replace matched fields with asymmetric matchers. Keep the real PID for isAlive.
+  expect({ ...events[0] }).toMatchObject({ event: "started", lang: expect.any(String), pid: expect.any(Number) });
   expect(view.isAlive(events[0]!.pid!)).toBe(false);
   const shown = events.find(event => event.event === "shown")!;
   expect(isSameFolder(String(shown.path), ours)).toBe(true);

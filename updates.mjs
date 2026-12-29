@@ -1073,10 +1073,29 @@ function dropLock(file, fd) {
   } catch {}
 }
 
+// Rechrome-specific. Updates can skip setup entirely. `wait: false`: the daemon must not start later for it.
+export function migrateWindowsLaunchers({ wait = true } = {}) {
+  if (process.platform !== "win32") return;
+  const script = fileURLToPath(new URL("./onboard/migrate-launchers.ps1", import.meta.url));
+  const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script];
+  const failed = () => console.warn(`[rech] Could not update Windows logon entries. Run rech setup to retry. If that fails too, run this once in an administrator's PowerShell as the same user:\n  powershell -NoProfile -ExecutionPolicy Bypass -File "${script}"`);
+  if (wait) {
+    if (spawnSync(ps, args, { windowsHide: true, stdio: "ignore", timeout: 15000 }).status !== 0) failed();
+    return;
+  }
+  try {
+    const child = spawn(ps, args, { windowsHide: true, stdio: "ignore", timeout: 60000 });
+    child.once("error", failed);
+    child.once("exit", code => { if (code !== 0) failed(); });
+    child.unref();
+  } catch { failed(); }
+}
+
 /** Runs the package manager from the state directory, with only `childEnv`. */
 function runInstall(install, spec, file, env, stdio) {
   const [cmd, ...args] = installCommand(install.manager, spec).split(" ");
-  return spawnSync(cmd, args, {
+  const result = spawnSync(cmd, args, {
     stdio,
     shell: process.platform === "win32",
     timeout: 5 * 60 * 1000,
@@ -1084,6 +1103,8 @@ function runInstall(install, spec, file, env, stdio) {
     cwd: path.dirname(file),
     env: childEnv(env),
   });
+  if (result.status === 0 && spec.startsWith("rechrome@")) migrateWindowsLaunchers();
+  return result;
 }
 
 /** true, an error message, or null when another install holds the lock. */

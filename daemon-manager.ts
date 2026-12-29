@@ -171,14 +171,21 @@ export function windowsSessionWarning(info: WindowsDesktopSession): string | und
 
 export const psLiteral = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
+// Headless conhost reports zero even if PowerShell fails, so Task Scheduler restarts nothing: this loop does. However serve
+// ended, it starts again after a minute, since it also exits on purpose for that (a renewed certificate, a stuck relay).
+// Three times, counted anew once it ran for 5 minutes. onboard/migrate-launchers.ps1 has the same text.
+function serveWithRetries(command: string): string {
+  return `for ($i=0; $i -le 3; $i++) { if ($i) { Start-Sleep 60 }; $t=Get-Date; ${command}; if (((Get-Date)-$t).TotalMinutes -ge 5) { $i=0 } }; exit 1`;
+}
+
 // No URLs, tokens, or inherited credential environment in task arguments. The
 // new serve reads the normal machine-wide configuration in ~/.rechrome.
 export function windowsInteractiveServeCommand(opts: { bun: string; script: string; nodeDirectory: string; home: string; userSid: string }): string {
   const name = psLiteral(`Rechrome Interactive Serve-${opts.userSid}`);
-  const launch = `$env:PATH=${psLiteral(opts.nodeDirectory + ";")}+$env:PATH; $env:RECH_SERVE_MANAGED='1'; & ${psLiteral(opts.bun)} ${psLiteral(opts.script)} serve; exit $LASTEXITCODE`;
-  const args = `-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "${launch.replaceAll('"', '\\"')}"`;
+  const launch = `$env:PATH=${psLiteral(opts.nodeDirectory + ";")}+$env:PATH; $env:RECH_SERVE_MANAGED='1'; ${serveWithRetries(`& ${psLiteral(opts.bun)} ${psLiteral(opts.script)} serve`)}`;
+  const args = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${launch.replaceAll('"', '\\"')}"`;
   return [
-    `$action=New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -WorkingDirectory ${psLiteral(opts.home)} -Argument ${psLiteral(args)}`,
+    `$action=New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\conhost.exe" -WorkingDirectory ${psLiteral(opts.home)} -Argument ('--headless "' + "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" + '" ' + ${psLiteral(args)})`,
     `$principal=New-ScheduledTaskPrincipal -UserId ${psLiteral(opts.userSid)} -LogonType Interactive`,
     `$settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)`,
     `$trigger=New-ScheduledTaskTrigger -AtLogOn -User ${psLiteral(opts.userSid)}`,
@@ -192,12 +199,12 @@ export function windowsInteractiveServeCommand(opts: { bun: string; script: stri
  * (SSH) a window would be seen by nobody, and from an administrator's terminal Chrome takes no drag. `dir` is all it is told.
  */
 export function windowsGuideTaskCommand(opts: { task: string; script: string; dir: string; userSid: string }): string {
-  const args = `-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "${opts.script}" -Dir "${opts.dir}"`;
+  const args = `-NoProfile -STA -ExecutionPolicy Bypass -File "${opts.script}" -Dir "${opts.dir}"`;
   return [
     `$ErrorActionPreference='Stop'`,
     // Setup deletes its task once the window is up. After Ctrl+C before that, the next setup does.
     `try { Get-ScheduledTask -TaskName 'Rechrome Guide-*' -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Running' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue } catch { }`,
-    `$action=New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Argument ${psLiteral(args)}`,
+    `$action=New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\conhost.exe" -Argument ('--headless "' + "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" + '" ' + ${psLiteral(args)})`,
     `$principal=New-ScheduledTaskPrincipal -UserId ${psLiteral(opts.userSid)} -LogonType Interactive -RunLevel Limited`,
     `$settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries`,
     `Register-ScheduledTask -TaskName ${psLiteral(opts.task)} -Action $action -Principal $principal -Settings $settings -Force | Out-Null`,
