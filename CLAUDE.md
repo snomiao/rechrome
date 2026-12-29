@@ -480,6 +480,10 @@ Hard-won notes — a source edit not taking effect at runtime is almost always o
   (never TCC-guarded), not Local State. Reproduce with a throwaway LaunchAgent on another port and a fake
   `HOME` (symlink its `Library/Application Support/Google/Chrome` to the real one); never bind 13775.
   See `docs/macos-daemon.md`.
+- **Chrome gets its environment from serve** (`playwrightCliEnv`), when rech is the one that starts it. Without `ProgramFiles`, Chrome on
+  Windows takes itself for one that isn't installed for the whole computer, can't use the key of its cookies and deletes them: the user was
+  signed out of every site. So never shorten `DESKTOP_ENV`, and never add `USERNAME` (the sockets' names come from it). Test for real
+  with `scripts/cookies-e2e.ts`, only on GitHub (`.github/workflows/cookies.yml`; its `--old` run has to lose them).
 - **serve sends most commands to the session's process itself** (`runOnSession` in `serve.ts`), parsed by the vendored CLI's
   own `sessionRequest()`. The CLI is started only for its own commands (`open`, `close`, …), a session that isn't open, and
   mistakes, which it explains. Both ways must behave the same: `run-on-session.test.ts` compares them for every command.
