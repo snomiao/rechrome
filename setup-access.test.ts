@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirS
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { chromePageArguments, EXTENSION_ID, pathState, STATUS_PAGE } from "./onboard.ts";
-import { chooseKnownProfile, chromeAccess, knownProfiles, mayBeWrongToken, readTokenRegistry, writeTokenRegistry } from "./rechrome.ts";
+import { chooseKnownProfile, chromeAccess, knownProfiles, mayBeWrongToken, movingNote, readTokenRegistry, writeTokenRegistry } from "./rechrome.ts";
 import { codeOf, newPage, ORIGIN, seal, sha, type Hello } from "./scripts/fake-setup-page.ts";
 
 const root = mkdtempSync(join(tmpdir(), "rech-access-")), closed: string[] = [];
@@ -110,14 +110,15 @@ writeFileSync(guard, `
 `);
 
 type Home = ReturnType<typeof newHome>;
-async function startSetup({ home }: Home, args: string[], { answers = "4\n", env = {} as Record<string, string>, terminal = false, daemonTakes = 0 } = {}) {
+async function startSetup({ home }: Home, args: string[], { answers = "4\n", env = {} as Record<string, string>, terminal = false, daemonTakes = 0, links = undefined as (() => Promise<Record<string, string | null>>) | undefined, onOpen = undefined as (() => Promise<void>) | undefined } = {}) {
   // The daemon: the extension takes only the token of its own profile, and says nothing to another one.
   const tried: { token?: string; profile?: string; userDataDir?: string }[] = [];
   const daemon = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
-    if (new URL(request.url).pathname === "/ping") return Response.json({ multiListener: true });
+    if (new URL(request.url).pathname === "/ping") return Response.json({ multiListener: true, extensionLinks: await links?.() });
     const { args, env } = await request.json() as { args: string[]; env: Record<string, string> };
     if (!args.includes("open")) return Response.json({ status: 0, stdout: "", stderr: "", files: [] });
     tried.push({ token: env.PLAYWRIGHT_MCP_EXTENSION_TOKEN, profile: env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY, userDataDir: env.PLAYWRIGHT_MCP_USER_DATA_DIR });
+    await onOpen?.();
     await Bun.sleep(daemonTakes);
     const isRight = env.PLAYWRIGHT_MCP_EXTENSION_TOKEN === RIGHT;
     return Response.json({ status: isRight ? 0 : 1, stdout: "", stderr: isRight ? "" : "Extension connection timeout after 1ms.", files: [] });
@@ -137,7 +138,7 @@ async function startSetup({ home }: Home, args: string[], { answers = "4\n", env
   servers.push({ stop: () => proc.kill() });
   if (!terminal) for (const stream of [proc.stdout, proc.stderr]) void (async () => { for await (const bytes of stream as ReadableStream<Uint8Array>) more(bytes); })();
   const until = async (what: string, isThere: () => unknown, ms = 20_000) => {
-    for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (isThere()) return;
+    for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (await isThere()) return;
     throw new Error(`timed out waiting for ${what}:\n${output}`);
   };
   return {
@@ -310,11 +311,18 @@ onPosix("after another profile's token, a new one is tried however late it comes
   expect(late.tried.map(({ token }) => token)).toEqual([OTHER, RIGHT]);
 }, 90_000);
 
-onPosix("where setup can read Chrome's folder, it asks nobody", async () => {
-  const home = newHome("no"), extension = join(home.home, ".rechrome", "extension"), { version } = JSON.parse(readFileSync(join(import.meta.dir, "extension", "manifest.json"), "utf8"));
-  writeFileSync(join(home.chrome, "Profile 2", "Preferences"), JSON.stringify({ extensions: { ui: { developer_mode: true }, settings: { [EXTENSION_ID]: {
-    path: extension, last_update_time: String((Date.now() + 3600_000 + 11_644_473_600_000) * 1000), service_worker_registration_info: { version },
+/** A HOME in which the extension is loaded in the folder "Profile 2". `more`: what else Chrome has written down about it. `mode`: Developer mode. */
+function newLoadedHome(more = {}) {
+  const home = newHome("no", ["Default", "Profile 1", "Profile 2"]), { version } = JSON.parse(readFileSync(join(import.meta.dir, "extension", "manifest.json"), "utf8")) as { version: string };
+  const load = (more = {}, mode = true) => writeFileSync(join(home.chrome, "Profile 2", "Preferences"), JSON.stringify({ extensions: { ui: { developer_mode: mode }, settings: { [EXTENSION_ID]: {
+    path: join(home.home, ".rechrome", "extension"), last_update_time: String((Date.now() + 3600_000 + 11_644_473_600_000) * 1000), service_worker_registration_info: { version }, ...more,
   } } } }));
+  load(more);
+  return { ...home, version, load };
+}
+
+onPosix("where setup can read Chrome's folder, it asks nobody", async () => {
+  const home = newLoadedHome();
   const s = await startSetup(home, ["--profile", "Profile 2", "--token", RIGHT], { answers: "4\nn\n" });
   expect(await s.proc.exited).toBe(0);
   expect(s.output()).not.toContain("may not read");
@@ -322,4 +330,50 @@ onPosix("where setup can read Chrome's folder, it asks nobody", async () => {
   expect(s.addresses()).toEqual([]);
   expect(s.opened()).toEqual([]);
   expect((await registryOf(home))["Profile 2"]!.token).toBe(RIGHT);
+}, 60_000);
+
+onPosix("an account that moved to another folder is checked there, under the folder's name, and saved only after that", async () => {
+  const home = newLoadedHome(), me = "me@example.com", registry = { [me]: entry("Profile 1", home.chrome) }, folder = join(home.home, ".rechrome");
+  writeFileSync(join(home.chrome, "Local State"), JSON.stringify({ profile: { info_cache: { Default: {}, "Profile 1": {}, "Profile 2": { user_name: me } } } }));
+  await writeTokenRegistry(registry, folder);
+  const during: unknown[] = [], onOpen = async () => { during.push(await registryOf(home)); };
+  // By the token that is registered. The former folder has a newer version, and the new one its link only from its second session on.
+  const links = async () => ({ [me]: (await registryOf(home))[me]!.token === OLD ? "99.0.0" : during.length > 1 ? home.version : null });
+  const wrong = await startSetup(home, ["--profile", me, "--token", OTHER], { links, onOpen });
+  expect(await wrong.proc.exited).toBe(1);
+  expect(await registryOf(home)).toEqual(registry);
+  during.length = 0;
+
+  const s = await startSetup(home, ["--profile", me, "--token", RIGHT], { answers: "4\nn\n", links, onOpen });
+  expect(await s.proc.exited).toBe(0);
+  expect(s.output()).toContain(`${me} is registered with the folder "Profile 1". It moves to "Profile 2" once the connection works.`);
+  const moved = { [me]: { extensionId: EXTENSION_ID, token: RIGHT, profileDir: "Profile 2", userDataDir: home.chrome } }, hasWindow = process.platform === "darwin";
+  expect(s.tried).toEqual(during.map(() => ({ token: RIGHT, profile: "Profile 2", userDataDir: home.chrome })));
+  // What the daemon says about the former folder's extension is no news about this one: setup looks in a second session.
+  expect(during).toEqual(hasWindow ? [registry, moved] : [registry]);
+  expect(s.output()).not.toContain("can't tell which version");
+  expect(await registryOf(home)).toEqual(moved);
+
+  // Where nothing moves, it is the name, as in every command.
+  const again = await startSetup(home, ["--profile", me, "--token", RIGHT], { answers: "4\nn\n" });
+  expect(await again.proc.exited).toBe(0);
+  expect(again.tried.map(({ profile }) => profile)).toEqual([me]);
+  expect(again.output()).not.toContain("It moves to");
+}, 90_000);
+
+test("a move to another Chrome names both with their whole path", () => {
+  const [from, to] = [join(root, "a"), join(root, "b")];
+  expect(movingNote("me", entry("Default", from), "Default", to, "")).toBe(`me is registered with the folder "${join(from, "Default")}". It moves to "${join(to, "Default")}".`);
+});
+
+onPosix("an extension that Chrome holds back: the guide in the browser says how to release it, and setup goes on after that", async () => {
+  const home = newLoadedHome({ disable_reasons: [1 << 24] }), s = await startSetup(home, ["--profile", "Profile 2", "--token", RIGHT], { answers: "4\nn\n" });
+  await s.until("the guide", () => s.output().includes("Live setup guide: "));
+  const guide = /Live setup guide: (\S+)/.exec(s.output())![1]!;
+  const says = async () => (await (await fetch(`${guide}/status`)).json()).message as string;
+  expect(await says()).toContain("Turn Developer mode off and on again");
+  home.load({ disable_reasons: [1 << 24] }, false); // they have turned it off
+  await s.until("the other text", async () => (await says()).startsWith("Waiting for the extension."));
+  home.load({ disable_reasons: [] });
+  expect(await s.proc.exited).toBe(0);
 }, 60_000);

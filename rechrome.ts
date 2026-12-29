@@ -35,7 +35,7 @@ import type { AuditMeta } from "./audit.ts";
 import { startSignalRelay } from "./signal-relay.ts";
 import { readAdmin, updateAdmin, createGrant, grantLinks, addAdminTransport, adminHttpProblem, findGrant, grantStatus, adminBaseOf, ADMIN_EXPIRES, ADMIN_INVITE_TTL, type AdminTransport } from "./admin.ts";
 import { formatAdminBase } from "./admin-client.ts";
-import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, isRefused, isSameFolder, langOf, openAtScreen, openMacView, openWindowsView, pathState, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, tokenWait, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
+import { afterGuide, askInTerminal, buildOpenPageHtml, canReloadItself, chromePageArguments, EXTENSION_ID, extensionProgress, extensionRecords, guideNeed, hasWindow, isBehind, isEnabled, isRefused, isSameFolder, langOf, needsModeAgain, openAtScreen, openMacView, openWindowsView, pathState, renewWorker, runningVersion, setupLog, showTheWay, STATUS_PAGE, tokenWait, type ExtensionRecord, type OpenPage, type Person } from "./onboard.ts";
 import { APP_NAMES, fetchApp, fetchedApp, whyNotFetched, type AppName } from "./desktop-apps.ts";
 import { createHandover, type Handover, type HandoverOptions } from "./token-handover.ts";
 import { markEnv, packageRoot, upgrade, versionAt } from "./updates.mjs";
@@ -164,6 +164,22 @@ async function saveTokenEntry(profileEmail: string, entry: TokenEntry): Promise<
   const registry = await readTokenRegistry();
   registry[profileEmail] = entry;
   await writeTokenRegistry(registry);
+}
+
+/** Whether a profile is registered with this folder. Its account may since be signed in to in another one. */
+const isRegisteredAt = (entry: TokenEntry | undefined, profileDir: string, userDataDir: string | null): entry is TokenEntry =>
+  entry?.profileDir === profileDir && (!entry.userDataDir || !userDataDir || isSameFolder(entry.userDataDir, userDataDir));
+
+/** The folder that a profile is registered with, and another one, as to be shown: with the whole path where they are of two Chromes. */
+function bothFolders(entry: TokenEntry, profileDir: string, userDataDir: string | null): [from: string, to: string] {
+  const isElsewhere = !!entry.userDataDir && !!userDataDir && !isSameFolder(entry.userDataDir, userDataDir);
+  return isElsewhere ? [join(entry.userDataDir!, entry.profileDir), join(userDataDir!, profileDir)] : [entry.profileDir, profileDir];
+}
+
+/** Says that setup takes a registered profile to another folder. `when`: from when on. */
+export function movingNote(name: string, entry: TokenEntry, profileDir: string, userDataDir: string | null, when: string): string {
+  const [from, to] = bothFolders(entry, profileDir, userDataDir);
+  return `${name} is registered with the folder "${from}". It moves to "${to}"${when}.`;
 }
 
 const envFile = join(import.meta.dir, ".env.local");
@@ -1143,6 +1159,8 @@ export async function resolveGlobalProfile(
   registry: Record<string, TokenEntry>,
   chromeProfiles: Record<string, ChromeProfileInfo> | null,
   selector: string,
+  /** For who drives the profile: Chrome's folder (null when unknown). A selector of another folder than the registered one is then refused. */
+  drives?: { userDataDir: string | null },
 ): Promise<{ email: string; entry: TokenEntry }> {
   const value = selector.trim();
   if (!value) throw new Error("--profile requires a non-empty value");
@@ -1158,7 +1176,7 @@ export async function resolveGlobalProfile(
   }
 
   const profiles = Object.entries(chromeProfiles);
-  let match = resolveChromeProfileSelector(profiles, value);
+  let match = resolveChromeProfileSelector(profiles, value), isLoose = false;
 
   if (!match) {
     // No exact match: accept a looser one only when it is unique, and say which profile it chose.
@@ -1184,6 +1202,7 @@ export async function resolveGlobalProfile(
       return { email: key, entry: registry[key] };
     }
     match = profiles.find(([dir]) => `chrome:${dir}` === loose.id)!;
+    isLoose = true;
   }
 
   const [dir, info] = match;
@@ -1203,6 +1222,11 @@ export async function resolveGlobalProfile(
     );
   }
 
+  // The start of the account's name means the account, wherever it is registered.
+  if (drives && entry.profileDir && !isRegisteredAt(entry, dir, drives.userDataDir) && !(isLoose && email.toLowerCase().startsWith(value.toLowerCase()))) {
+    const [from, to] = bothFolders(entry, dir, drives.userDataDir);
+    throw new Error(`--profile "${value}" is the folder "${to}", but its account ${email} is registered with the folder "${from}": run \`rech setup --profile "${dir}"\` to move it.`);
+  }
   return { email, entry };
 }
 
@@ -2983,9 +3007,10 @@ export function createSetupGuide(extDistDir: string, profileDisplay: string, ask
   };
 }
 
-/** What the guide's live status says until the extension is there. */
-export const waitingForExtension = (platform: NodeJS.Platform = process.platform) =>
-  `Waiting for the extension. Load it ${platform === "win32" ? "at chrome://extensions/, as described below" : "in the previous tab"}; this page updates automatically.`;
+/** What the guide's live status says until the extension is there, and Chrome doesn't hold it back (onboard.ts). */
+export const waitingForExtension = (platform: NodeJS.Platform = process.platform, progress?: Parameters<typeof needsModeAgain>[0]) => progress && needsModeAgain(progress)
+  ? "The extension is there, but Chrome holds it back. Turn Developer mode off and on again, at the top right of chrome://extensions/; this page updates automatically."
+  : `Waiting for the extension. Load it ${platform === "win32" ? "at chrome://extensions/, as described below" : "in the previous tab"}; this page updates automatically.`;
 
 /** What the guide calls its closed part with the field for a token. */
 const TOKEN_HELP = "Token not detected or refused?";
@@ -5075,7 +5100,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
         const found = await findInstalledExtension(profileDir);
         if (!found) {
           isTokenLate(undefined);
-          guide.update("extension", waitingForExtension());
+          guide.update("extension", waitingForExtension(process.platform, extensionProgress(userDataDir, profileDir, EXTENSION_DIST_DIR)));
           await Bun.sleep(1000);
           continue;
         }
@@ -5155,24 +5180,29 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
 
   console.log(`\n○ [4/5] Verifying extension bridge for ${profileDisplay}...`);
   const probeSession = `s${randomBytes(3).toString("hex")}`;
+  // Until it is saved, the daemon finds the account's former folder under its name, or none. So the check names the folder.
+  const former = (await readTokenRegistry())[profileEmail];
+  let isRegistered = isRegisteredAt(former, profileDir, userDataDir);
+  if (former && !isRegistered) console.log(`      ${movingNote(profileEmail, former, profileDir, userDataDir, " once the connection works")}`);
+  const probeProfile = isRegistered ? profileEmail : profileDir;
   const probeIdentity = await getClientIdentity();
-  probeIdentity.profile = profileEmail;
+  probeIdentity.profile = probeProfile;
   const probeEnv: Record<string, string> = {
     PLAYWRIGHT_MCP_EXTENSION_ID: extId,
     PLAYWRIGHT_MCP_EXTENSION_TOKEN: token,
-    PLAYWRIGHT_MCP_PROFILE_DIRECTORY: profileEmail,
+    PLAYWRIGHT_MCP_PROFILE_DIRECTORY: probeProfile,
     ...(userDataDir ? { PLAYWRIGHT_MCP_USER_DATA_DIR: userDataDir } : {}),
   };
-  /** What the daemon says about the extension's link in this profile. It leaves out profiles that aren't registered yet. */
+  /** What the daemon says about the extension's link in each registered profile. */
   const extensionLinks = () => fetch(serviceUrl(url, "ping"), { headers: { Authorization: `Bearer ${management.key}` }, signal: AbortSignal.timeout(5000) })
     .then(async r => (await r.json()).extensionLinks as Record<string, string | null> | undefined).catch(() => undefined);
   let seenLink: string | null | undefined;
   /** To call while a session is open: the extension gets its link a moment later. */
   const lookAtLink = async (ms: number) => {
     seenLink = undefined;
+    if (!isRegistered) return; // it would be the link in the former folder
     for (const end = Date.now() + ms; ; await Bun.sleep(250)) {
       const links = await extensionLinks();
-      if (links && !(profileEmail in links)) return;
       if (links) seenLink = links[profileEmail] ?? null;
       if (!links || runningVersion(seenLink) || Date.now() > end) return;
     }
@@ -5238,6 +5268,7 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
   }
   guide?.update("save", "Browser connection verified! Finish the configuration prompts in the terminal.");
   await saveTokenEntry(profileEmail, { extensionId: extId, token, profileDir, userDataDir: userDataDir ?? undefined });
+  isRegistered = true;
   const existingPrefix = prefix !== "/" ? (await readListeners())?.listeners.find(l => l.host === desiredBind && l.profiles !== "*" && normalizePrefix(l.prefix) === prefix) : undefined;
   const exposurePort = opts.port ?? existingPrefix?.port ?? (prefix !== "/" ? port + 1 : port);
   // Setup runs again after updates, so it leaves the profile's other listeners alone unless it is told where to listen.
@@ -5343,6 +5374,8 @@ async function setup(opts: SetupOptions = {}): Promise<void> {
     console.log(`\n      Setting up: ${extraDisplay}`);
     const result = await getExtAndToken(extraDir, extraDisplay, extraEmail);
     if (!result) { guide?.close(); console.log("      Skipped."); continue; }
+    const extraFormer = (await readTokenRegistry())[extraEmail];
+    if (extraFormer && !isRegisteredAt(extraFormer, extraDir, userDataDir)) console.log(`      ${movingNote(extraEmail, extraFormer, extraDir, userDataDir, "")}`);
     await saveTokenEntry(extraEmail, { extensionId: result.extId, token: result.token, profileDir: extraDir, userDataDir: userDataDir ?? undefined });
     configured.add(extraDir);
     guide?.update("bridge", "Token registered. Run setup for this profile to verify its browser connection.");
@@ -5825,7 +5858,7 @@ async function computerWhy(address = "https://example.com/", profiles?: string[]
   if (profiles && profiles.length > 1) throw new Error("rech computer why takes one --profile");
   if (!hasComputers()) { console.log("Every new session opens on this computer: there are no others."); return; }
   const extras = url ? parseUrl(url) : undefined, selector = profiles?.[0] ?? (process.env.RECHROME_PROFILE?.trim() || undefined);
-  const profile = selector ? (await resolveGlobalProfile(await readTokenRegistry(), await readChromeProfileCache(), selector)).email : resolveEffectiveProfile(extras?.profileDirectory);
+  const profile = selector ? (await resolveGlobalProfile(await readTokenRegistry(), await readChromeProfileCache(), selector, { userDataDir: await findChromeUserDataDir() })).email : resolveEffectiveProfile(extras?.profileDirectory);
   const { key, label } = await getClientIdentity(), { extensionId, extensionToken, userDataDir, loadExtension } = extras ?? {};
   const env = await getClientEnv({ extensionId, extensionToken, profileDirectory: profile, userDataDir, loadExtension });
   const on = process.env.RECH_ON?.trim() || url && rechromeUrlSource === "environment" ? chosenComputer(undefined) : undefined;
@@ -7057,7 +7090,7 @@ export async function runRechromeCli(args = process.argv.slice(2)) {
       try {
         const registry = await readTokenRegistry();
         const cache = await readChromeProfileCache();
-        const resolved = await resolveGlobalProfile(registry, cache, profileSelector);
+        const resolved = await resolveGlobalProfile(registry, cache, profileSelector, { userDataDir: await findChromeUserDataDir() });
         // Use the registry key (email, or the managed profile name) as the profile identity:
         // the daemon already resolves email/name → profile dir for the default URL-param path,
         // so this keeps `--profile <email>` on the SAME session as the default path and only

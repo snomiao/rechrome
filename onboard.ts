@@ -54,6 +54,8 @@ export type ExtensionProgress = {
   path?: string;
   isOurs: boolean;
   enabled: boolean;
+  /** Chrome has turned it off itself, for want of Developer mode (UNSUPPORTED). */
+  isHeldBack?: boolean;
   /** In milliseconds. NaN when Chrome doesn't say. */
   loadedAt: number;
   /** The version that Chrome runs, by its own record. After a new load that can be wrong for a while. */
@@ -68,6 +70,13 @@ export function extensionRecords(folder: string, { preferences, secure } = chrom
 export function isEnabled({ state, disable_reasons: reasons }: ExtensionRecord): boolean {
   return state !== 0 && !(Array.isArray(reasons) ? reasons.length : reasons);
 }
+
+/**
+ * Chrome's reason for an unpacked extension that it turned off because Developer mode was off. After it has reset its protected
+ * settings, that stays although the mode is on: then the extension's own switch does nothing, and only Developer mode's does.
+ */
+const UNSUPPORTED = 1 << 24;
+export const isHeldBack = ({ disable_reasons: reasons }: ExtensionRecord): boolean => [reasons ?? 0].flat().some(reason => !!(reason & UNSUPPORTED));
 
 /** Whether both lead to the same folder. Windows doesn't care about case, and Chrome writes it as it was given. */
 // "native", because only that knows the short names of Windows (RUNNER~1).
@@ -86,6 +95,7 @@ export function extensionProgress(userDataDir: string, profileDir: string, wante
     path,
     isOurs: !!path && isSameFolder(path, wantedPath),
     enabled: !!path && isEnabled(record!),
+    isHeldBack: !!path && isHeldBack(record!),
     loadedAt: Number(record?.last_update_time) / 1000 - 11_644_473_600_000,
     worker: record?.service_worker_registration_info?.version,
   };
@@ -116,7 +126,7 @@ export function guideNeed({ progress, isOld, wanted, hasSomebody, platform = pro
 
 // ---------- the next step ----------
 
-export type Step = "openPage" | "developerMode" | "drag" | "otherFolder" | "switchOn" | "dragAgain" | "token" | "statusPage" | "allow" | "done" | "cannotSee";
+export type Step = "openPage" | "developerMode" | "drag" | "otherFolder" | "switchOn" | "developerModeAgain" | "dragAgain" | "token" | "statusPage" | "allow" | "done" | "cannotSee";
 export type Facts = ExtensionProgress & {
   /** The Extensions page was opened, or the person was told how. */
   isPageOpen: boolean;
@@ -132,11 +142,19 @@ export type Facts = ExtensionProgress & {
   isBlocked?: boolean;
 };
 
+/**
+ * Whether Developer mode has to go off and on again. Not while it is seen as off: then the person only has to turn it on, be it
+ * that they have just turned it off, as they were told.
+ */
+export const needsModeAgain = ({ isOurs, isHeldBack, devMode, saysItIsOn }: Pick<Facts, "isOurs" | "isHeldBack" | "devMode" | "saysItIsOn">): boolean =>
+  isOurs && !!isHeldBack && (devMode !== false || !!saysItIsOn);
+
 export function nextStep(facts: Facts): Step {
   if (facts.isReadable && facts.isOurs && facts.enabled && !facts.isOld) return facts.hasToken !== false ? "done" : facts.isBlocked ? "allow" : facts.isTokenLate ? "statusPage" : "token";
   if (facts.isBlocked && facts.hasToken) return "done";
   if (!facts.isPageOpen) return "openPage";
   if (!facts.isReadable) return "cannotSee";
+  if (needsModeAgain(facts)) return "developerModeAgain";
   if (facts.devMode === false && !facts.saysItIsOn) return "developerMode";
   if (!facts.path) return "drag";
   if (!facts.isOurs) return "otherFolder";
@@ -174,6 +192,7 @@ export const ONBOARD_TEXT = {
     drag: "2. Drag the folder below onto that page",
     dragAgain: "2. Drag the folder below onto that page once more: Chrome still runs the old version",
     switchOn: "2. The extension is there, but switched off. Switch it on, on that page",
+    developerModeAgain: "2. The extension is there, but Chrome holds it back. Turn Developer mode off and on again, at the top right",
     otherFolder: (path: string) => `2. Drag the folder below onto that page too. Chrome uses another one: ${path}`,
     dragHere: "Hold here, drag it onto the Extensions page, and let go",
     openPage: "Extensions page", copyPath: "Copy path", isOn: "It is on",
@@ -204,6 +223,7 @@ export const ONBOARD_TEXT = {
     drag: "2. 把下面的文件夹拖进扩展页",
     dragAgain: "2. 把下面的文件夹再拖进扩展页一次：Chrome 还在用旧版",
     switchOn: "2. 扩展已加载，但被关闭了。请在扩展页打开它的开关",
+    developerModeAgain: "2. 扩展已加载，但被 Chrome 停用了。请把右上角的「开发者模式」关闭，再重新打开",
     otherFolder: (path: string) => `2. 把下面的文件夹也拖进扩展页。Chrome 用的是另一个：${path}`,
     dragHere: "按住这里，拖到扩展页里松开",
     openPage: "打开扩展页", copyPath: "复制路径", isOn: "已经打开了",
@@ -234,6 +254,7 @@ export const ONBOARD_TEXT = {
     drag: "2. 下のフォルダーを拡張機能ページにドラッグする",
     dragAgain: "2. 下のフォルダーをもう一度ドラッグする：Chrome はまだ古いバージョンを使っています",
     switchOn: "2. 拡張機能はありますが、オフになっています。拡張機能ページでオンにする",
+    developerModeAgain: "2. 拡張機能はありますが、Chrome が止めています。右上の「デベロッパー モード」をオフにして、もう一度オンにする",
     otherFolder: (path: string) => `2. 下のフォルダーも拡張機能ページにドラッグする。Chrome は別のフォルダーを使っています：${path}`,
     dragHere: "ここを押したまま、拡張機能ページまでドラッグして離す",
     openPage: "拡張機能を開く", copyPath: "パスをコピー", isOn: "オンにした",
@@ -645,12 +666,12 @@ export async function runOnboarding(o: Onboarding): Promise<OnboardResult> {
     const ownPage = step === "statusPage" ? o.statusPage : allowPage;
     // Nothing else tells what comes after this: no step gets ticked.
     const withAllow = (what: string) => isUnseen ? `${what}\n${text.thenAllow}` : what;
-    const load = step === "otherFolder" ? text.otherFolder(shortPath(seen.path!)) : text[step === "switchOn" || step === "dragAgain" ? step : o.again ? "dragAgain" : "drag"];
+    const load = step === "otherFolder" ? text.otherFolder(shortPath(seen.path!)) : text[step === "switchOn" || step === "developerModeAgain" || step === "dragAgain" ? step : o.again ? "dragAgain" : "drag"];
     const note = isDone ? { text: text.done, kind: "good" as const }
       : isWaiting ? { text: text[step === "allow" ? "allowOpens" : step as "token" | "statusPage"], kind: "info" as const }
       : hasCopied ? { text: withAllow(text.copied), kind: "info" as const }
       : pageProblem ? { text: withAllow(text[pageProblem]), kind: "bad" as const }
-      : nothingCame ? { text: text[nothingCame], kind: "bad" as const }
+      : nothingCame && step !== "developerModeAgain" ? { text: text[nothingCame], kind: "bad" as const }
       : { text: step === "openPage" ? text.opening : step === "cannotSee" ? text[isUnseen ? "allow" : "cannotSee"] : o.optional ? `${text.waiting}\n${text.optional}` : text.waiting, kind: "info" as const };
     const state: WindowState = {
       beat: ++beat, lang, title: text.title, profile: text.profile(o.profile),

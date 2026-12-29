@@ -99,6 +99,11 @@ test("on Windows, the guide doesn't speak of a tab that Chrome doesn't open ther
   expect(html).not.toContain("Ctrl+Shift+Tab");
   expect(waitingForExtension("win32")).toBe("Waiting for the extension. Load it at chrome://extensions/, as described below; this page updates automatically.");
   expect(waitingForExtension("darwin")).toContain("in the previous tab");
+  for (const platform of ["win32", "darwin", "linux"] as const) {
+    const held = { isOurs: true, isHeldBack: true, devMode: true }, says = (progress: Partial<typeof held> | { devMode: undefined }) => waitingForExtension(platform, { ...held, ...progress });
+    for (const progress of [held, { devMode: undefined }]) expect(says(progress)).toContain("Turn Developer mode off and on again");
+    for (const progress of [{ devMode: false }, { isOurs: false }, { isHeldBack: false }]) expect(says(progress)).toBe(waitingForExtension(platform));
+  }
   expect(html).toContain("Open a new tab, type <code>chrome://extensions/</code>");
   expect(buildSetupHtml("/ext", "Test", undefined, "linux")).toContain("Ctrl+Shift+Tab");
 });
