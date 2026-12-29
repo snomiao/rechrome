@@ -1023,19 +1023,45 @@ export function parseScanResult(text: string): { values: string[]; failedFrames:
   return { values: value.values.filter((v: unknown): v is string => typeof v === "string" && v.length > 0), failedFrames: value.failedFrames };
 }
 
-/** Replace inline snapshot sections when they could not be checked for password values. */
-export function withholdSnapshots(text: string, reason: string): string {
-  return text.replace(/### Snapshot\n[\s\S]*?(?=\n### |$)/g, `### Snapshot\n[rech] snapshot withheld: ${reason}. Retry the command.`);
+/**
+ * Replace inline snapshot sections when they could not be checked for password values: `### Snapshot`, `### Snapshot r3`
+ * and `### Snapshot changes since r2`. `everything`: the answer is nothing but what is on the page (showsPage).
+ */
+export function withholdSnapshots(text: string, reason: string, everything = false): string {
+  const instead = `[rech] snapshot withheld: ${reason}. Retry the command.`;
+  if (everything) return !text.trim() ? text : text.trimStart().startsWith("{") ? `${JSON.stringify({ isError: true, error: instead }, null, 2)}\n` : `${instead}\n`;
+  return text.replace(/^(### Snapshot\b[^\n]*)\n[\s\S]*?(?=\n### |(?![\s\S]))/gm, `$1\n${instead}`);
 }
 
 /** True when a command's output carries a snapshot (inline or as a saved file). */
 export const hasSnapshot = (text: string) => /### Snapshot|\.ya?ml\b/.test(text);
 
+/** Commands that print what a snapshot has, but without its heading: `find` always, `snapshot` with --raw or --json, `recording-stop` as code. */
+export const showsPage = (command: string | undefined) => command === "find" || command === "snapshot" || command === "recording-stop";
+
 /**
  * Fallback for when the live scan misses (the page moved on, the scan failed): blank the value
  * of any snapshot textbox whose accessible name reads like a password field.
  */
-const PASSWORD_LINE = /^(\s*-\s*textbox\s+"[^"\n]*(?:password|passwd|passcode|\bpin\b|パスワード|暗証)[^"\n]*"[^\n:]*):[ \t]+\S.*$/gim;
+const PASSWORD_LINE = /^((?:[+-] )?\s*-\s*textbox\s+"[^"\n]*(?:password|passwd|passcode|\bpin\b|パスワード|暗証)[^"\n]*"[^\n:]*):[ \t]+\S.*$/gim;
 export function maskPasswordLines(text: string): string {
-  return text.replace(PASSWORD_LINE, `$1: ${SECRET_MASK}`);
+  return maskFormerValues(text.replace(PASSWORD_LINE, `$1: ${SECRET_MASK}`));
+}
+
+/**
+ * `### Snapshot changes since r2` also has what fields held before, and the scan only knows what they hold now. The snapshot
+ * before it may have been withheld, or taken by a command of rech's own. So what a field has lost isn't shown.
+ */
+function maskFormerValues(text: string): string {
+  return text.replace(/^### Snapshot changes since [^\n]*\n[\s\S]*?(?=\n### |(?![\s\S]))/gm, section => {
+    let field = Infinity; // how far the field is indented that the line is in
+    return section.split("\n").map(line => {
+      const [, removed, indent, role] = /^(?:(- )|[+ ] )( *)- ['"]?(\/?\w*)/.exec(line) ?? [];
+      if (indent === undefined) return line;
+      if (indent.length <= field) field = /^(textbox|searchbox|combobox|spinbutton)$/.test(role!) ? indent.length : Infinity;
+      if (!removed || field === Infinity) return line;
+      const head = /^- +- (?:\w+(?: "(?:[^"\\]|\\.)*")?(?: \[[^\]\n]*\])*)/.exec(line)?.[0] ?? `- ${indent}- ${role}`;
+      return line === head || line === `${head}:` ? line : `${head}: ${SECRET_MASK}`;
+    }).join("\n");
+  });
 }

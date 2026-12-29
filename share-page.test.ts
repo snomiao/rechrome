@@ -165,6 +165,13 @@ test("output: page, snapshot (inline or a file), tabs, screenshot and errors", (
   ]);
   expect(P.parseRefs(snap.snapshot!).map(r => r.ref)).toEqual(["e1", "e2", "e5"]);
   expect(P.parseOutput(TABS).tabs).toEqual([{ index: 0, current: true, title: "Example Domain", url: "https://example.com/" }, { index: 1, current: false, title: "", url: "about:blank" }, { index: 2, current: false, title: "Foo (bar)", url: "https://en.wikipedia.org/wiki/Foo_(bar)" }]);
+  // Since Playwright 1.67: numbered, with what has changed; and notes behind a tab.
+  const numbered = CLICK.replace("### Snapshot\n", "### Snapshot r3\n").replace(".yml)", ".yml): full page snapshot with all refs, 9 lines") + "### Snapshot changes since r2\n```diff\n+ - button [ref=e9]\n```\n";
+  expect(P.parseOutput(numbered)).toEqual(P.parseOutput(CLICK));
+  expect(P.resultText(numbered, "")).toBe(P.resultText(CLICK, ""));
+  expect(P.parseOutput(SNAPSHOT.replace("### Snapshot\n", "### Snapshot r12\n"))).toEqual(snap);
+  expect(P.parseTabs("- 0: [A](https://a.test/x_(y)) [crashed]\n- 1: (current) [B](https://b.test/) [isolatedContext: two]")).toEqual([
+    { index: 0, current: false, title: "A", url: "https://a.test/x_(y)" }, { index: 1, current: true, title: "B", url: "https://b.test/" }]);
   expect(P.parseOutput(SHOT)).toEqual({ screenshotFile: ".playwright-cli/page-2026-12-04T18-10-26-108Z.png" });
   expect(P.parseOutput(ERROR).error).toBe("Ref e99 not found in the current page snapshot. Try capturing new snapshot.");
   expect(P.parseOutput("Browser 'x' closed\n")).toEqual({});

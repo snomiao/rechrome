@@ -20,22 +20,25 @@ export function sessionArgs(argv: readonly string[]) {
 // Options, read as the CLI's own parser reads them (minimist.ts in the fork's cli-client). These take no
 // value: `booleanOptions` in its help.json and program.ts, and rech's own `close --keep-tabs`, `--fg` and `--bg`.
 // editor-input.test.ts compares the list with the CLI's.
-export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["headed", "persistent", "submit", "boxes", "clear", "full-page", "httpOnly", "secure", "static",
-  "with-deps", "dry-run", "list", "force", "only-shell", "no-shell", "annotate", "kill", "hide", "all", "help", "json", "raw", "version", "keep-tabs",
+export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set(["headed", "mobile", "persistent", "no-tab-group", "close-tabs", "submit", "boxes", "all", "clear", "full-page", "hires", "omit-background", "httpOnly",
+  "secure", "static", "global", "with-deps", "dry-run", "list", "force", "only-shell", "no-shell", "cursor", "annotate", "kill", "hide", "help", "json", "raw", "version", "keep-tabs",
   "fg", "foreground", "bg", "background"]);
+
+/** `-100` and `-.5` are words: the CLI's short options are letters. */
+const isOption = (word: string) => /^(?:-[A-Za-z]|--.)/.test(word);
 
 /** Whether the CLI takes `next` for the value of `option`. */
 function takesNext(option: string, next: string | undefined): boolean {
-  if (!option.startsWith("-") || option === "-" || option === "--" || option.includes("=") || /^--no-./.test(option)) return false;
+  if (!isOption(option) || option.includes("=") || /^--no-./.test(option)) return false;
   if (next === undefined || next === "--" || /^--?[^-]/.test(next)) return false;
-  return option.startsWith("--") && BOOLEAN_OPTIONS.has(option.slice(2)) ? next === "true" || next === "false" : true;
+  return option === "-g" || option.startsWith("--") && BOOLEAN_OPTIONS.has(option.slice(2)) ? next === "true" || next === "false" : true;
 }
 
 /** The first word at or after `from` that is neither an option nor an option's value. -1 without one. */
 function wordIndex(argv: readonly string[], from: number): number {
   for (let i = from; i < argv.length; i++) {
     if (argv[i] === "--") return i + 1 < argv.length ? i + 1 : -1;
-    if (!argv[i]!.startsWith("-") || argv[i] === "-") return i;
+    if (!isOption(argv[i]!)) return i;
     if (takesNext(argv[i]!, argv[i + 1])) i++;
   }
   return -1;
@@ -72,7 +75,7 @@ export function unreadableSession(argv: readonly string[]): boolean {
 const GLOBAL_OPTIONS = { raw: false, json: false };
 const TAB_OPTIONS = { ...GLOBAL_OPTIONS, fg: false, foreground: false, bg: false, background: false };
 const MOVES: Record<string, Record<string, boolean>> = {
-  open: { ...TAB_OPTIONS, headed: false, persistent: false, browser: true, config: true, profile: true, wait: true, timeout: true },
+  open: { ...TAB_OPTIONS, headed: false, mobile: false, persistent: false, browser: true, device: true, "idle-timeout": true, config: true, profile: true, wait: true, timeout: true },
   goto: { ...TAB_OPTIONS, wait: true, timeout: true },
   "tab-new": TAB_OPTIONS, "tab-select": TAB_OPTIONS, tabs: GLOBAL_OPTIONS, focus: GLOBAL_OPTIONS,
   close: { ...GLOBAL_OPTIONS, "keep-tabs": false },
@@ -131,7 +134,7 @@ export function withoutOpenOptions(argv: readonly string[]): { args: string[]; d
   const args: string[] = [], dropped: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--") { args.push(...argv.slice(i)); break; }
-    const name = /^--(?:no-)?(browser|config|profile|headed|persistent)(?:=|$)/.exec(argv[i]!)?.[1];
+    const name = /^--(?:no-)?(browser|config|device|profile|headed|idle-timeout|mobile|persistent)(?:=|$)/.exec(argv[i]!)?.[1];
     if (name) dropped.push(`--${name}`);
     else args.push(argv[i]!);
     if (takesNext(argv[i]!, argv[i + 1])) { i++; if (!name) args.push(argv[i]!); }
@@ -235,7 +238,7 @@ export function scopedWire(args: readonly string[], own?: {booleans?: string[]; 
 const POINTER = new Set(["mousewheel", "mousemove"]);
 const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 /**
- * `mousewheel <dx> <dy>` and `mousemove <x> <y>` as the CLI takes them: it reads a number below 0 as an option unless a `--`
+ * `mousewheel <dx> <dy>` and `mousemove <x> <y>` as the CLI takes them: before Playwright 1.67, it read a number below 0 as an option unless a `--`
  * stands in front. Undefined for any other command, and unless there are exactly two numbers. `output`: `--raw` and `--json`
  * may be there too, also in front of the command; links to only some profiles don't take them.
  */

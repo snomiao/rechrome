@@ -198,7 +198,7 @@ function sections(text: string): Map<string, string> {
 }
 
 // The title as printed, brackets and all: everything up to the last "](".
-const TAB = /^- (\d+): (\(current\) )?\[(.*)\]\((.*)\)\s*$/;
+const TAB = /^- (\d+): (\(current\) )?\[(.*)\]\((.*?)\)(?: \[crashed\])?(?: \[isolatedContext: .*\])?\s*$/;
 export function parseTabs(block: string): Tab[] {
   const tabs: Tab[] = [];
   for (const line of block.split("\n")) {
@@ -218,7 +218,7 @@ export function parseOutput(stdout: string): Output {
   }
   const tabsBlock = s.get("Open tabs") ?? (s.has("Result") && TAB.test((s.get("Result") ?? "").trim().split("\n")[0] ?? "") ? s.get("Result") : undefined);
   if (tabsBlock !== undefined) out.tabs = parseTabs(tabsBlock);
-  const snap = s.get("Snapshot");
+  const snap = [...s].find(([name]) => /^Snapshot( r\d+)?$/.test(name))?.[1]; // the number since Playwright 1.67
   if (snap !== undefined) {
     const inline = /```ya?ml\n([\s\S]*?)```/.exec(snap);
     if (inline) out.snapshot = inline[1]!.replace(/\n$/, "");

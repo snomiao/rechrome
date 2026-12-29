@@ -82,6 +82,14 @@ test("no typed text or secret in an address is shown for a command word", () => 
   expect(shown("--token=SECRET").args).toEqual(["--token=[typed: 6 chars]"]);
   expect(shown("--raw","tab-list").args).toEqual(["tab-list","--raw"]);
 });
+test("a number below 0 is a word, not an option", () => {
+  expect(operandIndex(["mousewheel","-100","0"])).toBe(1);
+  expect(operandIndex(["mousewheel","--raw","-.5"])).toBe(2);
+  expect(commandFirst(["-1","close"])).toEqual(["-1","close"]);
+  expect(commandWordFirst(["-g","snapshot"])).toEqual(["snapshot","-g"]);
+  expect(commandFirst(["--mobile","open","https://a.test"])).toEqual(["open","--mobile","https://a.test"]);
+  expect(withoutOpenOptions(["open","--device","iPhone 15","--mobile","--idle-timeout=5","https://a.test"])).toEqual({ args: ["open","https://a.test"], dropped: ["--device","--mobile","--idle-timeout"] });
+});
 test("the lists match the CLI's own", async () => {
   const help = Bun.file(new URL("vendor/playwright-cli/node_modules/playwright-core/lib/tools/cli-client/help.json", import.meta.url));
   if (!await help.exists()) return; // not unpacked: `bun install` does it

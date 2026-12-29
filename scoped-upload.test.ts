@@ -89,12 +89,13 @@ for (const failure of [false, true]) test(`private byte staging, origin audit an
 });
 
 test('auto mode falls back to the page\'s file input when no chooser is open; modes run their script', async () => {
+  let none = '### Error\nupload requires an open file chooser.'; // since Playwright 1.67
   const calls: string[][] = [];
   const scripts: string[] = [];
   const run = async (args: string[]) => {
     calls.push(args);
     if (args[0] === 'tab-list') return tabs;
-    if (args[0] === 'upload') return { status: 0, stdout: '### Error\nError: No file chooser visible', stderr: '' };
+    if (args[0] === 'upload') return { status: 1, stdout: none, stderr: '' };
     scripts.push(await readFile(args[2], 'utf8'));
     return { status: 0, stdout: `### Ran Playwright code\n\`\`\`js\nawait (${scripts.at(-1)})(page);\n\`\`\`\n### Result\n"done"`, stderr: '' };
   };
@@ -105,9 +106,12 @@ test('auto mode falls back to the page\'s file input when no chooser is open; mo
   // The echoed script (it can embed the file as base64) and the private dir never reach the client.
   expect(auto.stdout).not.toContain('Ran Playwright code');
   expect(auto.stdout).not.toContain('rech-upload-');
+  // Sessions from before it say this.
+  none = '### Error\nError: The tool "browser_file_upload" can only be used when there is related modal state present.';
+  expect((await receiveUpload({ policy: {}, payload, args: ['upload'], audit: () => {}, run })).status).toBe(0);
   const dropped = await receiveUpload({ policy: {}, payload: { ...payload, mode: 'drop', target: 'e7' }, args: ['upload'], audit: () => {}, run });
   expect(dropped.status).toBe(0);
-  expect(scripts[1]).toContain('aria-ref=e7');
+  expect(scripts[2]).toContain('aria-ref=e7');
   expect(dropped.stdout).not.toContain(payload.data);
   // into/drop need a target; chooser/auto take none.
   for (const bad of [{ ...payload, mode: 'into' }, { ...payload, mode: 'drop' }, { ...payload, mode: 'chooser', target: 'e1' }, { ...payload, mode: 'eval' }])

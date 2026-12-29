@@ -15,7 +15,7 @@ import { createConnection } from "node:net";
 import { isRechromeApp, launchdJob, windowsSessionWarning } from "./daemon-manager.ts";
 import { createHash, randomBytes, X509Certificate } from "crypto";
 import { mkdirSync, mkdtempSync, lstatSync, statSync, chmodSync, unlinkSync, rmSync, accessSync, readdirSync, realpathSync, existsSync, readFileSync, renameSync, constants as fsConstants } from "fs";
-import { basename, join, resolve, relative, isAbsolute, sep } from "path";
+import { dirname, basename, join, resolve, relative, isAbsolute, sep } from "path";
 import { createRequire } from "node:module";
 import { tmpdir, hostname } from "os";
 import {
@@ -57,7 +57,7 @@ import {
   makeComputerInvite,
 } from "./rechrome.ts";
 import { handleManageApi, canManage, type ManageCtx } from "./manage-api.ts";
-import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, ownFilesOf, takeDownloaded, keptInSession, type DownloadedFile, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, withholdSnapshots } from "./fill-secret.ts";
+import { sessionSocketCandidates, daemonSessionSockets, daemonSessionNames, ownFilesOf, takeDownloaded, keptInSession, type DownloadedFile, socketRequest, UnansweredError, SecretMasker, runCodeOnSession, parseReadCookieWire, readCookieOnSession, parseReadStorageWire, readStorageOnSession, parseReadSecretWire, readSecretOnSession, parseReadHeadersWire, readHeadersOnSession, readHeadersEvidence, parseFillSecretWire, fillSecretOnSession, passwordValuesOnSession, hasSnapshot, maskPasswordLines, showsPage, withholdSnapshots } from "./fill-secret.ts";
 import { parseNetworkWire, networkOnSession } from "./network.ts";
 import { parseRecordArgs, buildCaptureChunkCode, resolveFfmpeg, resolveFormat, recordSink, Recording, freeName, withFormatExt, RECORD_CHUNK_MS, RECORD_MAX_SECONDS, type CaptureChunk, type RecordingSummary } from "./record.ts";
 import { installedCopy, level as updateLevel, packageRoot, versionAt, watch as watchUpdates } from "./updates.mjs";
@@ -381,6 +381,8 @@ export function playwrightCliEnv(
     chmodSync(dir, 0o700);
     env.PLAYWRIGHT_SOCKETS_DIR = dir;
   }
+  // The name of it since Playwright 1.67. Without it, that would also put them into XDG_RUNTIME_DIR, where nobody here looks.
+  env.PWTEST_SOCKETS_DIR = runtime.platform === "win32" ? env.PLAYWRIGHT_SOCKETS_DIR : dirname(tmpSocketRoot(env));
   return env;
 }
 
@@ -398,7 +400,15 @@ export function tmpSocketRoot(env = playwrightCliEnv()): string {
  */
 export function liveRechSessions(root = tmpSocketRoot(), opts: { platform?: string; env?: Record<string, string | undefined> } = {}): Set<string> {
   const names: string[] = [];
-  try { for (const f of readdirSync(root)) { const s = sessionOfSocket(f); if (s) names.push(s); } } catch {}
+  let hashed: Set<string> | undefined; // a name that is too long for the address of a socket
+  try {
+    for (const f of readdirSync(root)) {
+      const s = sessionOfSocket(f);
+      if (s) names.push(s);
+      if (/^[0-9a-f]{16}\.sock$/.test(f)) (hashed ??= new Set()).add(join(root, f));
+    }
+  } catch {}
+  if (hashed) names.push(...daemonSessionNames(opts.env).filter(name => daemonSessionSockets(name, opts.env).some(path => hashed.has(path))));
   if ((opts.platform ?? process.platform) === "win32") names.push(...daemonSessionNames(opts.env));
   return new Set(names.filter(isRechSession));
 }
@@ -2428,7 +2438,8 @@ export async function serve() {
       // returned or left on disk; the label-based pass catches what the scan misses.
       // Fails closed: a snapshot that can't be fully checked is withheld, not passed through.
       const rawOutput = `${stdout}\n${stderr}`; // artifact paths come from the unmasked text
-      const snapshotOut = hasSnapshot(rawOutput);
+      const onlyPage = status === 0 && showsPage(commandWordFirst(filteredArgs)[0]) && !prints && !/^### Snapshot/m.test(rawOutput);
+      const snapshotOut = onlyPage || hasSnapshot(rawOutput);
       let withheld = "";
       if (snapshotOut) {
         try {
@@ -2442,7 +2453,7 @@ export async function serve() {
       }
       stdout = maskPasswordLines(secretMasker.mask(stdout));
       stderr = maskPasswordLines(secretMasker.mask(stderr));
-      if (withheld) { stdout = withholdSnapshots(stdout, withheld); stderr = withholdSnapshots(stderr, withheld); }
+      if (withheld) { stdout = withholdSnapshots(stdout, withheld, onlyPage); stderr = withholdSnapshots(stderr, withheld); }
       // Judged by what the CLI itself said, before the text is changed below.
       const relayAlive = !!closedTabs?.total || provesRelayAlive({ stdout, stderr });
       if (isOpenCmd && status !== 0 && /Extension connection timeout/i.test(rawOutput)) unansweredOpens.set(namespacedSession, Date.now());

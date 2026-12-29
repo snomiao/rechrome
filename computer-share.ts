@@ -33,7 +33,7 @@ export const COMPUTER_COMMANDS: Readonly<Record<string, readonly string[]>> = {
 /** rech's own. The daemon carries them out, and editor-input.ts knows their options. */
 export const COMPUTER_OWN_COMMANDS: ReadonlySet<string> = new Set(["focus", "paste", "record", "upload", "fill-secret", "read-secret", "read-storage", "read-cookie", "read-headers", "network"]);
 
-const FILES = "it reads or writes files of that computer", OTHERS = "it reaches past the browser profile", THERE = "it only makes sense at that computer";
+const FILES = "it reads or writes files of that computer", OTHERS = "it reaches past the browser profile", THERE = "it only makes sense at that computer", NEW = "rechrome doesn't pass it on yet";
 /** The CLI's other commands, and why not. */
 export const COMPUTER_REFUSED: Readonly<Record<string, string>> = {
   "run-code": "it can run any program there. If that is what you want, make the invite there with --run-code",
@@ -43,10 +43,18 @@ export const COMPUTER_REFUSED: Readonly<Record<string, string>> = {
   attach: OTHERS, "delete-data": OTHERS, list: OTHERS, "close-all": OTHERS, "kill-all": OTHERS, "config-print": OTHERS,
   install: OTHERS, "install-browser": OTHERS, audio: OTHERS,
   show: THERE, tray: THERE, "pause-at": THERE, resume: THERE, "step-over": THERE,
+  // Records what the person at that computer does, passwords too.
+  "recording-start": THERE, "recording-stop": THERE, "video-show-actions": THERE, "video-hide-actions": THERE,
+  // Came with Playwright 1.67.
+  find: NEW, "webmcp-list": NEW, "webmcp-call": NEW,
+  ...Object.fromEntries(["color-scheme", "reduced-motion", "forced-colors", "contrast", "media"].flatMap(m => [[`set-${m}`, NEW], [`clear-${m}`, NEW]])),
 };
 /** Options of allowed commands that are refused. */
 export const COMPUTER_REFUSED_OPTIONS: Readonly<Record<string, readonly string[]>> = {
-  open: ["browser", "config", "persistent", "profile"], // another browser, or files of this computer
+  open: ["browser", "config", "persistent", "profile", "device", "mobile", "idle-timeout"], // another browser, or files of this computer; the last three came with Playwright 1.67, like those below
+  detach: ["close-tabs"], eval: ["format"], console: ["all"], requests: ["all"], screenshot: ["type", "hires", "omit-background"], "cookie-delete": ["domain", "path"],
+  "tab-new": ["isolated-context"], // tabs outside of the profile
+  route: ["resource-type", "abort", "body-file", "allow-origin", "upstream"], // body-file is a file of that computer
   drop: ["path"], // a file of this computer; `rech upload --drop` sends one of the other's
 };
 

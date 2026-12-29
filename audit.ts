@@ -82,7 +82,7 @@ export type NewAuditEntry = Omit<AuditEntry, "id" | "t"> & { t?: number };
 
 /** Commands whose positional at this index (and after it) is text typed into a page or the browser's storage. */
 const TYPED_AT: Record<string, number> = {
-  fill: 2, type: 1, "cookie-set": 2, "localstorage-set": 2, "sessionstorage-set": 2, "dialog-accept": 1, "keyboard-type": 1, "insert-text": 1,
+  fill: 2, type: 1, "cookie-set": 2, "localstorage-set": 2, "sessionstorage-set": 2, "dialog-accept": 1, "keyboard-type": 1, "insert-text": 1, find: 1,
 };
 /** Options whose values are kept (names, hosts, numbers, file names); every other option's value is masked. */
 const SAFE_OPTIONS = new Set([
@@ -102,7 +102,9 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set(`
   localstorage-get localstorage-set localstorage-delete localstorage-clear sessionstorage-list sessionstorage-get sessionstorage-set
   sessionstorage-delete sessionstorage-clear requests request request-headers request-body response-headers response-body route route-list
   unroute network-state-set config-print install install-browser tracing-start tracing-stop video-start video-stop video-chapter show pause-at
-  resume step-over generate-locator highlight list close-all kill-all tray keyboard-type insert-text tabs
+  resume step-over generate-locator find set-color-scheme set-reduced-motion set-forced-colors set-contrast set-media clear-color-scheme
+  clear-reduced-motion clear-forced-colors clear-contrast clear-media recording-start recording-stop video-show-actions video-hide-actions
+  webmcp-list webmcp-call highlight list close-all kill-all tray keyboard-type insert-text tabs
   ${[...SECRET_COMMANDS].join(" ")} paste record audio network status session help version`.split(/\s+/).filter(Boolean));
 
 const typed = (value: string) => `[typed: ${[...value].length} chars]`;

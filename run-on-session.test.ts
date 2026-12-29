@@ -210,6 +210,23 @@ test("a daemon answers for an open session without starting the CLI: result, fai
   expect(shown.stdout).not.toContain("hunter2");
   // The scan only reads: it doesn't wait for the page to settle.
   expect(lane.sent.map(p => [p.args._[0], p.wait])).toEqual([["snapshot", undefined], ["run-code", "none"]]);
+  // Also where the page comes without a snapshot's heading; and nothing comes when the fields can't be read.
+  const withFields = lane.answer;
+  const line = '- textbox "Word" [ref=e1]: hunter3-secret';
+  let values: string[] | undefined = ["hunter3-secret"];
+  lane.answer = ({ args, json }) => args._[0] === "run-code" ? values ? text(JSON.stringify({ result: JSON.stringify({ values, failedFrames: 0 }) })) : text("### Error\nno", true)
+    : text(args._[0] === "find" ? `### Result\nFound 1 match for "Word":\n\n${line}` : json ? JSON.stringify({ snapshot: line }) : line);
+  for (const fails of [false, true]) {
+    if (fails) values = undefined;
+    for (const args of [["find", "Word"], ["--raw", "snapshot"], ["snapshot", "--json"]]) {
+      const answer = await run("-s=x", ...args);
+      expect([args, answer.stdout.includes("hunter3"), answer.stdout.includes("withheld"), answer.stdout.includes("Word")]).toEqual([args, false, fails, !fails]);
+    }
+  }
+  // Why a command failed is always said.
+  lane.answer = ({ args }) => args._[0] === "run-code" ? text("### Error\nno", true) : text("### Error\nNo match", true);
+  expect((await run("-s=x", "find", "Word")).stdout).toContain("No match");
+  lane.answer = withFields;
   // `open` without an address on an open session lists its tabs. It is open, too, when it reports a script's late failure.
   expect(await run("-s=x", "open")).toMatchObject({ status: 0, existingSession: true, stdout: "### Result\n- 0: (current) [Title](https://a.test/)\n" });
   const answer = lane.answer;
@@ -446,6 +463,6 @@ test("a number below 0 reaches the session as a number, by both ways", async () 
     expect((await mine.cli([mine.s, ...wire])).sent.map(p => p.args._.map(String))).toEqual([[args[0], ...params]]);
     expect((await mine.daemon([mine.s, ...wire]))!.sent.map((p: any) => p.args._.map(String))).toEqual([[args[0], ...params]]);
   }
-  // Without the `--`, the CLI takes it for an option.
-  expect((await mine.cli([mine.s, "mousewheel", "0", "-300"])).sent).toEqual([]);
+  // Without the `--` too, since Playwright 1.67. Before, the CLI took it for an option.
+  expect((await mine.cli([mine.s, "mousewheel", "0", "-300"])).sent.map(p => p.args._.map(String))).toEqual([["mousewheel", "0", "-300"]]);
 });
