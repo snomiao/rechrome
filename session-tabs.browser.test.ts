@@ -569,7 +569,8 @@ test.skipIf(!enabled)("a session goes on where it was when somebody reloads the 
   await back();
   // A ref from before doesn't name another element now.
   expect(await show("first", "click", ref)).toMatchObject({ code: 1, stdout: expect.stringContaining(`Ref ${ref} not found`) });
-  expect(Number((await refOf("first")).slice(1))).toBeGreaterThan(Number(ref.slice(1)));
+  const numberOf = (ref: string) => Number(ref.split("e")[1]);
+  expect(numberOf(await refOf("first"))).toBeGreaterThan(numberOf(ref));
   // Its scripts for every new page haven't run twice in this one, and run in the next.
   await h.rech("-s=first", "reload");
   expect((await show("first", "eval", "() => [document.body.dataset.note, window.times].join()")).stdout).toContain('",1"');
