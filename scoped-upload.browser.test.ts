@@ -68,7 +68,7 @@ test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated
   try {
     const opened = await run(['open', `${origin}/chooser`, '--browser=chromium', `--profile=${join(root, 'browser')}`]);
     if (opened.status !== 0) throw Error(opened.stderr + opened.stdout);
-    const button = await ref(/button "Choose icon" \[ref=(e\d+)\]/);
+    const button = await ref(/button "Choose icon" \[ref=((?:f\d+)?e\d+)\]/);
     expect(button).toBeDefined();
 
     // 1. The chooser a previous click opened (the original flow), under the file's own name.
@@ -78,7 +78,7 @@ test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated
 
     // 2. --into the button: one command clicks it and fills the chooser it opens.
     await run(['goto', `${origin}/chooser`]);
-    await upload({ mode: 'into', target: (await ref(/button "Choose icon" \[ref=(e\d+)\]/))! });
+    await upload({ mode: 'into', target: (await ref(/button "Choose icon" \[ref=((?:f\d+)?e\d+)\]/))! });
     await shows('Uploaded icon.svg');
 
     // 3. --into a hidden input by selector, and auto mode finding the page's only input.
@@ -179,7 +179,7 @@ test.skipIf(!process.env.RECH_UPLOAD_TEST_CLI)('file bytes reach a real isolated
       await window.received.slice(0,6).text(), await window.received.slice(-3).text()].join('/')`]);
     expect(contents.stdout).toContain(largeSize + '/GIF89a/end');
     await run(['goto', origin + '/chooser']);
-    const chooseLarge = await ref(/button "Choose icon" \[ref=(e\d+)\]/);
+    const chooseLarge = await ref(/button "Choose icon" \[ref=((?:f\d+)?e\d+)\]/);
     await run(['click', chooseLarge!]);
     const chosen = await receiveUpload({
       policy: { hostDirs: [root] }, args: ['upload'], audit: () => {}, run,

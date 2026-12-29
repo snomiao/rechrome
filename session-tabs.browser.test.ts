@@ -542,7 +542,7 @@ test.skipIf(!enabled)("a session goes on where it was when somebody reloads the 
     await page.mouse.move(33, 44);
     await page.evaluate(() => void setTimeout(() => { throw new Error('went wrong before'); }));
   }`);
-  const refOf = async (session: string) => /button "open" \[ref=(e\d+)\]/.exec((await show(session, "snapshot")).stdout)![1]!;
+  const refOf = async (session: string) => /button "open" \[ref=((?:f\d+)?e\d+)\]/.exec((await show(session, "snapshot")).stdout)![1]!;
   const ref = await refOf("first"), tabs = (await show("first", "tab-list")).stdout, console_ = (await show("first", "console")).stdout;
   await h.rech("-s=other", "open", h.url("/other"));
   const pages = await h.browser.pages();
