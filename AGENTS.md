@@ -141,7 +141,9 @@ predictability contract: a human can tell which browser they're driving from whe
   - What Playwright's server knows about a page (init scripts, headers, media, size, console messages, the place of the mouse)
     goes over in `Page.goOnFrom`. When upstream adds something of that kind, it has to go in there.
   - What a script has set on a page object (`page.route()`, a listener) is gone. `leftOnPage` finds it by comparing with what a
-    page has by itself (`traitsOf`), so nothing in the fork may add fields or listeners to a page later on. A session with any
+    page has by itself (`traitsOf`), so nothing in the fork may add fields or listeners to a page later on. That includes
+    Playwright's own waits outside a command: `waitForLoadState()` keeps listeners on the page until it is over (see
+    `_listenForWebMCPTools` in the fork's `tab.ts`). A session with any
     of it says no to a planned reload. After another one, its next commands are refused until somebody can have read why: a
     script sends the next one right away.
   - Chrome closes every tab at a page of the extension with it. So a tab that is still where it started (`session.html`) goes on
