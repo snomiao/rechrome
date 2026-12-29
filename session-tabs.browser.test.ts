@@ -65,7 +65,8 @@ async function startBrowser(root: string, before?: { token: string }, { profile 
   const userDataDir = join(root, "ud");
   const token = before?.token ?? randomBytes(32).toString("base64url");
   if (!before) {
-    await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token });
+    // By the same browser: Playwright's may be newer. After such a step back, the extension came back late from a reload, or never.
+    await provisionExtensionToken({ userDataDir, profileDir: "qa", dist, token, chromeBin: bin });
     // What its pages download is not for the folder of whoever runs this test.
     const file = join(userDataDir, "qa", "Preferences"), preferences = JSON.parse(readFileSync(file, "utf8"));
     preferences.download = { ...preferences.download, default_directory: join(root, "downloads") };

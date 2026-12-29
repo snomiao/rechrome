@@ -3949,11 +3949,11 @@ export async function seedExtensionToken(cdp: Pick<CDPClient, "send">, token: st
 // loaded, then seed `token` into the extension's localStorage (the value `connect.html` checks
 // for token-bypass). Headless by default; never touches the user's real Chrome/profiles.
 export async function provisionExtensionToken(opts: {
-  userDataDir: string; profileDir: string; dist: string; token: string; headed?: boolean;
+  userDataDir: string; profileDir: string; dist: string; token: string; headed?: boolean; chromeBin?: string;
 }): Promise<void> {
   // Branded Google Chrome 149+ rejects --load-extension ("not allowed in Google Chrome"), so a
   // managed profile must be seeded on Chromium / Chrome for Testing, which still honors the flag.
-  const chromeBin = findChromiumForTesting();
+  const chromeBin = opts.chromeBin ?? findChromiumForTesting();
   if (!chromeBin) throw new Error("Chromium / Chrome for Testing not found — run `npx playwright install chromium`");
   const { userDataDir, profileDir, dist, token } = opts;
   mkdirSync(userDataDir, { recursive: true });
