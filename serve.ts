@@ -353,6 +353,18 @@ export function inferSilentExtensionFailure(options: {
   return `Extension connection timeout after ${handshakeTimeoutMs}ms. Automatic recovery retry failed; reload the Playwright MCP Bridge extension at chrome://extensions and retry.\n`;
 }
 
+// The CLI starts Chrome, and Chrome gets the environment from here. On Windows it looks in ProgramFiles for whether it is installed for
+// the whole computer. Without it, Chrome takes itself for another one, can't use the key of the profile's cookies (App-Bound
+// Encryption) and deletes them all: every start of Chrome by rech signed the user out everywhere. On Linux, Chrome finds the keyring with
+// its key by the desktop's variables. USERNAME stays out: the names of the sessions' sockets come from it.
+const DESKTOP_ENV: Partial<Record<NodeJS.Platform, string[]>> = {
+  win32: ["SystemRoot", "windir", "SystemDrive", "LOCALAPPDATA", "APPDATA", "ProgramData", "ALLUSERSPROFILE", "PUBLIC", "ProgramFiles", "ProgramFiles(x86)",
+    "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "COMPUTERNAME", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "ComSpec",
+    "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERDOMAIN"],
+  linux: ["DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "DESKTOP_SESSION", "KDE_FULL_SESSION", "KDE_SESSION_VERSION",
+    "GNOME_DESKTOP_SESSION_ID", "GNOME_KEYRING_CONTROL", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_CONFIG_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS"],
+};
+
 // Every CLI child must agree on its socket namespace, including probes and reapers.
 export function playwrightCliEnv(
   overrides: Record<string, string | undefined> = {},
@@ -368,9 +380,12 @@ export function playwrightCliEnv(
     XDG_RUNTIME_DIR: source.XDG_RUNTIME_DIR,
     DEBUG: source.DEBUG,
     PWDEBUG: source.PWDEBUG,
+    ...Object.fromEntries((DESKTOP_ENV[runtime.platform] ?? []).filter(name => source[name] !== undefined).map(name => [name, source[name]])),
     ...overrides,
     PLAYWRIGHT_SOCKETS_DIR: source.PLAYWRIGHT_SOCKETS_DIR,
   };
+  // The daemon's own supervisor may have left it out.
+  if (runtime.platform === "win32") env.ProgramFiles ??= source.ProgramW6432 || `${source.SystemDrive || "C:"}\\Program Files`;
   if (runtime.platform === "darwin") {
     if (runtime.uid === undefined) throw new Error("Cannot determine socket directory owner");
     const dir = source.PLAYWRIGHT_SOCKETS_DIR || `/tmp/pw-${runtime.uid}`;
