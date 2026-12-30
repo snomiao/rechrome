@@ -2239,7 +2239,7 @@ async function callServe(
   upload?: UploadPayload,
   secret?: string,
   foreground = false,
-  wake?: { url: string; focus: boolean; localEnv?: Record<string, string> },
+  wake?: { url: string; focus: boolean; profile: string | undefined; localEnv?: Record<string, string> },
 ): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; startedAtUrl?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean; computer?: string; advice?: string }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
@@ -2249,8 +2249,10 @@ async function callServe(
   // A global `--profile` override must win for the session key too: the daemon hashes
   // identity.profile into the session id, so without this, `rech --profile other open` would
   // reuse the default profile's session (and its browser) instead of opening its own.
-  const effectiveProfile = overrideEnv?.["PLAYWRIGHT_MCP_PROFILE_DIRECTORY"] || resolveEffectiveProfile(profileDirectory);
-  if (effectiveProfile) identity.profile = effectiveProfile;
+  // A settings reload between wake's requests must not change the session
+  // under its cached profile, even if no profile was selected at the start.
+  const effectiveProfile = wake ? wake.profile : overrideEnv?.["PLAYWRIGHT_MCP_PROFILE_DIRECTORY"] || resolveEffectiveProfile(profileDirectory);
+  if (wake || effectiveProfile) identity.profile = effectiveProfile;
   const isLocal = await isLocalDaemon(url);
   // Whether it is a person, who has to see the page, only this side knows (`comesToFront`).
   // wake --focus brings the tab forward after confirmation, but the same
@@ -2722,8 +2724,9 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${WAKE_USAGE}`);
       process.exit(2);
     }
+    const request = { ...wake, profile: effectiveEnv.PLAYWRIGHT_MCP_PROFILE_DIRECTORY, localEnv: local ? effectiveEnv : undefined };
     const send = (...command: string[]) => callServe(url, [...edit.options, ...command], overrideEnv, identity,
-      false, undefined, undefined, false, { ...wake, localEnv: local ? effectiveEnv : undefined });
+      false, undefined, undefined, false, request);
     result = await wakeInSession(wake, send, async (reply, full) => {
       // Even tab-list can hand over a pending download. Collect it now, before
       // another command can time out or lose the connection.
