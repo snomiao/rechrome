@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { readExtensionTokenFromProfile, decodeSnappy } from "./extension-token.ts";
@@ -10,7 +10,7 @@ const v = (n: number) => { const a = []; do { a.push((n & 127) | (n > 127 ? 128 
 const cat = (...b: Buffer[]) => Buffer.concat(b);
 const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
 function dataBlock(rows: [Buffer, Buffer][]) {
-  let previous = Buffer.alloc(0);
+  let previous: Buffer = Buffer.alloc(0);
   return cat(...rows.map(([k, value]) => {
     let shared = 0; while(shared < Math.min(k.length, previous.length) && k[shared] === previous[shared]) shared++;
     const b = cat(v(shared), v(k.length - shared), v(value.length), k.subarray(shared), value); previous = k; return b;
@@ -82,6 +82,46 @@ test('reads the Chromium 156+ SQLite LocalStorage store; other origins never sup
     db2.close();
     expect(read()).toBe(token);
   } finally { rmSync(root, {recursive:true, force:true}); }
+});
+for (const pending of [false, true]) test(`read-only SQLite without -shm or writable temp space (${pending ? 'newer WAL' : 'checkpointed'})`, () => {
+  const { Database } = require('bun:sqlite');
+  const root = mkdtempSync(join(tmpdir(), 'rech-token-'));
+  const profile = 'Profile #1 %20', dir = join(root, profile), seed = join(root, 'seed');
+  mkdirSync(dir);
+  try {
+    const db = new Database(seed);
+    try {
+      db.run('PRAGMA journal_mode=WAL');
+      db.run('CREATE TABLE maps(row_id INTEGER, storage_key BLOB)');
+      db.run('CREATE TABLE map_entries(map_id INTEGER, value_compression_type INTEGER, key BLOB, value BLOB)');
+      db.run('INSERT INTO maps VALUES (1, ?)', [Buffer.from(`chrome-extension://${ext}/`)]);
+      db.run('INSERT INTO map_entries VALUES (1, 0, ?, ?)', [Buffer.from('\x01auth-token'), Buffer.from('\x01' + (pending ? old : token))]);
+      db.run('PRAGMA wal_checkpoint(TRUNCATE)');
+      // The database file alone would return the old value. Never copy -shm.
+      if (pending) db.run('UPDATE map_entries SET value = ?', [Buffer.from('\x01' + token)]);
+      copyFileSync(seed, join(dir, 'LocalStorage'));
+      if (pending) copyFileSync(seed + '-wal', join(dir, 'LocalStorage-wal'));
+    } finally { db.close(); }
+    const readOnly = process.platform !== 'win32' && process.getuid?.() !== 0;
+    const snapshot = () => readdirSync(dir).sort().map(name => [name, readFileSync(join(dir, name))]);
+    const before = snapshot();
+    if (readOnly) chmodSync(dir, 0o555);
+    // Give this reader a regular file as its temp path. A SIGKILL cannot
+    // strand a copy if the reader never has to create one in the first place.
+    const result = Bun.spawnSync([process.execPath, '--no-env-file', '-e', `
+      import { readExtensionTokenFromProfile } from "./extension-token.ts";
+      const value = readExtensionTokenFromProfile(process.env.HOME, "${profile}", "${ext}");
+      process.exit(value === "${token}" ? 0 : 1);
+    `], {
+      cwd: import.meta.dir, env: { ...process.env, HOME: root, USERPROFILE: root, TMPDIR: seed, TEMP: seed, TMP: seed },
+      stdout: 'ignore', stderr: 'pipe',
+    });
+    expect(result.exitCode).toBe(0);
+    if (readOnly) expect(snapshot()).toEqual(before);
+  } finally {
+    if (process.platform !== 'win32') chmodSync(dir, 0o755);
+    rmSync(root, {recursive:true, force:true});
+  }
 });
 test('reads a token still in the SQLite -wal file while Chrome has the store open', () => {
   const { Database } = require('bun:sqlite');

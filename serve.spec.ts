@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "fs";
+import { chmodSync, mkdtempDisposableSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { explainExtensionNotFound, inferSilentExtensionFailure, isManagedServe, isUnderDir, parseIdleTimeout, ProfileResolutionError, provesRelayAlive, resolveProfileDirectory, shouldExitOrphanedServe } from "./serve.ts";
@@ -203,22 +203,25 @@ describe("resolveProfileDirectory", () => {
     expect(await resolveProfileDirectory("me@example.com", { "me@example.com": { profileDir: "Profile 2" } }, ["/nonexistent/Local State"])).toBe("Profile 2");
   });
   test("falls back to Local State for unregistered names", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "rech-ls-"));
-    writeFileSync(join(dir, "Local State"), JSON.stringify({ profile: { info_cache: { "Profile 7": { user_name: "other@example.com" } } } }));
-    expect(await resolveProfileDirectory("other@example.com", {}, [join(dir, "Local State")])).toBe("Profile 7");
+    using dir = mkdtempDisposableSync(join(tmpdir(), "rech-ls-"));
+    const state = join(dir.path, "Local State");
+    writeFileSync(state, JSON.stringify({ profile: { info_cache: { "Profile 7": { user_name: "other@example.com" } } } }));
+    expect(await resolveProfileDirectory("other@example.com", {}, [state])).toBe("Profile 7");
   });
   test("an unreadable Local State refuses instead of passing the email through as a folder", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "rech-ls-"));
-    writeFileSync(join(dir, "Local State"), "{}");
-    chmodSync(join(dir, "Local State"), 0o000); // exists, but open() fails — as under TCC
+    using dir = mkdtempDisposableSync(join(tmpdir(), "rech-ls-"));
+    const state = join(dir.path, "Local State");
+    writeFileSync(state, "{}");
+    chmodSync(state, 0o000); // exists, but open() fails — as under TCC
     // Passing it through made Chrome create a new empty profile folder named "who@example.com".
-    await expect(resolveProfileDirectory("who@example.com", {}, [join(dir, "Local State")])).rejects.toBeInstanceOf(ProfileResolutionError);
+    await expect(resolveProfileDirectory("who@example.com", {}, [state])).rejects.toBeInstanceOf(ProfileResolutionError);
   });
   test("an unreadable Local State still resolves registered profiles and folder names", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "rech-ls-"));
-    writeFileSync(join(dir, "Local State"), "{}");
-    chmodSync(join(dir, "Local State"), 0o000);
-    const states = [join(dir, "Local State")];
+    using dir = mkdtempDisposableSync(join(tmpdir(), "rech-ls-"));
+    const state = join(dir.path, "Local State");
+    writeFileSync(state, "{}");
+    chmodSync(state, 0o000);
+    const states = [state];
     expect(await resolveProfileDirectory("me@example.com", { "me@example.com": { profileDir: "Default" } }, states)).toBe("Default");
     expect(await resolveProfileDirectory("Profile 4", {}, states)).toBe("Profile 4");
   });

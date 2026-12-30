@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildProfileRows, resolveGlobalProfile, writeTokenRegistry } from "./rechrome.ts";
@@ -96,10 +96,8 @@ test("picker label never shows a bare folder without saying names are unknown", 
 });
 
 test("unreadable Local State is reported explicitly, not silently", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const home = mkdtempSync(join(tmpdir(), "rech-ls-"));
+  using fixture = mkdtempDisposableSync(join(tmpdir(), "rech-ls-"));
+  const home = fixture.path;
   mkdirSync(join(home, "Library/Application Support/Google/Chrome"), { recursive: true });
   writeFileSync(join(home, "Library/Application Support/Google/Chrome/Local State"), "{ not json");
   const proc = Bun.spawnSync(["bun", "-e",

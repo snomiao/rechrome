@@ -32,6 +32,11 @@ const fixture = `
       const locked = join(dir, "locked");
       mkdirSync(locked);
       writeFileSync(join(locked, "file"), "fixture");
+      // The SQLite fixture can also die with a read-only profile.
+      const profile = join(locked, "profile");
+      mkdirSync(profile);
+      writeFileSync(join(profile, "LocalStorage"), "fixture");
+      chmodSync(profile, 0o555);
       chmodSync(locked, 0);
     }
     if (SCENARIO === "writer") {
@@ -88,6 +93,7 @@ for (const scenario of ["pass", "fail", "timeout", "exit", "kill", "writer"]) {
       if (existsSync(ready)) {
         const locked = join(readFileSync(ready, "utf8"), "locked");
         if (existsSync(locked)) chmodSync(locked, 0o700);
+        if (existsSync(join(locked, "profile"))) chmodSync(join(locked, "profile"), 0o700);
       }
       rmSync(outer, { recursive: true, force: true });
     }
