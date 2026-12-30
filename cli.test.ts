@@ -750,6 +750,16 @@ describe("open retries once when the extension bridge times out", () => {
     try { await body(calls, `http://127.0.0.1:${server.port}/#key=stub-key-0123456789`); } finally { server.stop(true); }
   }
 
+  test("wake answers from the listing when the requested tab is already current", async () => {
+    const listing = "### Result\n- 0: (current) [A](https://a.test/)\n### Events\n- New console entries\n";
+    await withDaemon([{ status: 0, stdout: listing, stderr: "" }], async (calls, url) => {
+      const { code, stdout } = await runRech(["-s=work", "wake", "a.test"], { RECHROME_URL: url });
+      expect(code).toBe(0);
+      expect(stdout).toContain(listing.trim());
+      expect(calls).toEqual([["-s=work", "tab-list"]]);
+    });
+  });
+
   test("wake never closes a session on a timeout, even when it had to start one", async () => {
     await withDaemon([
       { status: 1, stdout: "Browser 'work' is not open.\n", stderr: "" },

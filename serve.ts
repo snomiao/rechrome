@@ -480,14 +480,14 @@ export function loadReadCommand(entry = playwrightCliArgv().at(-1)!): ReadComman
  * but seconds on a busy one. Undefined when nothing was sent and the CLI has to run: for its own commands (open, close,
  * …), for a session that isn't open, and for a mistake, which it explains.
  */
-export async function runOnSession(args: string[], session: string, cwd: string, timeoutMs: number, opts: { handsOver?: boolean; aside?: boolean; read?: ReadCommand } = {}): Promise<CommandResult | undefined> {
+export async function runOnSession(args: string[], session: string, cwd: string, timeoutMs: number, opts: { handsOver?: boolean; aside?: boolean; wake?: boolean; read?: ReadCommand } = {}): Promise<CommandResult | undefined> {
   const { handsOver, aside, read = readCommand } = opts;
   let request: SessionRequest | undefined;
   try { request = read?.(args); } catch { return; }
   if (request?.session !== session) return;
   // Beside the arguments, as rech's own scripts have it: a session that an older version opened refuses the option there.
   const { wait, ...rest } = request.args, isBeside = wait === "none" && ["eval", "run-code"].includes(String((rest._ as unknown[])[0]));
-  const params = { args: isBeside ? rest : request.args, ...(isBeside ? { wait } : {}), handsOver, aside, cwd: realpathSync(cwd), raw: request.raw, json: request.json };
+  const params = { args: isBeside ? rest : request.args, ...(isBeside ? { wait } : {}), handsOver, aside, ...(opts.wake ? { wake: true } : {}), cwd: realpathSync(cwd), raw: request.raw, json: request.json };
   for (const path of new Set([...sessionSocketCandidates(tmpSocketRoot(), session), ...daemonSessionSockets(session)])) {
     try {
       const { error, result } = await socketRequest(path, "run", params, timeoutMs);
@@ -2313,9 +2313,13 @@ export async function serve() {
       }
 
       const project = projectBase ? projectOf({ label: clientName, key: projectBase, scope: cred || scoped ? owner : "", share: cred?.share.label, socketRoot: tmpSocketRoot() }) : undefined;
+      // Wait for the document but not for every image before taking wake's
+      // snapshot. Older CLIs and live sessions ignore this per-command hint.
+      const wake = startOnly || (body?.wake === true && filteredArgs[0] === "tab-new");
       const childEnv: Record<string, string | undefined> = {
         ...(clientName ? { PLAYWRIGHT_MCP_CLIENT_NAME: groupLabel(clientName, clientSession) } : {}),
         ...passthroughEnv,
+        PLAYWRIGHT_CLI_WAKE: wake ? "1" : undefined,
         // Which session the extension is connecting (session-tabs.ts). Without an address, a session
         // that takes its tabs back stays on the page it was on.
         PLAYWRIGHT_MCP_EXTENSION_SESSION: extensionMode ? extensionSessionParam({ socketRoot: tmpSocketRoot(), session: namespacedSession, policy: TAB_POLICY, graceMs: TAB_GRACE_MS, fresh: endedSessions.get(namespacedSession)?.closed, background: !foreground, project }) : undefined,
@@ -2331,7 +2335,7 @@ export async function serve() {
           : {}),
       };
       const runCommand = async (args: string[], timeoutMs: number, handsOver = false) =>
-        await runOnSession(args, namespacedSession, runWorkDir, timeoutMs, { handsOver }) ?? await runCli(args, runWorkDir, timeoutMs, childEnv);
+        await runOnSession(args, namespacedSession, runWorkDir, timeoutMs, { handsOver, wake }) ?? await runCli(args, runWorkDir, timeoutMs, childEnv);
       const runFileCommand = async (uploadArgs: string[]) => {
         const { timedOut, ...result } = await runCommand([...uploadArgs, `-s=${namespacedSession}`], 60_000);
         if (timedOut) throw new Error("Upload command timed out");

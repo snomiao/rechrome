@@ -629,6 +629,8 @@ With extension 0.3.0 or later, the sessions of one project share a tab group in 
 
 If no tab matches, `wake` opens a new one in that session. If the session isn't running, it starts it. Use the same worktree and profile, or the same `-s=name`, to return to it. Other sessions and personal tabs outside this session stay untouched, even when the group is shared.
 
+For a new page, `wake` takes its snapshot at `DOMContentLoaded`. Images and other resources can still be loading. Run `rech snapshot` again for content the site adds later. When the requested tab is already current, a background `wake` returns the tab list in one request.
+
 By default `wake` works in the background, even at a terminal. Add `--focus` to show the tab. Chrome's usual [startup behavior](#tabs-in-the-background) still applies. When starting a session with an older daemon, you may also see its initial blank tab. The client leaves it alone because it could belong to a recovered session.
 
 ### Tabs in the background

@@ -2239,7 +2239,7 @@ async function callServe(
   upload?: UploadPayload,
   secret?: string,
   foreground = false,
-  wake?: { url: string; focus: boolean },
+  wake?: { url: string; focus: boolean; localEnv?: Record<string, string> },
 ): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; startedAtUrl?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean; computer?: string; advice?: string }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
@@ -2255,13 +2255,16 @@ async function callServe(
   // Whether it is a person, who has to see the page, only this side knows (`comesToFront`).
   // wake --focus brings the tab forward after confirmation, but the same
   // foreground placement rule applies when choosing where the session starts.
-  const initialUrl = wake?.url;
-  const balance = isUnsaid && isLocal && !foreground && !wake?.focus && commandWordFirst(splitSessionArgs(args).args)[0] === "open";
+  const command = commandWordFirst(splitSessionArgs(args).args)[0];
+  const initialUrl = command === "open" ? wake?.url : undefined;
+  const balance = isUnsaid && isLocal && !foreground && !wake?.focus && command === "open";
+  // One wake can take several round trips. Reuse its profile lookup only
+  // after confirming the destination is still our own daemon.
   const env = isLocal
-    ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
+    ? wake?.localEnv ?? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
   const runTimeoutMs = 70_000 + recordHoldMs(args);
-  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...(initialUrl ? { initialUrl } : {}), ...(chosen ? { on: chosen } : {}), ...(balance ? { balance } : {}), ...versionFields(rechromeVersion()) });
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...(initialUrl ? { initialUrl } : {}), ...(wake && command === "tab-new" ? { wake: true } : {}), ...(chosen ? { on: chosen } : {}), ...(balance ? { balance } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
   if (!webrtcTarget) await waitForRestart(host); // that one is a daemon elsewhere, behind this machine's bridge
@@ -2518,6 +2521,9 @@ async function wakeInSession(
   const tabs = list.stdout ?? "";
   if (!listsTabs(tabs) && !/^No open tabs\./m.test(tabs))
     return { ...list, status: 1, stderr: "[rech] wake could not read this session's tab list. Run rech tab-list to check it.\n" };
+  // The listing already confirms the selection. Return it intact, including
+  // events and downloads. A foreground request still rechecks before focus.
+  if (!focus && wakeTab(tabs, url, true) !== undefined) return list;
   await keep(list);
   const index = wakeTab(tabs, url);
   const selected = index === undefined ? await send("tab-new", url) : await send("tab-select", String(index));
@@ -2717,7 +2723,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
     const send = (...command: string[]) => callServe(url, [...edit.options, ...command], overrideEnv, identity,
-      false, undefined, undefined, false, command[0] === "open" ? wake : undefined);
+      false, undefined, undefined, false, { ...wake, localEnv: local ? effectiveEnv : undefined });
     result = await wakeInSession(wake, send, async (reply, full) => {
       // Even tab-list can hand over a pending download. Collect it now, before
       // another command can time out or lose the connection.

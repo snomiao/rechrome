@@ -294,6 +294,10 @@ test("wake keeps its address separate on the second hop so an older daemon sees 
   const answer = await w.run(["open", initialUrl], { on: "desk", name: "work", more: { initialUrl } });
   expect(w.others.got.at(-1)!.body).toMatchObject({ args: ["-s=work", "open"], initialUrl });
   expect(answer.startedAtUrl).toBe(true);
+  await w.run(["tab-new", initialUrl], { name: "work", more: { wake: true } });
+  expect(w.others.got.at(-1)!.body).toMatchObject({ args: ["-s=work", "tab-new", initialUrl], wake: true });
+  await w.run(["tab-new", initialUrl], { name: "work" });
+  expect(w.others.got.at(-1)!.body).not.toHaveProperty("wake");
 });
 
 test("what is secret here is masked in what comes back, and only expected fields come back", async () => {
