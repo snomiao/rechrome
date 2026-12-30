@@ -6,6 +6,7 @@
 // Opt in:  RECH_TEST_TAB_LEAK=1 bun test ./session-tabs.browser.test.ts
 //          Only with RECH_TEST_HEADED=1 as well do those run that need a Chrome with windows, on the screen.
 //          RECH_TEST_CHROME=<path>: with another Chrome for Testing, such as the newest, which most people have.
+//          RECH_TEST_TAB_LEAK=1 RECH_BENCH_WAKE=1 bun test ./session-tabs.browser.test.ts -t "wake benchmark"
 // Needs:   vendor/ (bun install) and Playwright's Chromium (bunx playwright install chromium).
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
@@ -1104,6 +1105,66 @@ test.skipIf(!enabled)("one of two sessions in a tab group is lost and comes back
   await until("the new tab in front", async () => JSON.stringify(await inFront()) === JSON.stringify([h.url("/shown")]));
   expect(h.launches()).toBe(h.started);
 }, 240_000);
+
+// A local page with a usable document and a stalled image. Include the real
+// client process and the downloaded snapshot in each time, but keep browser
+// installation, fixture setup and the independent paint check outside it.
+test.skipIf(!enabled || process.env.RECH_BENCH_WAKE !== "1")("wake benchmark", async () => {
+  const root = await mkdtemp("/tmp/rstb-");
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const browser = await startBrowser(root);
+  // Keep the CLI as the last argument so serve can send commands directly
+  // to a live session, just as it does with the installed package.
+  const launcher = join(root, "bench.sh");
+  await writeFile(launcher, `PLAYWRIGHT_MCP_EXECUTABLE_PATH=${JSON.stringify(join(root, "fake-chrome"))} exec node "$@"\n`);
+  const h = await startHost(root, browser, { RECH_CLOSE_TABS: "all", PLAYWRIGHT_CLI: `/bin/sh ${launcher} "${CLI}"` }, "*");
+  // DevTools can start listening before Chrome has a working renderer.
+  // No Rechrome connection or session has been made at this point.
+  await until("the test browser's initial page", async () => {
+    const [url] = await browser.pages();
+    const initial = url && await browser.page(url);
+    return !!initial && (await cdp(initial, "Runtime.evaluate", { expression: "document.readyState" }))?.result.value === "complete";
+  });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 30, async fetch(req) {
+    if (req.url.endsWith(".png")) {
+      await new Promise<void>(resolve => req.signal.addEventListener("abort", () => resolve(), { once: true }));
+      return new Response(null, { status: 404 });
+    }
+    return new Response('<title>Benchmark</title><h1>Ready</h1><img src="slow.png">', { headers: { "Content-Type": "text/html" } });
+  } });
+  cleanups.push(() => server.stop(true));
+  const measure = async (name: string, kind: string, path: string) => {
+    const url = new URL(path, server.url).href;
+    const start = Date.now();
+    const { code, stdout, stderr } = await h.run(`-s=${name}`, "wake", url);
+    const elapsed = Date.now() - start;
+    if (code !== 0) throw new Error(`${kind} exited ${code} after ${elapsed} ms`);
+    expect(stdout).toContain(url);
+    const files = [...stderr.matchAll(/^\[rech\] downloaded: (.*\.yml)$/gm)];
+    expect(files).toHaveLength(kind === "reuse" ? 0 : 1);
+    if (kind === "reuse") {
+      console.log(`${kind} CLI ${elapsed} ms`);
+      return;
+    }
+    const snapshot = await readFile(join(root, ".rechrome", "output", basename(files[0]![1]!)), "utf8");
+    expect(snapshot).toContain('heading "Ready"');
+    const target = await browser.page(url);
+    const { result } = await cdp(target!, "Runtime.evaluate", { expression: `(() => {
+      const paint = performance.getEntriesByName("first-contentful-paint")[0];
+      return paint ? Math.round(performance.timeOrigin + paint.startTime - ${start}) : null;
+    })()` });
+    const paint = result.value === null ? "unreported" : `${result.value} ms`;
+    console.log(`${kind} CLI ${elapsed} ms, first contentful paint ${paint}`);
+  };
+  await measure("first", "first connection", "/first");
+  for (const name of ["one", "two", "three"]) {
+    await measure(name, "new session", `/${name}`);
+    await measure(name, "new tab", `/${name}-tab`);
+    await measure(name, "reuse", `/${name}-tab`);
+    await h.rech(`-s=${name}`, "close");
+  }
+  await h.rech("-s=first", "close");
+}, 180_000);
 
 test.skipIf(!enabled)("wake keeps a personal tab in a shared group untouched, even at the same URL", async () => {
   const h = await startLinked();

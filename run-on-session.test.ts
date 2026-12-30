@@ -117,6 +117,15 @@ test("options, literal text and failures come out as from the CLI", async () => 
   });
 }, 60_000);
 
+test("wake asks for the ready document on just its own tab-new request", async () => {
+  const name = "0123abcd-wake", lane = await session(name);
+  const line = ["tab-new", "https://example.org/", lane.s];
+  await runOnSession(line, name, root, 1_000, { read, wake: true });
+  await runOnSession(line, name, root, 1_000, { read });
+  expect(lane.sent[0]).toEqual({ ...lane.sent[1], wake: true });
+  expect(lane.sent[1]).not.toHaveProperty("wake");
+});
+
 test("a mistake, another session and a closed one are left to the CLI, and nothing is sent", async () => {
   const lane = await session("0123abcd-left");
   for (const line of [["evil"], ["click", "--bogus"], ["click", "a", "b", "c", "d"], ["type", "x", "--submit=yes"], ["eval", "1", "--help"], ["eval", "1", "-s=other"], []])

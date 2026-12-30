@@ -363,6 +363,39 @@ test("wake prints help offline and stops if it cannot inspect the session", asyn
   } finally { server.stop(true); }
 });
 
+test("wake keeps the original profile if the fallback changes between requests", async () => {
+  const home = mkdtempSync(join(cliHome, "wake-profile-"));
+  mkdirSync(join(home, ".rechrome"));
+  const received: unknown[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    if (new URL(req.url).pathname !== "/run") return new Response("rech server\n");
+    const { args, identity, env } = await req.json() as { args: string[]; identity: { profile?: string }; env: Record<string, string> };
+    received.push([args[0], identity.profile, env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY]);
+    return Response.json({ status: 0, stdout: args[0] === "tab-list" ? "No open tabs.\n" : "- 0: (current) [A](https://a.test/)\n", stderr: "" });
+  } });
+  try {
+    const listener = { name: "local", host: "127.0.0.1", port: server.port, key: "test-wake-profile-key", profiles: "*" };
+    writeFileSync(join(home, ".rechrome", "listeners.json"), JSON.stringify({ version: 1, listeners: [listener] }));
+    // Simulate the settings watcher at exactly the point where tab-list is answered.
+    const change = join(home, "change.js");
+    writeFileSync(change, `
+      const original = globalThis.fetch;
+      globalThis.fetch = async (...args) => {
+        const response = await original(...args);
+        if (response.url.endsWith("/run")) process.env.PLAYWRIGHT_MCP_PROFILE_DIRECTORY = "changed";
+        return response;
+      };
+    `);
+    for (const profile of ["initial", undefined]) {
+      received.length = 0;
+      const env = cliEnv({ HOME: home, RECHROME_URL: server.url.href + "#key=" + listener.key, PLAYWRIGHT_MCP_PROFILE_DIRECTORY: profile });
+      const proc = Bun.spawn([process.execPath, "--preload", change, join(import.meta.dir, "rechrome.ts"), "wake", "a.test"], { cwd: home, env, stdout: "ignore", stderr: "ignore" });
+      expect(await proc.exited).toBe(0);
+      expect(received).toEqual([["tab-list", profile, profile], ["tab-new", profile, profile]]);
+    }
+  } finally { server.stop(true); }
+});
+
 test("wake collects pending files and events before the next command, and reports a refused focus", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "rech-wake-")));
   const calls: string[] = [];
@@ -749,6 +782,16 @@ describe("open retries once when the extension bridge times out", () => {
     } });
     try { await body(calls, `http://127.0.0.1:${server.port}/#key=stub-key-0123456789`); } finally { server.stop(true); }
   }
+
+  test("wake answers from the listing when the requested tab is already current", async () => {
+    const listing = "### Result\n- 0: (current) [A](https://a.test/)\n### Events\n- New console entries\n";
+    await withDaemon([{ status: 0, stdout: listing, stderr: "" }], async (calls, url) => {
+      const { code, stdout } = await runRech(["-s=work", "wake", "a.test"], { RECHROME_URL: url });
+      expect(code).toBe(0);
+      expect(stdout).toContain(listing.trim());
+      expect(calls).toEqual([["-s=work", "tab-list"]]);
+    });
+  });
 
   test("wake never closes a session on a timeout, even when it had to start one", async () => {
     await withDaemon([

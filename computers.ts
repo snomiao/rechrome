@@ -1166,6 +1166,7 @@ export class Computers {
       const body = {
         args: [...a.name ? [`-s=${a.name}`] : [], ...startOnly ? ["open"] : a.args],
         ...(startOnly ? { initialUrl: a.args[1] } : {}),
+        ...(a.args[0] === "tab-new" && a.body.wake === true ? { wake: true } : {}),
         identity: { key: b.session, profile: b.profile, label: a.labelThere }, env: {}, ...this.at.me,
         ...(upload === undefined ? {} : { upload }), ...(typeof secret === "string" ? { secret } : {}),
       };
