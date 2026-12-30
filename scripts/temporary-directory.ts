@@ -24,13 +24,13 @@ export function temporaryDirectory(prefix: "rt-" | "rech-ui-dev-"): Promise<stri
   });
 }
 
-// A test of inaccessible Chrome data can die before it undoes chmod(0).
+// A test can die with an unreadable or read-only mock profile.
 // Only visit actual directories left after a failed removal, never symlinks
 // (many fixtures link node_modules back to the checkout).
 function unlockTestFolders(dir: string) {
   const stat = lstatSync(dir);
   if (!stat.isDirectory()) return;
-  if ((stat.mode & 0o777) === 0) chmodSync(dir, 0o700);
+  if ((stat.mode & 0o700) !== 0o700) chmodSync(dir, 0o700);
   for (const entry of readdirSync(dir, { withFileTypes: true }))
     if (entry.isDirectory()) unlockTestFolders(join(dir, entry.name));
 }

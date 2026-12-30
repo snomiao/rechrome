@@ -1,7 +1,7 @@
-import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { Database, constants } from "bun:sqlite";
+import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
+import { pathToFileURL } from "url";
 
 function varint(b: Buffer, cursor: { p: number }): number {
   let value = 0;
@@ -94,9 +94,9 @@ function* logRecords(b: Buffer): Generator<Buffer> {
 function readExtensionTokenFromSqlite(userDataDir: string, profileDir: string, extensionId: string): string | null {
   const path = join(userDataDir, profileDir, "LocalStorage");
   if (!existsSync(path)) return null;
-  const query = (file: string, readonly: boolean): string | null => {
-    const db = new Database(file, readonly ? { readonly: true } : undefined);
+  const query = (db: Database, privateIndex = false): string | null => {
     try {
+      if (privateIndex) db.run("PRAGMA locking_mode=EXCLUSIVE");
       const row = db.query(
         "SELECT e.value AS value, e.value_compression_type AS compression FROM map_entries e JOIN maps m ON m.row_id = e.map_id WHERE m.storage_key = ? AND e.key = ?",
       ).get(Buffer.from(`chrome-extension://${extensionId}/`, "latin1"), Buffer.from("\x01auth-token", "latin1")) as { value: Uint8Array; compression: number } | null;
@@ -105,18 +105,32 @@ function readExtensionTokenFromSqlite(userDataDir: string, profileDir: string, e
       return /^\x01[A-Za-z0-9_-]{43}$/.test(value) ? value.slice(1) : null;
     } finally { db.close(); }
   };
-  // Chrome keeps the file in WAL mode. While Chrome runs, a recent write (a freshly minted token)
-  // can sit in the -wal file only, and a read-only open sees it. Once Chrome has exited and
-  // removed the -shm file, a read-only open fails (SQLITE_CANTOPEN): then read a private copy of
-  // the file and its -wal, which never touches Chrome's own files. (No `file:` URIs: Bun's SQLite
-  // on Linux does not take them.)
-  try { return query(path, true); } catch {}
-  const tmp = mkdtempSync(join(tmpdir(), "rech-ls-"));
+  // A running Chrome's newest value can be in the WAL alone.
+  try { return query(new Database(path, { readonly: true })); }
+  catch (e) {
+    // Only retry a store that SQLite could not open read-only. Respect a busy database.
+    if (!/^SQLITE_(CANTOPEN|READONLY)/.test((e as { code?: string }).code ?? "")) return null;
+  }
+  // A closed store can lack -shm. A killed reader used to strand a copy of
+  // LocalStorage in the temp directory. Only read a stable store in place.
+  const stamp = (file: string) => {
+    const s = statSync(file, { bigint: true, throwIfNoEntry: false });
+    return s && `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  };
+  const hasSidecar = () => stamp(path + "-shm") || stamp(path + "-journal");
   try {
-    copyFileSync(path, join(tmp, "LocalStorage"));
-    if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, join(tmp, "LocalStorage-wal"));
-    return query(join(tmp, "LocalStorage"), false);
-  } catch { return null; } finally { rmSync(tmp, { recursive: true, force: true }); }
+    const main = stamp(path), wal = stamp(path + "-wal");
+    if (!main || hasSidecar()) return null;
+    const uri = pathToFileURL(path);
+    // immutable ignores the WAL. If one remains, have SQLite build its index
+    // in memory (exclusive mode) on a read-only connection without file locks.
+    // Reject the result if either file changed or a shared index appeared.
+    if (wal) uri.searchParams.set("vfs", process.platform === "win32" ? "win32-none" : "unix-none");
+    else uri.searchParams.set("immutable", "1");
+    // Enable URI parsing explicitly, including on Linux.
+    const value = query(new Database(uri.href, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI), !!wal);
+    return !hasSidecar() && main === stamp(path) && wal === stamp(path + "-wal") ? value : null;
+  } catch { return null; }
 }
 
 export function readExtensionTokenFromProfile(userDataDir: string, profileDir: string, extensionId: string): string | null {
