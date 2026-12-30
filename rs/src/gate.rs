@@ -111,6 +111,23 @@ pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn stdout_stat() -> Option<libc::stat> {
+    // SAFETY: fstat only fills the struct it is given.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    (unsafe { libc::fstat(1, &mut st) } == 0).then_some(st)
+}
+
+#[cfg(unix)]
+pub fn stdout_is_socket() -> bool {
+    stdout_stat().is_some_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFSOCK)
+}
+
+#[cfg(not(unix))]
+pub fn stdout_is_socket() -> bool {
+    false
+}
+
 /// Whether stdout is a device other than a terminal or /dev/null (/dev/full,
 /// a serial line): a write there may fail with an error other than EPIPE,
 /// where rechrome.ts dies with bun's own report. Handed back before a
@@ -118,9 +135,8 @@ pub fn startup(cwd: &Path, home: &Path, root: &Path) -> Result<(), HandBack> {
 #[cfg(unix)]
 pub fn stdout_device() -> bool {
     use std::os::unix::fs::MetadataExt;
-    // SAFETY: fstat only fills the struct it is given.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(1, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFCHR {
+    let Some(st) = stdout_stat() else { return false };
+    if st.st_mode & libc::S_IFMT != libc::S_IFCHR {
         return false;
     }
     #[allow(clippy::unnecessary_cast)]

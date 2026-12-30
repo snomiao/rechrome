@@ -5380,6 +5380,26 @@
       ]
     },
     {
+      "name": "r5: stdout gets ENOTCONN on macOS, with a download",
+      "args": [
+        "screenshot"
+      ],
+      "skip": {
+        "linux": "macOS socket behavior",
+        "win32": "macOS socket behavior"
+      },
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"*\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"saved\\n\",\"stderr\":\"\",\"files\":[\"shot.png\"]}}]},\"files\":{\"shot.png\":{\"status\":200,\"raw\":\"PNG\"}}}",
+        "PARITY_UNCONNECTED_STDOUT": "1"
+      },
+      "after": [
+        "ls -A .rechrome/output 2>&1 || true",
+        "cat .rechrome/output/shot.png 2>&1 || true",
+        "cat <ROOT>/requests.log 2>/dev/null || true"
+      ]
+    },
+    {
       "name": "r5: a directory where a click's snapshot goes: the click is done, the next file is saved",
       "args": [
         "click",

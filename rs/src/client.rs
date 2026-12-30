@@ -549,14 +549,11 @@ impl Client {
         }
         match &stdout {
             Out::Text(stdout) if !stdout.is_empty() => {
-                // run() waits for the write: EPIPE (a reader that went
-                // away) is not an error and says nothing (rechrome.ts keeps
-                // bun's report of it quiet), any other failure ends the
-                // command with its code and exit code 1, before any
-                // download.
+                // A reader that stops early still wants the files. Other
+                // write failures end the command before any download.
                 let mut out = std::io::stdout();
                 if let Err(e) = out.write_all(lossy(stdout).as_bytes()).and_then(|()| out.flush()) {
-                    if e.kind() != std::io::ErrorKind::BrokenPipe && errno_code(&e) != Some("EPIPE") {
+                    if !stdout_reader_gone(&e, gate::stdout_is_socket()) {
                         let Some(code) = errno_code(&e) else { return Err(self.decline()) };
                         self.error_line(&format!("[rech] cannot write to stdout: {code}"));
                         return Err(Stop::Exit(1));
@@ -867,6 +864,14 @@ fn to_number(text: &[u16]) -> f64 {
         return f64::NAN;
     }
     s.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+fn stdout_reader_gone(e: &std::io::Error, socket: bool) -> bool {
+    // Node can use a socket pair for a child's stdout. On macOS, closing
+    // the reader during a large write can give ENOTCONN instead of EPIPE.
+    // A disconnected filesystem can give ENOTCONN too, so check the fd.
+    e.kind() == std::io::ErrorKind::BrokenPipe || errno_code(e) == Some("EPIPE")
+        || (cfg!(target_os = "macos") && socket && e.kind() == std::io::ErrorKind::NotConnected)
 }
 
 /// The code bun gives a failed system call (`error.code`): the name of its
@@ -1204,6 +1209,19 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_departed_stdout_reader_allows_downloads_after_a_write_error() {
+        let gone = |code, socket| stdout_reader_gone(&std::io::Error::from_raw_os_error(code), socket);
+        assert!(gone(libc::EPIPE, false));
+        assert!(gone(libc::EPIPE, true));
+        assert_eq!(gone(libc::ENOTCONN, true), cfg!(target_os = "macos"));
+        assert!(!gone(libc::ENOTCONN, false));
+        assert!(!gone(libc::ENOSPC, false));
+        assert!(!gone(libc::EFBIG, false));
+        assert!(!gone(libc::EIO, true));
+    }
 
     #[test]
     fn links_and_codes() {
