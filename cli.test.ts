@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { formatToken, newToken } from "./secret.ts";
 import { rechCli, localDaemonBase, shareLinkParts, listenerNextSteps, unknownCommandHint, notConnectedMessage, chooseShareListener, matchProfileLoosely, preferManagementListener, promptChoice, type RechHandlers } from "./rechrome.ts";
-import { applyIsolateArg, pickSessionName, rechSeparatorIndex as rechSep, isAudioInvocation, transportUrl } from "./rechrome.ts";
+import { applyIsolateArg, pickSessionName, rechSeparatorIndex as rechSep, isAudioInvocation, parseWakeArgs, transportUrl, wakeTab } from "./rechrome.ts";
 import { isIsoSession } from "./serve.ts";
 
 const cliHome = mkdtempSync(join(tmpdir(), "rech-cli-"));
@@ -317,6 +317,49 @@ async function runRech(args: string[], env: Record<string, string | undefined>, 
   const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { code, stdout, stderr };
 }
+
+test("wake accepts one URL and only an explicit --focus requests the foreground", () => {
+  expect(parseWakeArgs(["wake", "EXAMPLE.org"])).toEqual({ url: "https://example.org/", focus: false });
+  expect(parseWakeArgs(["wake", "--focus", "localhost:3000/a b"])).toEqual({ url: "http://localhost:3000/a%20b", focus: true });
+  expect(parseWakeArgs(["wake", "about:blank", "--focus"])).toEqual({ url: "about:blank", focus: true });
+  for (const invalid of [[], ["--focus"], ["a.test", "b.test"], ["--fg", "a.test"], ["javascript:alert(1)"], ["https://"]])
+    expect(() => parseWakeArgs(["wake", ...invalid])).toThrow();
+});
+
+test("wake matches the whole URL, prefers the current copy and leaves crashed tabs alone", () => {
+  const url = "https://example.org/a_(b)?q=1#top";
+  const list = `### Result
+- 0: [${url}](${url}2)
+- 2: [Failed](${url}) [crashed]
+- 4: [A [title]](${url})
+- 5: (current) [B](${url})`;
+  expect(wakeTab(list, url)).toBe(5);
+  expect(wakeTab(list.replace("(current) ", ""), url)).toBe(4);
+  expect(wakeTab(list, "https://example.org/a_(b)?q=1")).toBeUndefined();
+  expect(wakeTab(list, "https://example.org/a_(b)?q=2#top")).toBeUndefined();
+});
+
+test("wake prints help offline and stops if it cannot inspect the session", async () => {
+  const offline = { RECHROME_URL: "", HOME: "/nonexistent-home" };
+  const help = await runRech(["-s=work", "wake", "--help"], offline);
+  expect(help.code).toBe(0);
+  expect(help.stdout).toContain("wake [--focus] <url>");
+  const calls: string[][] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    if (new URL(req.url).pathname !== "/run") return new Response("rech server\n");
+    const body = await req.json() as { args: string[] };
+    calls.push(body.args);
+    return Response.json({ status: 1, stdout: "", stderr: "Could not list tabs" });
+  } });
+  try {
+    const env = { ...offline, RECHROME_URL: server.url.href };
+    expect((await runRech(["wake", "--focus"], env)).code).toBe(2);
+    const failed = await runRech(["-s=work", "wake", "--focus", "example.org"], env);
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain("Could not list tabs");
+    expect(calls).toEqual([["-s=work", "tab-list"]]);
+  } finally { server.stop(true); }
+});
 
 test("connect routes stdin, file and environment through the CLI", async () => {
   const requests: string[] = [];
@@ -675,6 +718,17 @@ describe("open retries once when the extension bridge times out", () => {
     } });
     try { await body(calls, `http://127.0.0.1:${server.port}/#key=stub-key-0123456789`); } finally { server.stop(true); }
   }
+
+  test("wake never closes a session on a timeout, even when it had to start one", async () => {
+    await withDaemon([
+      { status: 1, stdout: "Browser 'work' is not open.\n", stderr: "" },
+      { status: 1, stdout: "", stderr: timeout },
+    ], async (calls, url) => {
+      const { code } = await runRech(["-s=work", "wake", "a.test"], { RECHROME_URL: url });
+      expect(code).toBe(1);
+      expect(calls).toEqual([["-s=work", "tab-list"], ["-s=work", "open", "https://a.test/"]]);
+    });
+  });
 
   test("a timed-out open closes the session and succeeds on the retry", async () => {
     await withDaemon([{ status: 1, stdout: "", stderr: timeout }, { status: 0, stdout: "### Browser opened\n", stderr: "" }], async (calls, url) => {

@@ -1105,6 +1105,41 @@ test.skipIf(!enabled)("one of two sessions in a tab group is lost and comes back
   expect(h.launches()).toBe(h.started);
 }, 240_000);
 
+test.skipIf(!enabled)("wake keeps a personal tab in a shared group untouched, even at the same URL", async () => {
+  const h = await startLinked();
+  // A tab put into a group with two sessions stays personal. In a solo group Chrome's
+  // extension treats the drag as an explicit handoff to that session.
+  await h.rech("-s=second", "wake", h.url("/second"));
+  await until("one shared group", async () => (await groupsIn(h.browser))[0]?.tabs.join() === "/first,/second");
+  const address = h.url("/same?q=1#part");
+  const personal = await h.browser.load(address);
+  await h.browser.show(personal);
+  await h.browser.ask(`chrome.tabs.query({}).then(tabs => chrome.tabs.group({
+    tabIds: [tabs.find(t => t.url.includes("/same?")).id], groupId: tabs.find(t => t.url.endsWith("/first")).groupId
+  }))`);
+  await until("the personal tab in the group", async () => (await groupsIn(h.browser))[0]?.tabs.includes("/same") === true);
+  const active = async () => (await h.browser.ask("chrome.tabs.query({active:true}).then(tabs => tabs.map(t => ({ id: t.id, url: t.url })))"))[0] as { id: number; url: string };
+  const before = await active();
+  expect(before.url).toBe(address);
+  const copies = async () => (await h.browser.pages()).filter(u => u === address).length;
+  await h.rech("-s=first", "wake", address);
+  await until("a separate tab for this session", async () => await copies() === 2);
+  expect(await active()).toEqual(before);
+  await h.rech("-s=first", "eval", "() => { window.stillHere = 42 }");
+  await h.rech("-s=first", "wake", h.url("/first"));
+  expect(await active()).toEqual(before);
+  await h.rech("-s=first", "wake", "--focus", address);
+  await until("the session's own matching tab in front", async () => {
+    const tab = await active();
+    return tab.id !== before.id && tab.url === address;
+  });
+  expect(await h.rech("-s=first", "eval", "() => window.stillHere")).toContain("42");
+  expect(await copies()).toBe(2);
+  await h.rech("-s=first", "close");
+  await until("the personal tab remains", async () => await copies() === 1);
+  expect((await h.browser.page(address))?.id).toBe(personal.id);
+}, 180_000);
+
 test.skipIf(!enabled)("a tab of the user's in the group of two sessions stays the user's, also after a reload of the extension", async () => {
   const h = await startLinked({ RECH_TAB_GRACE: "600000" });
   await h.rech("-s=second", "open", h.url("/second"));
