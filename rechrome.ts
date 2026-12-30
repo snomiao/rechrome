@@ -2471,19 +2471,59 @@ export function parseWakeArgs(args: readonly string[]): { url: string; focus: bo
   return { url: url.href, focus };
 }
 
-/** Only the session's tab-list, never Chrome's list of windows or tab groups.
- * Match the full URL suffix: a title can contain brackets and a URL can contain parentheses. */
-export function wakeTab(list: string, url: string): number | undefined {
+/** The first ]( separates the title from the address. A later one can be part of
+ * the URL itself. Don't interpret that suffix as a second, different address. */
+export function wakeTab(list: string, url: string, currentOnly = false): number | undefined {
   let first: number | undefined;
-  for (const raw of list.split(/\r?\n/)) {
-    const line = raw.replace(/ \[isolatedContext: .*\]$/, "");
-    const row = /^- (\d+): (\(current\) )?\[/.exec(line);
-    if (!row || !line.endsWith(`](${url})`)) continue;
+  for (const line of list.split(/\r?\n/)) {
+    const row = /^- (\d+): (\(current\) )?\[.*?\]\((.*?)\)(?: \[isolatedContext: .*\])?$/.exec(line);
+    if (!row || row[3] !== url) continue;
     const index = Number(row[1]);
     if (row[2]) return index;
     first ??= index;
   }
-  return first;
+  return currentOnly ? undefined : first;
+}
+
+const missingSession = /^(?:the )?browser '[^'\r\n]*' is not open\b/im;
+type ServeReply = Awaited<ReturnType<typeof callServe>>;
+
+/** All operations stay on one session, including when the daemon predates wake. */
+async function wakeInSession(
+  { url, focus }: ReturnType<typeof parseWakeArgs>,
+  send: (...command: string[]) => Promise<ServeReply>,
+  keep: (reply: ServeReply, full?: boolean) => Promise<void>,
+): Promise<ServeReply> {
+  let list = await send("tab-list");
+  let started = false;
+  if (list.status !== 0 && !list.notReplayed && !listsTabs(list.stdout ?? "") && (missingSession.test(list.stdout) || missingSession.test(list.stderr))) {
+    // A bare open takes back lost tabs where they were. An address here would
+    // navigate one of them, or overwrite a tab opened since the first lookup.
+    await keep({ ...list, stdout: "", stderr: "" });
+    const open = await send("open");
+    if (open.status !== 0) return open;
+    started = !open.existingSession && /^### Browser .* opened/m.test(open.stdout) && !/\btabs? back\b/.test(open.stderr);
+    await keep(open);
+    list = await send("tab-list");
+  }
+  if (list.status !== 0) return list;
+  const tabs = list.stdout ?? "";
+  if (!listsTabs(tabs) && !/^No open tabs\./m.test(tabs))
+    return { ...list, status: 1, stderr: "[rech] wake could not read this session's tab list. Run rech tab-list to check it.\n" };
+  await keep(list);
+  const index = wakeTab(tabs, url);
+  // Only use the blank tab of a brand-new session. Leave even a blank tab of
+  // an existing session alone: a script may have put content on it.
+  const blank = started && wakeTab(tabs, "about:blank", true) === 0 && !/^- [1-9]\d*:/m.test(tabs);
+  const selected = index === undefined ? await send(blank ? "goto" : "tab-new", url) : await send("tab-select", String(index));
+  if (selected.status !== 0) return selected;
+  // Tab numbers can shift between the two commands. Never focus a different page.
+  if (index !== undefined && wakeTab(selected.stdout ?? "", url, true) === undefined)
+    return { ...selected, status: 1, stderr: (selected.stderr ?? "") + "[rech] wake could not confirm the selected URL. Check rech tab-list.\n" };
+  if (!focus) return selected;
+  // Explicit focus reports an error if it fails, including over another computer.
+  await keep(selected, true);
+  return send("focus");
 }
 
 // Pull a global `--profile <val>` / `--profile=<val>` out of the leading flags of an argv.
@@ -2652,8 +2692,15 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     : remoteClientEnv(url, effectiveProfile);
   const effectiveEnv = { ...resolvedEnv, ...overrideEnv };
   let secret: string | undefined;
-  let result: Awaited<ReturnType<typeof callServe>> | undefined;
-  const missingSession = /^(?:the )?browser '[^'\r\n]*' is not open\b/im;
+  // The daemon already masks the value; this is a second line of defence for an older daemon.
+  // Then any secret-shaped string (API keys, tokens) in page text, unless RECH_REDACT=0.
+  const scrub = (s: string) => {
+    if (!s) return s;
+    if (secret) s = s.replaceAll(secret, SECRET_MASK);
+    if (process.env.RECH_REDACT === "0") return s;
+    try { return redact(s).text; } catch { return s; } // missing rules must not swallow output
+  };
+  let result: ServeReply | undefined;
   const cmdIdx = args.findIndex(a => !a.startsWith("-s="));
   if (!opts.verbatim && edit.args[0] === "wake") {
     let wake: ReturnType<typeof parseWakeArgs>;
@@ -2662,23 +2709,14 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${WAKE_USAGE}`);
       process.exit(2);
     }
-    // Use the existing session-scoped commands, including with an older daemon.
-    // Only a definite missing session allows open: on a live one it could replace the current page.
-    const listed = await callServe(url, [...edit.options, "tab-list"], overrideEnv, identity);
-    const tabs = listed.stdout ?? "";
-    // Keep the outer command as wake. An open that times out normally closes the
-    // session and retries, which would risk any tabs the session just recovered.
-    const act = (...command: string[]) => callServe(url, [...edit.options, ...command], overrideEnv, identity, false, undefined, undefined, wake.focus);
-    if (listed.status === 0 && (listsTabs(tabs) || /^No open tabs\./m.test(tabs))) {
-      const index = wakeTab(tabs, wake.url);
-      result = index === undefined ? await act("tab-new", wake.url) : await act("tab-select", String(index));
-    } else if (listed.status === 0) {
-      result = { status: 1, stdout: "", stderr: "[rech] wake could not read this session's tab list. Run rech tab-list to check it.\n" };
-    } else if (!listed.notReplayed && !listsTabs(tabs) && (missingSession.test(tabs) || missingSession.test(listed.stderr))) {
-      result = await act("open", wake.url);
-    } else {
-      result = listed;
-    }
+    result = await wakeInSession(wake, (...command) => callServe(url, [...edit.options, ...command], overrideEnv, identity), async (reply, full) => {
+      // Even tab-list can hand over a pending download. Collect it now, before
+      // another command can time out or lose the connection.
+      const text = reply.stdout ?? "";
+      const visible = full ? text : text.split(/(?=^### )/m).filter(part => /^### (Events|Browser |Error|Modal state|Paused)/.test(part)).join("");
+      if (reply.stderr) process.stderr.write(scrub(reply.stderr));
+      await writeOutput(url, identity.dataDir, scrub(visible), reply.files);
+    });
   }
   if (args[cmdIdx] === "audio") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(AUDIO_USAGE); return; }
@@ -2826,14 +2864,6 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     }
   }
   const served = result ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret, opts.foreground);
-  // The daemon already masks the value; this is a second line of defence for an older daemon.
-  // Then any secret-shaped string (API keys, tokens) in page text, unless RECH_REDACT=0.
-  const scrub = (s: string) => {
-    if (!s) return s;
-    if (secret) s = s.replaceAll(secret, SECRET_MASK);
-    if (process.env.RECH_REDACT === "0") return s;
-    try { return redact(s).text; } catch { return s; } // missing rules must not swallow output
-  };
   const { files, existingSession } = served;
   const status = served.status;
   let stdout = scrub(served.stdout ?? ""), stderr = scrub(served.stderr ?? "");
@@ -2896,6 +2926,12 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     }
     process.stderr.write(stderr);
   }
+  const lost = await writeOutput(url, identity.dataDir, stdout, files);
+  process.exit(lost && !status && wantsFile(args) ? 1 : status);
+}
+
+/** Write the reply and return whether any of its downloads failed. */
+async function writeOutput(url: string, dataDir: string, stdout: string, files?: string[]): Promise<boolean> {
   // Wait for the write: process.exit() below would otherwise cut a pipe off at its buffer
   // (128 KiB), e.g. a large run-code result read through `| jq`. A reader that stops early
   // (`| head`) closes the pipe: that is EPIPE, not an error. Any other failure ends the
@@ -2919,10 +2955,10 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     const miss = (line: string) => { console.error(`[rech] ${line}`); lost = true; };
     // This machine cannot save it: a file in the way, a directory where a file goes, a full disk.
     const cannotSave = (what: string, e: unknown) => miss(`cannot save ${what}: ${(e as NodeJS.ErrnoException)?.code ?? String(e)}`);
-    const dlDir = join(identity.dataDir, "output");
+    const dlDir = join(dataDir, "output");
     let hasFolder = false;
     try {
-      await ensureProjectDir(identity.dataDir);
+      await ensureProjectDir(dataDir);
       mkdirSync(dlDir, { recursive: true });
       hasFolder = true;
     } catch (e) { cannotSave(`the downloads into ${dlDir}`, e); }
@@ -2940,10 +2976,9 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       try { await Bun.write(dest, got.body); } catch (e) { cannotSave(dest, e); continue; }
       console.error(`[rech] downloaded: ${dest}`);
     }
-    if (lost && !status && wantsFile(args)) process.exit(1);
+    return lost;
   }
-
-  process.exit(status);
+  return false;
 }
 
 /** Swap the client-side fill-secret args for the wire form and read the value (or TOTP code). */

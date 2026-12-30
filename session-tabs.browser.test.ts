@@ -1138,6 +1138,18 @@ test.skipIf(!enabled)("wake keeps a personal tab in a shared group untouched, ev
   await h.rech("-s=first", "close");
   await until("the personal tab remains", async () => await copies() === 1);
   expect((await h.browser.page(address))?.id).toBe(personal.id);
+
+  // Deliberately hand a different tab to the one remaining session.
+  await until("the second session alone", async () => (await groupsIn(h.browser))[0]?.title === "second");
+  const given = await h.browser.load(h.url("/given"));
+  await h.browser.ask(`chrome.tabs.query({}).then(tabs => chrome.tabs.group({
+    tabIds: [tabs.find(t => t.url.endsWith("/given")).id], groupId: tabs.find(t => t.url.endsWith("/second")).groupId
+  }))`);
+  await until("the second session has the given tab", async () => (await h.rech("-s=second", "tab-list")).includes(h.url("/given")));
+  await h.rech("-s=second", "wake", h.url("/given"));
+  expect((await h.browser.pages()).filter(u => u === h.url("/given"))).toHaveLength(1);
+  expect((await h.browser.page(h.url("/given")))?.id).toBe(given.id);
+  expect(await h.rech("-s=second", "eval", "() => location.pathname")).toContain("/given");
 }, 180_000);
 
 test.skipIf(!enabled)("a tab of the user's in the group of two sessions stays the user's, also after a reload of the extension", async () => {
