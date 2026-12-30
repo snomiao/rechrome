@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,11 @@ export function temporaryDirectory(prefix: "rt-" | "rech-ui-dev-"): Promise<stri
       detached: true, windowsHide: true, stdin: "ignore", stdout: "ignore", stderr: "inherit",
       ipc(path) {
         owner.unref(); // the helper must not keep its parent alive
+        // Only our Bun children inherit the preload, including detached bridges.
+        const option = JSON.stringify("--preload=" + join(import.meta.dir, "test-child.ts").replaceAll("\\", "/"));
+        const options = process.env.BUN_OPTIONS ?? "";
+        if (!options.includes(option)) process.env.BUN_OPTIONS = (options + " " + option).trim();
+        process.env.TEST_RECHROME_ROOT = path as string;
         resolve(path as string);
       },
       onExit() { reject(new Error("Temporary directory helper exited before it was ready")); },
@@ -36,10 +41,17 @@ if (import.meta.main) {
     throw new Error("Expected an IPC parent and a temporary directory prefix");
   const dir = mkdtempSync(join(tmpdir(), prefix));
   try {
+    const running = join(dir, ".running"), stopping = join(dir, ".stopping");
+    mkdirSync(running);
     await new Promise<void>(resolve => {
       process.once("disconnect", resolve);
       process.send!(dir);
     });
+    // Stop accepting new writers before looking for any that are still alive.
+    // A child killed separately can't remove its marker, so bound the wait.
+    renameSync(running, stopping);
+    for (const until = Date.now() + 2000; readdirSync(stopping).length && Date.now() < until;)
+      await Bun.sleep(25);
   } finally {
     const remove = () => rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     try { remove(); }

@@ -715,7 +715,7 @@ bun link          # exposes global rechrome / rech from this checkout
 bun run test      # rechrome's test suite (plain `bun test` also picks up submodule tests)
 ```
 
-Run tests from the repository root so Bun loads `bunfig.toml`. Each test process and its children get a private temporary directory through `os.tmpdir()`. A helper removes that directory when the test process exits, even if it was killed. It never searches for old directories by name. Use `tmpdir()` for new fixtures and still close servers and stop child processes in teardown.
+Run tests from the repository root so Bun loads `bunfig.toml`. Each test process and its children get a private temporary directory through `os.tmpdir()`. A helper removes that directory when the test process exits, even if it was killed. It never searches for old directories by name. A Bun preload lets a Rechrome child with a temporary home exit before cleanup so its logs cannot recreate the directory. Use `tmpdir()` for new fixtures and still close servers and stop child processes in teardown.
 
 Settings UI (`ui/`, Vite + React + Tauri in `ui/src-tauri`, and built into `public/admin/` for `rechrome.pages.dev/admin/`):
 

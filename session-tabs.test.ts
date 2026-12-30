@@ -152,7 +152,9 @@ async function fakeDaemon(session: string, tabs: Tab[], opts: { hang?: boolean; 
   const browser = new MockBrowser(tabs);
   const seen: Seen[] = [];
   let current = browser.pages.at(-1)!;
-  const path = join(root, `0123456789abcdef-${session}.sock`);
+  // A private test root can put the workspace-prefixed form over macOS's 104 bytes.
+  const hashed = join(root, `0123456789abcdef-${session}.sock`);
+  const path = Buffer.byteLength(hashed) < 104 ? hashed : join(root, `${session}.sock`);
   const server = createServer((sock: Socket) => {
     let buf = "";
     sock.setEncoding("utf8");
