@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm, symlink } from "fs/promises";
 import { readdirSync, statSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import { createServer, type Server } from "net";
 import { serviceUrl } from "./listeners.ts";
@@ -11,8 +12,8 @@ const ffmpeg = resolveFfmpeg();
 // serve's record route end to end: a real daemon and real ffmpeg, with a stand-in for the
 // session's browser (its cliDaemon socket answers run-code with JPEG frames).
 test.skipIf(!ffmpeg)("record: a timed recording holds the request past 10 s, start/stop, a gone tab, and --filename never overwrites", async () => {
-  // Short root: a unix socket path must fit in ~104 bytes.
-  const root = await mkdtemp("/tmp/rech-rec-");
+  // Use the test run's private root. Keep the extra component short for the socket.
+  const root = await mkdtemp(join(tmpdir(), "r-"));
   const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("reserved") });
   const port = reserve.port!;
   reserve.stop(true);

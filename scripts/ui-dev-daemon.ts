@@ -6,15 +6,15 @@
 //
 //   bun scripts/ui-dev-daemon.ts          # prints the HOME to run Vite with, then keeps running
 //   HOME=<that dir> bun run ui:dev         # in another terminal: hot-reloading UI against it
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { temporaryDirectory } from "./temporary-directory.ts";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { newToken } from "../secret.ts";
 import { appendAudit, type NewAuditEntry } from "../audit.ts";
 
 const repo = join(import.meta.dir, "..");
-const home = mkdtempSync(join(tmpdir(), "rech-ui-dev-"));
+const home = await temporaryDirectory("rech-ui-dev-");
 const rech = join(home, ".rechrome");
 mkdirSync(rech, { recursive: true });
 mkdirSync(join(home, "Shared"));
@@ -133,6 +133,7 @@ rechrome UI dev daemon (throwaway, fake browser) — HOME=${home}
   Vite dev:  HOME=${home} bun run ui:dev     (prints a browser link for this throwaway daemon)
   App:       HOME=${home} bun run ui:app     (with ui:dev running)
 Ctrl-C stops it.`);
-process.on("SIGINT", () => { child.kill(); process.exit(0); });
-process.on("SIGTERM", () => { child.kill(); process.exit(0); });
+// Let the daemon finish writing before the helper removes its HOME.
+process.on("SIGINT", () => child.kill());
+process.on("SIGTERM", () => child.kill());
 await child.exited;
