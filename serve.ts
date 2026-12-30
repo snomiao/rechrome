@@ -1811,6 +1811,17 @@ export async function serve() {
       let body: any;
       try { body = await readRequestJson(req); }
       catch { return Response.json({ status: 1, stdout: "", stderr: "Invalid JSON or command envelope exceeds the size limit\n" }, { status: 400 }); }
+      // wake sends a bare open so an older daemon cannot navigate a recovered
+      // tab. Treat its startup address exactly like an open operand for audit,
+      // authorization, website restrictions and computer placement.
+      const startOnly = body?.initialUrl !== undefined;
+      if (startOnly) {
+        const args = Array.isArray(body.args) && body.args.every((a: unknown) => typeof a === "string") ? splitSessionArgs(body.args).args : [];
+        if (args.length !== 1 || args[0] !== "open" || typeof body.initialUrl !== "string" ||
+            !/^(?:https?:\/\/|file:\/\/|about:blank$)/.test(body.initialUrl) || !URL.canParse(body.initialUrl))
+          return Response.json({ status: 1, stdout: "", stderr: "Invalid startup address or command\n" }, { status: 400 });
+        body.args.push(body.initialUrl);
+      }
       {
         const raw: unknown[] = Array.isArray(body) ? body : Array.isArray(body?.args) ? body.args : [];
         // The command word first, as auditArgs expects: behind an option (`--raw type <text>`) the
@@ -2262,15 +2273,18 @@ export async function serve() {
       // converts to `goto` to reuse the live browser. (Guarding on filteredArgs.length===1
       // was dead — about:blank/<url> is already appended above, so length is always >=2.)
       if (isOpenCmd) {
+        const uncertain = () => Response.json({ status: 1, stdout: "", stderr: "[rech] wake could not confirm the session was closed. Try rech tab-list.\n", files: [] });
         try {
           // Without an answer the CLI's `open` ends the session and starts over. On a busy computer a session
           // that is fine can take longer than 5 s, so one whose process is known to run gets more time.
           const running = watches.has(namespacedSession), patience = running ? 20_000 : 5_000;
           const tabList = ["tab-list", `-s=${namespacedSession}`];
           const list = readCommand ? await runOnSession(tabList, namespacedSession, runWorkDir, patience, { aside: true }) : await runCli(tabList, runWorkDir, patience);
+          if (startOnly && list && !listsTabs(list.stdout) && !/^(?:the )?browser '[^'\r\n]*' is not open\b/im.test(list.stdout + "\n" + list.stderr))
+            return uncertain();
           if (list?.timedOut && running) log(`session ${namespacedSession} is running but did not list its tabs in ${patience / 1000}s; starting its browser again`);
           if (list && (list.status === 0 ? list.stdout.trim() : listsTabs(list.stdout))) {
-            if (isOpenNoUrl) {
+            if (isOpenNoUrl || startOnly) {
               log(`session ${namespacedSession} already has tabs, returning tab-list hint`);
               guard = undefined; // like tab-list
               return Response.json({
@@ -2289,6 +2303,7 @@ export async function serve() {
           }
         } catch (e) {
           log(`tab-list check failed: ${e}`);
+          if (startOnly) return uncertain();
         }
       }
 
@@ -2304,7 +2319,7 @@ export async function serve() {
         PLAYWRIGHT_MCP_BACKGROUND: extensionMode ? "1" : undefined,
         // How it opens its tab without starting Chrome (extension-link.ts).
         PLAYWRIGHT_MCP_EXTENSION_LINK: extensionMode ? links?.forSession(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN) : undefined,
-        PLAYWRIGHT_MCP_EXTENSION_RESUME: isOpenNoUrl ? "1" : undefined,
+        PLAYWRIGHT_MCP_EXTENSION_RESUME: isOpenNoUrl || startOnly ? "1" : undefined,
         // Enable extension bridge when credentials are present
         ...(passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_ID && passthroughEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN
           ? { PLAYWRIGHT_MCP_EXTENSION: "1" }
@@ -2652,6 +2667,7 @@ export async function serve() {
         status,
         stdout: rebrand(stdout),
         stderr: rebrand(stderr),
+        ...(startOnly && !tookBack && status === 0 ? { startedAtUrl: true } : {}),
         // Normalize any platform separators to "/" so relative paths are portable across
         // a cross-OS daemon↔client (e.g. Windows daemon serving a Linux container client).
         files: [...outputFiles].map((p) => (outputPrefix + p).replaceAll("\\", "/")),

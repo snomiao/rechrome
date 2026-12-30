@@ -338,6 +338,7 @@ test("wake matches the whole URL, prefers the current copy and leaves crashed ta
   expect(wakeTab(list, "https://example.org/a_(b)?q=1")).toBeUndefined();
   expect(wakeTab(list, "https://example.org/a_(b)?q=2#top")).toBeUndefined();
   expect(wakeTab("- 0: (current) [A](https://one.test/a](https://two.test/)\n- 1: [B](https://two.test/)", "https://two.test/")).toBe(1);
+  expect(wakeTab("- 0: (current) [A](https://one.test/a](https://two.test/)", "https://one.test/a](https://two.test/")).toBeUndefined();
 });
 
 test("wake prints help offline and stops if it cannot inspect the session", async () => {
@@ -371,7 +372,7 @@ test("wake collects pending files and events before the next command, and report
     if (path !== "/run") return new Response("rech server\n");
     const { args } = await req.json() as { args: string[] };
     const cmd = args[0]!;
-    calls.push(cmd);
+    calls.push(args.join(" "));
     if (cmd === "focus") return Response.json({ status: 1, stdout: "", stderr: "Cannot focus this tab\n" });
     return Response.json({ status: 0, stdout: `### Result\n- 0: (current) [A](https://a.test/)\n### Events\n- Received ${cmd}.txt\n`, stderr: "", files: [cmd + ".txt"] });
   } });
@@ -381,7 +382,7 @@ test("wake collects pending files and events before the next command, and report
       cwd: dir, env, stdout: "pipe", stderr: "pipe",
     });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-    expect(calls).toEqual(["tab-list", "/files/tab-list.txt", "tab-select", "/files/tab-select.txt", "focus"]);
+    expect(calls).toEqual(["tab-list", "/files/tab-list.txt", "tab-select 0", "/files/tab-select.txt", "focus 0"]);
     expect(code).toBe(1);
     expect(stderr).toContain("Cannot focus this tab");
     for (const name of ["tab-list.txt", "tab-select.txt"]) {
@@ -757,6 +758,19 @@ describe("open retries once when the extension bridge times out", () => {
       const { code } = await runRech(["-s=work", "wake", "a.test"], { RECHROME_URL: url });
       expect(code).toBe(1);
       expect(calls).toEqual([["-s=work", "tab-list"], ["-s=work", "open"]]);
+    });
+  });
+
+  test("wake leaves a blank tab returned by an older daemon alone", async () => {
+    await withDaemon([
+      { status: 1, stdout: "Browser 'work' is not open.\n", stderr: "" },
+      { status: 0, stdout: "### Browser work opened\n", stderr: "" },
+      { status: 0, stdout: "- 0: (current) [](about:blank)\n", stderr: "" },
+      { status: 0, stdout: "- 1: (current) [A](https://a.test/)\n", stderr: "" },
+    ], async (calls, url) => {
+      const { code } = await runRech(["wake", "a.test"], { RECHROME_URL: url });
+      expect(code).toBe(0);
+      expect(calls).toEqual([["tab-list"], ["open"], ["tab-list"], ["tab-new", "https://a.test/"]]);
     });
   });
 

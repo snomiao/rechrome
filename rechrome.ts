@@ -2239,7 +2239,8 @@ async function callServe(
   upload?: UploadPayload,
   secret?: string,
   foreground = false,
-): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean; computer?: string; advice?: string }> {
+  initialUrl?: string,
+): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; startedAtUrl?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean; computer?: string; advice?: string }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
   // and run() has already done so for its log line. Recomputing here would double those git
@@ -2257,7 +2258,7 @@ async function callServe(
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
   const runTimeoutMs = 70_000 + recordHoldMs(args);
-  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...(chosen ? { on: chosen } : {}), ...(balance ? { balance } : {}), ...versionFields(rechromeVersion()) });
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...(initialUrl ? { initialUrl } : {}), ...(chosen ? { on: chosen } : {}), ...(balance ? { balance } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
   if (!webrtcTarget) await waitForRestart(host); // that one is a daemon elsewhere, behind this machine's bridge
@@ -2471,13 +2472,14 @@ export function parseWakeArgs(args: readonly string[]): { url: string; focus: bo
   return { url: url.href, focus };
 }
 
-/** The first ]( separates the title from the address. A later one can be part of
- * the URL itself. Don't interpret that suffix as a second, different address. */
+/** The CLI doesn't escape ]( in a title or a URL. Never guess which one it meant. */
 export function wakeTab(list: string, url: string, currentOnly = false): number | undefined {
   let first: number | undefined;
   for (const line of list.split(/\r?\n/)) {
-    const row = /^- (\d+): (\(current\) )?\[.*?\]\((.*?)\)(?: \[isolatedContext: .*\])?$/.exec(line);
-    if (!row || row[3] !== url) continue;
+    const row = /^- (\d+): (\(current\) )?\[/.exec(line);
+    const at = line.indexOf("](");
+    if (!row || at < 0 || at !== line.lastIndexOf("](")) continue;
+    if (line.slice(at + 2).replace(/ \[isolatedContext: .*\]$/, "") !== url + ")") continue;
     const index = Number(row[1]);
     if (row[2]) return index;
     first ??= index;
@@ -2495,14 +2497,17 @@ async function wakeInSession(
   keep: (reply: ServeReply, full?: boolean) => Promise<void>,
 ): Promise<ServeReply> {
   let list = await send("tab-list");
-  let started = false;
   if (list.status !== 0 && !list.notReplayed && !listsTabs(list.stdout ?? "") && (missingSession.test(list.stdout) || missingSession.test(list.stderr))) {
-    // A bare open takes back lost tabs where they were. An address here would
-    // navigate one of them, or overwrite a tab opened since the first lookup.
+    // initialUrl is used only at startup. An older daemon sees a bare open,
+    // so any lost tabs come back where they were, even with that daemon.
     await keep({ ...list, stdout: "", stderr: "" });
     const open = await send("open");
     if (open.status !== 0) return open;
-    started = !open.existingSession && /^### Browser .* opened/m.test(open.stdout) && !/\btabs? back\b/.test(open.stderr);
+    if (open.startedAtUrl) {
+      if (!focus) return open;
+      await keep(open, true);
+      return send("focus", "0");
+    }
     await keep(open);
     list = await send("tab-list");
   }
@@ -2512,18 +2517,17 @@ async function wakeInSession(
     return { ...list, status: 1, stderr: "[rech] wake could not read this session's tab list. Run rech tab-list to check it.\n" };
   await keep(list);
   const index = wakeTab(tabs, url);
-  // Only use the blank tab of a brand-new session. Leave even a blank tab of
-  // an existing session alone: a script may have put content on it.
-  const blank = started && wakeTab(tabs, "about:blank", true) === 0 && !/^- [1-9]\d*:/m.test(tabs);
-  const selected = index === undefined ? await send(blank ? "goto" : "tab-new", url) : await send("tab-select", String(index));
+  const selected = index === undefined ? await send("tab-new", url) : await send("tab-select", String(index));
   if (selected.status !== 0) return selected;
-  // Tab numbers can shift between the two commands. Never focus a different page.
-  if (index !== undefined && wakeTab(selected.stdout ?? "", url, true) === undefined)
+  // An index can shift before tab-select. Check its reply, and name the tab
+  // explicitly when focusing, since another command can change the current tab.
+  const target = index === undefined ? /^- (\d+): \(current\) \[/m.exec(selected.stdout)?.[1] : wakeTab(selected.stdout ?? "", url, true);
+  if ((focus || index !== undefined) && target === undefined)
     return { ...selected, status: 1, stderr: (selected.stderr ?? "") + "[rech] wake could not confirm the selected URL. Check rech tab-list.\n" };
   if (!focus) return selected;
   // Explicit focus reports an error if it fails, including over another computer.
   await keep(selected, true);
-  return send("focus");
+  return send("focus", String(target));
 }
 
 // Pull a global `--profile <val>` / `--profile=<val>` out of the leading flags of an argv.
@@ -2709,7 +2713,9 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${WAKE_USAGE}`);
       process.exit(2);
     }
-    result = await wakeInSession(wake, (...command) => callServe(url, [...edit.options, ...command], overrideEnv, identity), async (reply, full) => {
+    const send = (...command: string[]) => callServe(url, [...edit.options, ...command], overrideEnv, identity,
+      false, undefined, undefined, false, command[0] === "open" ? wake.url : undefined);
+    result = await wakeInSession(wake, send, async (reply, full) => {
       // Even tab-list can hand over a pending download. Collect it now, before
       // another command can time out or lose the connection.
       const text = reply.stdout ?? "";

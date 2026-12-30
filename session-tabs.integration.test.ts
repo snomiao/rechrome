@@ -851,7 +851,7 @@ test("wake reuses an exact URL in this session and only --focus shows it", async
   expect(await wake("a.test")).toMatchObject({ code: 0 });
   const session = h.lastSession();
   expect(h.tabsOf(session)).toEqual([first]);
-  expect(h.cli().filter(l => l.cmd === "goto").map(l => l.params)).toEqual([[first]]);
+  expect(h.cli().find(l => l.cmd === "open")!.params).toEqual([first]);
   expect(JSON.parse(h.cli().find(l => l.cmd === "open")!.extension!)).toMatchObject({ background: true });
   expect((await h.rech("-s=other", "open", second, "--bg")).code).toBe(0);
   const other = h.lastSession();
@@ -864,9 +864,31 @@ test("wake reuses an exact URL in this session and only --focus shows it", async
   expect((await wake("--focus", second)).code).toBe(0);
   expect(h.cli().at(-1)).toMatchObject({ cmd: "tab-select", params: ["1"], session });
   expect(shown()).toHaveLength(1);
+  expect(shown()[0]!.index).toBe(1);
   expect(h.tabsOf(session)).toEqual([first, second]);
   expect(h.tabsOf(other)).toEqual([second]);
-  expect(h.cli().filter(l => l.cmd === "goto")).toHaveLength(1);
+  expect(h.cli().some(l => l.cmd === "goto")).toBe(false);
+  expect((await wake("--focus", "https://third.test/")).code).toBe(0);
+  expect(shown().at(-1)!.index).toBe(2);
+  expect((await h.rech("-s=fresh", "wake", "--focus", "fresh.test")).code).toBe(0);
+  expect(shown().at(-1)!.index).toBe(0);
+}, 30_000);
+
+test("wake applies normal URL restrictions and never replaces a session opened during lookup", async () => {
+  const h = await startHost({}, { modern: true });
+  const run = async (args: string[], initialUrl?: string) => JSON.parse(await h.api("/run", {
+    args, initialUrl, identity: { key: "/project", profile: "qa" },
+  }));
+  expect((await run(["open"], "file:///private.txt")).status).toBe(1);
+  expect((await run(["open"], "javascript:alert(1)")).status).toBe(1);
+  expect((await run(["close"], "https://example.com/")).status).toBe(1);
+  expect(h.cli()).toHaveLength(0);
+  expect((await run(["open", "https://first.test/"])).status).toBe(0);
+  const session = h.lastSession();
+  const other = await run(["open"], "https://second.test/");
+  expect(other).toMatchObject({ status: 0, existingSession: true });
+  expect(other.startedAtUrl).toBeUndefined();
+  expect(h.tabsOf(session)).toEqual(["https://first.test/"]);
 }, 30_000);
 
 test("wake resumes lost tabs without navigating any of them", async () => {
