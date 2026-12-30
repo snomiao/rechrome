@@ -287,6 +287,15 @@ test("what the other computer gets: no folder, no token, only what it needs", as
   expect(JSON.stringify(sent.body)).not.toMatch(/extension-token|home/);
 });
 
+test("wake keeps its address separate on the second hop so an older daemon sees a bare open", async () => {
+  const w = world();
+  const initialUrl = "https://example.com/";
+  w.others.instead = m => m.path === "/run" ? { status: 200, body: { status: 0, stdout: "", stderr: "", startedAtUrl: true } } : undefined;
+  const answer = await w.run(["open", initialUrl], { on: "desk", name: "work", more: { initialUrl } });
+  expect(w.others.got.at(-1)!.body).toMatchObject({ args: ["-s=work", "open"], initialUrl });
+  expect(answer.startedAtUrl).toBe(true);
+});
+
 test("what is secret here is masked in what comes back, and only expected fields come back", async () => {
   const w = world();
   w.secrets.push("hunter22");

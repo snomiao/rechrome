@@ -1888,6 +1888,37 @@
       "handback": "a client path of its own"
     },
     {
+      "name": "args: wake help without a connection",
+      "args": [
+        "wake",
+        "--help"
+      ],
+      "env": {
+        "PARITY_URL": null
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "wake help is local"
+    },
+    {
+      "name": "args: wake an existing tab",
+      "args": [
+        "-s=work",
+        "wake",
+        "--focus",
+        "example.org"
+      ],
+      "env": {
+        "PARITY_URL": "http://127.0.0.1:{port}/#key=k1234567890abcdef",
+        "PARITY_STUB": "{\"run\":{\"tab-list\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"- 0: [Example](https://example.org/)\\n\",\"stderr\":\"\"}}],\"tab-select\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"- 0: (current) [Example](https://example.org/)\\n\",\"stderr\":\"\"}}],\"focus\":[{\"status\":200,\"json\":{\"status\":0,\"stdout\":\"ok\\n\",\"stderr\":\"\"}}]}}"
+      },
+      "after": [
+        "sort -u <ROOT>/requests.log 2>/dev/null || true"
+      ],
+      "handback": "the client selects a session tab by URL"
+    },
+    {
       "name": "args: tab-new --fg",
       "args": [
         "tab-new",

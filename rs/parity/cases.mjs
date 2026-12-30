@@ -203,6 +203,10 @@ native("args: -s= in front of localhost", ["-s=a", "goto", "localhost:3000"]);
 native("args: -s= in front of list", ["-s=a", "list"]);
 back("args: focus --help", "a client path of its own", ["focus", "--help"]);
 back("args: focus", "a client path of its own", ["focus", "1"]);
+back("args: wake help without a connection", "wake help is local", ["wake", "--help"], { env: { PARITY_URL: null } });
+back("args: wake an existing tab", "the client selects a session tab by URL", ["-s=work", "wake", "--focus", "example.org"], {
+  env: { PARITY_STUB: stub({ "tab-list": [ok("- 0: [Example](https://example.org/)\n")], "tab-select": [ok("- 0: (current) [Example](https://example.org/)\n")], focus: [ok()] }) },
+});
 for (const flag of ["--fg", "--background"])
   back(`args: tab-new ${flag}`, "a tab in front is the JavaScript's", ["tab-new", flag, "example.org"]);
 for (const on of [["--on", "desk"], ["--on=desk"], ["--on", "here"]])

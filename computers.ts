@@ -1161,8 +1161,11 @@ export class Computers {
     try {
       a.leaves();
       const { upload, secret } = a.body;
+      // As on the first hop, an older daemon must only see a bare open.
+      const startOnly = o.isOpen && a.args.length === 2 && a.body.initialUrl === a.args[1];
       const body = {
-        args: [...a.name ? [`-s=${a.name}`] : [], ...a.args],
+        args: [...a.name ? [`-s=${a.name}`] : [], ...startOnly ? ["open"] : a.args],
+        ...(startOnly ? { initialUrl: a.args[1] } : {}),
         identity: { key: b.session, profile: b.profile, label: a.labelThere }, env: {}, ...this.at.me,
         ...(upload === undefined ? {} : { upload }), ...(typeof secret === "string" ? { secret } : {}),
       };
@@ -1232,6 +1235,7 @@ export class Computers {
     return {
       status, stdout: text(answer.stdout), stderr: `${o.note ? `[rech] ${o.note}\n` : ""}${where && `[rech] ${where}\n`}${stderr}`, files, computer: c.name,
       ...(answer.existingSession === true ? { existingSession: true } : {}),
+      ...(o.isOpen && a.body.initialUrl && answer.startedAtUrl === true ? { startedAtUrl: true } : {}),
       ...(secretOut === undefined ? {} : { secretOut }),
       // The same account is on both computers: nobody shall repair the healthy one.
       ...(status !== 0 && EXTENSION_TIMEOUT.test(stderr) ? { advice: `Repair it on ${c.name}: \`rech setup\` there. Or open it here: \`${this.line(a, "close")}\`, then \`${this.line(a, "open", undefined, "here")} <url>\`` } : {}),

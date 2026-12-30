@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { formatToken, newToken } from "./secret.ts";
 import { rechCli, localDaemonBase, shareLinkParts, listenerNextSteps, unknownCommandHint, notConnectedMessage, chooseShareListener, matchProfileLoosely, preferManagementListener, promptChoice, type RechHandlers } from "./rechrome.ts";
-import { applyIsolateArg, pickSessionName, rechSeparatorIndex as rechSep, isAudioInvocation, transportUrl } from "./rechrome.ts";
+import { applyIsolateArg, pickSessionName, rechSeparatorIndex as rechSep, isAudioInvocation, parseWakeArgs, transportUrl, wakeTab } from "./rechrome.ts";
 import { isIsoSession } from "./serve.ts";
 
 const cliHome = mkdtempSync(join(tmpdir(), "rech-cli-"));
@@ -317,6 +317,80 @@ async function runRech(args: string[], env: Record<string, string | undefined>, 
   const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { code, stdout, stderr };
 }
+
+test("wake accepts one URL and only an explicit --focus requests the foreground", () => {
+  expect(parseWakeArgs(["wake", "EXAMPLE.org"])).toEqual({ url: "https://example.org/", focus: false });
+  expect(parseWakeArgs(["wake", "--focus", "localhost:3000/a b"])).toEqual({ url: "http://localhost:3000/a%20b", focus: true });
+  expect(parseWakeArgs(["wake", "about:blank", "--focus"])).toEqual({ url: "about:blank", focus: true });
+  for (const invalid of [[], ["--focus"], ["a.test", "b.test"], ["--fg", "a.test"], ["javascript:alert(1)"], ["https://"]])
+    expect(() => parseWakeArgs(["wake", ...invalid])).toThrow();
+});
+
+test("wake matches the whole URL, prefers the current copy and leaves crashed tabs alone", () => {
+  const url = "https://example.org/a_(b)?q=1#top";
+  const list = `### Result
+- 0: [${url}](${url}2)
+- 2: [Failed](${url}) [crashed]
+- 4: [A [title]](${url})
+- 5: (current) [B](${url})`;
+  expect(wakeTab(list, url)).toBe(5);
+  expect(wakeTab(list.replace("(current) ", ""), url)).toBe(4);
+  expect(wakeTab(list, "https://example.org/a_(b)?q=1")).toBeUndefined();
+  expect(wakeTab(list, "https://example.org/a_(b)?q=2#top")).toBeUndefined();
+  expect(wakeTab("- 0: (current) [A](https://one.test/a](https://two.test/)\n- 1: [B](https://two.test/)", "https://two.test/")).toBe(1);
+  expect(wakeTab("- 0: (current) [A](https://one.test/a](https://two.test/)", "https://one.test/a](https://two.test/")).toBeUndefined();
+});
+
+test("wake prints help offline and stops if it cannot inspect the session", async () => {
+  const offline = { RECHROME_URL: "", HOME: "/nonexistent-home" };
+  const help = await runRech(["-s=work", "wake", "--help"], offline);
+  expect(help.code).toBe(0);
+  expect(help.stdout).toContain("wake [--focus] <url>");
+  const calls: string[][] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    if (new URL(req.url).pathname !== "/run") return new Response("rech server\n");
+    const body = await req.json() as { args: string[] };
+    calls.push(body.args);
+    return Response.json({ status: 1, stdout: "", stderr: "Could not list tabs" });
+  } });
+  try {
+    const env = { ...offline, RECHROME_URL: server.url.href };
+    expect((await runRech(["wake", "--focus"], env)).code).toBe(2);
+    const failed = await runRech(["-s=work", "wake", "--focus", "example.org"], env);
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain("Could not list tabs");
+    expect(calls).toEqual([["-s=work", "tab-list"]]);
+  } finally { server.stop(true); }
+});
+
+test("wake collects pending files and events before the next command, and reports a refused focus", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rech-wake-")));
+  const calls: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path.startsWith("/files/")) { calls.push(path); return new Response("saved"); }
+    if (path !== "/run") return new Response("rech server\n");
+    const { args } = await req.json() as { args: string[] };
+    const cmd = args[0]!;
+    calls.push(args.join(" "));
+    if (cmd === "focus") return Response.json({ status: 1, stdout: "", stderr: "Cannot focus this tab\n" });
+    return Response.json({ status: 0, stdout: `### Result\n- 0: (current) [A](https://a.test/)\n### Events\n- Received ${cmd}.txt\n`, stderr: "", files: [cmd + ".txt"] });
+  } });
+  try {
+    const env = cliEnv({ RECH_IDENTITY: "cwd", RECHROME_URL: server.url.href });
+    const proc = Bun.spawn([process.execPath, `${import.meta.dir}/rechrome.ts`, "wake", "--focus", "a.test"], {
+      cwd: dir, env, stdout: "pipe", stderr: "pipe",
+    });
+    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(calls).toEqual(["tab-list", "/files/tab-list.txt", "tab-select 0", "/files/tab-select.txt", "focus 0"]);
+    expect(code).toBe(1);
+    expect(stderr).toContain("Cannot focus this tab");
+    for (const name of ["tab-list.txt", "tab-select.txt"]) {
+      expect(stdout).toContain("Received " + name);
+      expect(readFileSync(join(dir, ".rechrome", "output", name), "utf8")).toBe("saved");
+    }
+  } finally { server.stop(true); rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("connect routes stdin, file and environment through the CLI", async () => {
   const requests: string[] = [];
@@ -675,6 +749,42 @@ describe("open retries once when the extension bridge times out", () => {
     } });
     try { await body(calls, `http://127.0.0.1:${server.port}/#key=stub-key-0123456789`); } finally { server.stop(true); }
   }
+
+  test("wake never closes a session on a timeout, even when it had to start one", async () => {
+    await withDaemon([
+      { status: 1, stdout: "Browser 'work' is not open.\n", stderr: "" },
+      { status: 1, stdout: "", stderr: timeout },
+    ], async (calls, url) => {
+      const { code } = await runRech(["-s=work", "wake", "a.test"], { RECHROME_URL: url });
+      expect(code).toBe(1);
+      expect(calls).toEqual([["-s=work", "tab-list"], ["-s=work", "open"]]);
+    });
+  });
+
+  test("wake leaves a blank tab returned by an older daemon alone", async () => {
+    await withDaemon([
+      { status: 1, stdout: "Browser 'work' is not open.\n", stderr: "" },
+      { status: 0, stdout: "### Browser work opened\n", stderr: "" },
+      { status: 0, stdout: "- 0: (current) [](about:blank)\n", stderr: "" },
+      { status: 0, stdout: "- 1: (current) [A](https://a.test/)\n", stderr: "" },
+    ], async (calls, url) => {
+      const { code } = await runRech(["wake", "a.test"], { RECHROME_URL: url });
+      expect(code).toBe(0);
+      expect(calls).toEqual([["tab-list"], ["open"], ["tab-list"], ["tab-new", "https://a.test/"]]);
+    });
+  });
+
+  test("wake withholds focus if the tab at that number changes after the lookup", async () => {
+    await withDaemon([
+      { status: 0, stdout: "- 1: [A](https://a.test/)\n", stderr: "" },
+      { status: 0, stdout: "- 1: (current) [B](https://b.test/)\n", stderr: "" },
+    ], async (calls, url) => {
+      const { code, stderr } = await runRech(["wake", "--focus", "a.test"], { RECHROME_URL: url });
+      expect(code).toBe(1);
+      expect(stderr).toContain("could not confirm");
+      expect(calls).toEqual([["tab-list"], ["tab-select", "1"]]);
+    });
+  });
 
   test("a timed-out open closes the session and succeeds on the retry", async () => {
     await withDaemon([{ status: 1, stdout: "", stderr: timeout }, { status: 0, stdout: "### Browser opened\n", stderr: "" }], async (calls, url) => {

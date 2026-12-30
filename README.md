@@ -113,6 +113,8 @@ rech --isolate open https://accounts.example.com           # throwaway session p
 rech --isolate=login open https://accounts.example.com     # named isolated session (reused)
 rech --isolate=login fill-secret e12 --from-env PASSWORD
 rech session close login                                   # close it (rech session ls lists open ones)
+rechrome wake "https://example.com/app"                    # reuse or open a tab in this session
+rechrome wake --focus "https://example.com/app"            # also bring that tab to the front
 rech focus                                                 # bring this session's tab to the front
 rech close                                                 # end this session; its tabs close with it
 rech session prune --idle 2h                               # close sessions unused for 2 hours, with their tabs
@@ -620,6 +622,14 @@ With extension 0.3.0 or later, the sessions of one project share a tab group in 
 - **Ungroup** in Chrome's menu of the group takes every session in it away from its tabs, and they are yours then. **Close group** closes them.
 - **A share's guests** never join your groups. Each device has its own, named after the session or the share.
 - Sessions that were open before the update keep their own groups until you close and open them again. With an older extension, or with `RECH_TAB_GRACE=0` or `RECH_CLOSE_TABS=off`, each session has its own group.
+
+### Reuse a tab by URL
+
+`rechrome wake [--focus] <url>` looks only in the current session's `tab-list`. It selects an exact URL match without reloading the page, so unsaved edits stay in place. The query string and fragment count. If several tabs match, it prefers the current one.
+
+If no tab matches, `wake` opens a new one in that session. If the session isn't running, it starts it. Use the same worktree and profile, or the same `-s=name`, to return to it. Other sessions and personal tabs outside this session stay untouched, even when the group is shared.
+
+By default `wake` works in the background, even at a terminal. Add `--focus` to show the tab. Chrome's usual [startup behavior](#tabs-in-the-background) still applies. When starting a session with an older daemon, you may also see its initial blank tab. The client leaves it alone because it could belong to a recovered session.
 
 ### Tabs in the background
 

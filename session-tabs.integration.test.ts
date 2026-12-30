@@ -844,6 +844,78 @@ test("tabs left behind: neither the API nor the CLI shows what their addresses a
 
 // ---------- in the background, unless somebody asks (#186) ----------
 
+test("wake reuses an exact URL in this session and only --focus shows it", async () => {
+  const h = await startHost({ RECH_BACKGROUND: "0" }, { modern: true });
+  const wake = (...args: string[]) => h.rech("--isolate=work", "wake", ...args);
+  const first = "https://a.test/", second = "https://a.test/?n=2#here";
+  expect(await wake("a.test")).toMatchObject({ code: 0 });
+  const session = h.lastSession();
+  expect(h.tabsOf(session)).toEqual([first]);
+  expect(h.cli().find(l => l.cmd === "open")!.params).toEqual([first]);
+  expect(JSON.parse(h.cli().find(l => l.cmd === "open")!.extension!)).toMatchObject({ background: true });
+  expect((await h.rech("-s=other", "open", second, "--bg")).code).toBe(0);
+  const other = h.lastSession();
+  expect((await wake(second)).code).toBe(0);
+  expect(h.tabsOf(session)).toEqual([first, second]);
+  expect((await wake(first)).code).toBe(0);
+  expect(h.cli().at(-1)).toMatchObject({ cmd: "tab-select", params: ["0"], session });
+  const shown = () => h.browser().filter(l => l.cmd === "focus");
+  expect(shown()).toHaveLength(0);
+  expect((await wake("--focus", second)).code).toBe(0);
+  expect(h.cli().at(-1)).toMatchObject({ cmd: "tab-select", params: ["1"], session });
+  expect(shown()).toHaveLength(1);
+  expect(shown()[0]!.index).toBe(1);
+  expect(h.tabsOf(session)).toEqual([first, second]);
+  expect(h.tabsOf(other)).toEqual([second]);
+  expect(h.cli().some(l => l.cmd === "goto")).toBe(false);
+  expect((await wake("--focus", "https://third.test/")).code).toBe(0);
+  expect(shown().at(-1)!.index).toBe(2);
+  expect((await h.rech("-s=fresh", "wake", "--focus", "fresh.test")).code).toBe(0);
+  expect(shown().at(-1)!.index).toBe(0);
+}, 30_000);
+
+test("wake applies normal URL restrictions and never replaces a session opened during lookup", async () => {
+  const h = await startHost({}, { modern: true });
+  const run = async (args: string[], initialUrl?: string) => JSON.parse(await h.api("/run", {
+    args, initialUrl, identity: { key: "/project", profile: "qa" },
+  }));
+  expect((await run(["open"], "file:///private.txt")).status).toBe(1);
+  expect((await run(["open"], "javascript:alert(1)")).status).toBe(1);
+  expect((await run(["close"], "https://example.com/")).status).toBe(1);
+  expect(h.cli()).toHaveLength(0);
+  expect((await run(["open", "https://first.test/"])).status).toBe(0);
+  const session = h.lastSession();
+  const other = await run(["open"], "https://second.test/");
+  expect(other).toMatchObject({ status: 0, existingSession: true });
+  expect(other.startedAtUrl).toBeUndefined();
+  expect(h.tabsOf(session)).toEqual(["https://first.test/"]);
+}, 30_000);
+
+test("two concurrent local wake calls start only one browser process", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  const wake = () => h.rech("-s=together", "wake", "https://same.test/");
+  const results = await Promise.all([wake(), wake()]);
+  expect(results.map(r => r.code)).toEqual([0, 0]);
+  expect(h.cli().filter(l => l.cmd === "open")).toHaveLength(1);
+  expect(h.tabsOf(h.lastSession())).toEqual(["https://same.test/"]);
+}, 30_000);
+
+test("wake resumes lost tabs without navigating any of them", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  const first = "https://first.test/", second = "https://second.test/";
+  await h.rech("-s=work", "open", first);
+  const session = h.lastSession();
+  await h.rech("-s=work", "tab-new", second);
+  h.kill(session);
+  await h.until("the session is lost", () => h.daemonLog().includes(`session ${session} ended: process-gone`));
+  const back = await h.rech("-s=work", "wake", first);
+  expect(back.code).toBe(0);
+  expect(back.stderr).toContain("2 tabs back");
+  expect(h.tabsOf(session)).toEqual([first, second]);
+  expect(h.cli().at(-1)).toMatchObject({ cmd: "tab-select", params: ["0"], session });
+  expect(h.cli().some(l => l.cmd === "goto")).toBe(false);
+}, 30_000);
+
 test("a program's session stays in the background, and --fg or focus puts a tab in front", async () => {
   const h = await startHost({}, { modern: true });
   const opened = () => h.cli().filter(l => l.cmd !== "tab-list").at(-1)!;

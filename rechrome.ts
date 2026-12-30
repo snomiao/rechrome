@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { commandFirst, commandWordFirst, editorWire, operandIndex, parseEditor, pasteHelp, sessionArgs as splitSessionArgs, takeForeground, wantsFile } from "./editor-input.ts";
-import { uploadParts, dropParts, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
+import { uploadParts, dropParts, listsTabs, UPLOAD_USAGE, DROP_USAGE, describeUploadPolicy, parseUploadTypes, parseByteSize, validateUploadPolicy, type UploadPayload } from "./scoped-upload.ts";
 import { readListeners, writeListeners as writeListenersFile, listenerAddress, listenerUrl, isLoopback, normalizePrefix, normalizePublicUrl, serviceUrl, allowProfiles, denyProfiles, rotateListenerKey, setPublicUrl, setUploads, uploadPolicy, canonicalProfileKeys, planProfileRemoval, parseIceUrl, iceLabel, rtcListeners, shareRtcListeners, defaultRtcListener, DEFAULT_RTC, DEFAULT_RTC_NOTE, LEGACY_RTC, type IceServer, type Listener, type ListenerConfig, type RtcListener } from "./listeners.ts";
 import { recordHoldMs } from "./record.ts";
 import { AUDIO_USAGE } from "./audio-bridge.ts";
@@ -2239,7 +2239,8 @@ async function callServe(
   upload?: UploadPayload,
   secret?: string,
   foreground = false,
-): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean; computer?: string; advice?: string }> {
+  wake?: { url: string; focus: boolean },
+): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; startedAtUrl?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean; computer?: string; advice?: string }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
   // and run() has already done so for its log line. Recomputing here would double those git
@@ -2252,12 +2253,15 @@ async function callServe(
   if (effectiveProfile) identity.profile = effectiveProfile;
   const isLocal = await isLocalDaemon(url);
   // Whether it is a person, who has to see the page, only this side knows (`comesToFront`).
-  const balance = isUnsaid && isLocal && !foreground && commandWordFirst(splitSessionArgs(args).args)[0] === "open";
+  // wake --focus brings the tab forward after confirmation, but the same
+  // foreground placement rule applies when choosing where the session starts.
+  const initialUrl = wake?.url;
+  const balance = isUnsaid && isLocal && !foreground && !wake?.focus && commandWordFirst(splitSessionArgs(args).args)[0] === "open";
   const env = isLocal
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
   const runTimeoutMs = 70_000 + recordHoldMs(args);
-  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...(chosen ? { on: chosen } : {}), ...(balance ? { balance } : {}), ...versionFields(rechromeVersion()) });
+  const runBody = JSON.stringify({ args, identity: { key: identity.key, label: identity.label, profile: identity.profile }, env, ...(upload ? { upload } : {}), ...(secret ? { secret } : {}), ...(foreground ? { foreground } : {}), ...(initialUrl ? { initialUrl } : {}), ...(chosen ? { on: chosen } : {}), ...(balance ? { balance } : {}), ...versionFields(rechromeVersion()) });
   const runHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   const webrtcTarget = webrtcTargets.get(url);
   if (!webrtcTarget) await waitForRestart(host); // that one is a daemon elsewhere, behind this machine's bridge
@@ -2452,6 +2456,83 @@ export function withDefaultScheme(target: string): string {
   return loopback ? `http://${target}` : `https://${target}`;
 }
 
+const WAKE_USAGE = `Usage: rech wake [--focus] <url>
+  Select this session's tab at the exact URL without reloading it, or open a new tab.
+  Starts the session if needed. Only --focus brings the tab to the front.`;
+
+export function parseWakeArgs(args: readonly string[]): { url: string; focus: boolean } {
+  let focus = false, literal = false, target: string | undefined;
+  for (const arg of args.slice(1)) {
+    if (!literal && arg === "--") { literal = true; continue; }
+    if (!literal && arg === "--focus" && !focus) { focus = true; continue; }
+    if ((!literal && arg.startsWith("-")) || target !== undefined) throw new Error("wake takes one URL and an optional --focus");
+    target = arg;
+  }
+  if (!target?.trim()) throw new Error("wake needs a URL");
+  const url = URL.parse(withDefaultScheme(target.trim()));
+  if (!url || (!["http:", "https:", "file:"].includes(url.protocol) && url.href !== "about:blank"))
+    throw new Error("wake needs an HTTP(S) or file URL, or about:blank");
+  return { url: url.href, focus };
+}
+
+/** The CLI doesn't escape ]( in a title or a URL. Never guess which one it meant. */
+export function wakeTab(list: string, url: string, currentOnly = false): number | undefined {
+  let first: number | undefined;
+  for (const line of list.split(/\r?\n/)) {
+    const row = /^- (\d+): (\(current\) )?\[/.exec(line);
+    const at = line.indexOf("](");
+    if (!row || at < 0 || at !== line.lastIndexOf("](")) continue;
+    if (line.slice(at + 2).replace(/ \[isolatedContext: .*\]$/, "") !== url + ")") continue;
+    const index = Number(row[1]);
+    if (row[2]) return index;
+    first ??= index;
+  }
+  return currentOnly ? undefined : first;
+}
+
+const missingSession = /^(?:the )?browser '[^'\r\n]*' is not open\b/im;
+type ServeReply = Awaited<ReturnType<typeof callServe>>;
+
+/** All operations stay on one session, including when the daemon predates wake. */
+async function wakeInSession(
+  { url, focus }: ReturnType<typeof parseWakeArgs>,
+  send: (...command: string[]) => Promise<ServeReply>,
+  keep: (reply: ServeReply, full?: boolean) => Promise<void>,
+): Promise<ServeReply> {
+  let list = await send("tab-list");
+  if (list.status !== 0 && !list.notReplayed && !listsTabs(list.stdout ?? "") && (missingSession.test(list.stdout) || missingSession.test(list.stderr))) {
+    // initialUrl is used only at startup. An older daemon sees a bare open,
+    // so any lost tabs come back where they were, even with that daemon.
+    await keep({ ...list, stdout: "", stderr: "" });
+    const open = await send("open");
+    if (open.status !== 0) return open;
+    if (open.startedAtUrl) {
+      if (!focus) return open;
+      await keep(open, true);
+      return send("focus", "0");
+    }
+    await keep(open);
+    list = await send("tab-list");
+  }
+  if (list.status !== 0) return list;
+  const tabs = list.stdout ?? "";
+  if (!listsTabs(tabs) && !/^No open tabs\./m.test(tabs))
+    return { ...list, status: 1, stderr: "[rech] wake could not read this session's tab list. Run rech tab-list to check it.\n" };
+  await keep(list);
+  const index = wakeTab(tabs, url);
+  const selected = index === undefined ? await send("tab-new", url) : await send("tab-select", String(index));
+  if (selected.status !== 0) return selected;
+  // An index can shift before tab-select. Check its reply, and name the tab
+  // explicitly when focusing, since another command can change the current tab.
+  const target = index === undefined ? /^- (\d+): \(current\) \[/m.exec(selected.stdout)?.[1] : wakeTab(selected.stdout ?? "", url, true);
+  if ((focus || index !== undefined) && target === undefined)
+    return { ...selected, status: 1, stderr: (selected.stderr ?? "") + "[rech] wake could not confirm the selected URL. Check rech tab-list.\n" };
+  if (!focus) return selected;
+  // Explicit focus reports an error if it fails, including over another computer.
+  await keep(selected, true);
+  return send("focus", String(target));
+}
+
 // Pull a global `--profile <val>` / `--profile=<val>` out of the leading flags of an argv.
 // Only flags before the first positional (the playwright subcommand) are rech globals — a
 // --profile at/after the subcommand belongs to the forwarded CLI (e.g. playwright-cli's own
@@ -2569,7 +2650,7 @@ export function unknownCommandHint(output: string, rechCommands: Iterable<string
   const unknown = output.match(/^Unknown command: (\S+)/m)?.[1];
   if (!unknown) return null;
   const browser = [...output.matchAll(/^ {2}([a-z][a-z0-9-]+) /gm)].map(m => m[1]);
-  const candidates = [...new Set([...rechCommands, "audio", "focus", ...browser])];
+  const candidates = [...new Set([...rechCommands, "audio", "focus", "wake", ...browser])];
   const scored = candidates.map(c => ({ c, d: editDistance(unknown.toLowerCase(), c) })).sort((x, y) => x.d - y.d);
   const best = scored[0] && scored[0].d <= Math.max(1, Math.floor(unknown.length / 3)) ? scored[0].c : null;
   return [
@@ -2618,8 +2699,34 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     : remoteClientEnv(url, effectiveProfile);
   const effectiveEnv = { ...resolvedEnv, ...overrideEnv };
   let secret: string | undefined;
-  let uploadResult: Awaited<ReturnType<typeof callServe>> | undefined;
+  // The daemon already masks the value; this is a second line of defence for an older daemon.
+  // Then any secret-shaped string (API keys, tokens) in page text, unless RECH_REDACT=0.
+  const scrub = (s: string) => {
+    if (!s) return s;
+    if (secret) s = s.replaceAll(secret, SECRET_MASK);
+    if (process.env.RECH_REDACT === "0") return s;
+    try { return redact(s).text; } catch { return s; } // missing rules must not swallow output
+  };
+  let result: ServeReply | undefined;
   const cmdIdx = args.findIndex(a => !a.startsWith("-s="));
+  if (!opts.verbatim && edit.args[0] === "wake") {
+    let wake: ReturnType<typeof parseWakeArgs>;
+    try { wake = parseWakeArgs(edit.args); }
+    catch (err) {
+      console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${WAKE_USAGE}`);
+      process.exit(2);
+    }
+    const send = (...command: string[]) => callServe(url, [...edit.options, ...command], overrideEnv, identity,
+      false, undefined, undefined, false, command[0] === "open" ? wake : undefined);
+    result = await wakeInSession(wake, send, async (reply, full) => {
+      // Even tab-list can hand over a pending download. Collect it now, before
+      // another command can time out or lose the connection.
+      const text = reply.stdout ?? "";
+      const visible = full ? text : text.split(/(?=^### )/m).filter(part => /^### (Events|Browser |Error|Modal state|Paused)/.test(part)).join("");
+      if (reply.stderr) process.stderr.write(scrub(reply.stderr));
+      await writeOutput(url, identity.dataDir, scrub(visible), reply.files);
+    });
+  }
   if (args[cmdIdx] === "audio") {
     if (args.some(a => a === "--help" || a === "-h")) { console.log(AUDIO_USAGE); return; }
     try {
@@ -2745,8 +2852,8 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     try {
       // A path argument is read here; without one the bytes come from stdin (never a terminal).
       for await (const packet of uploadParts(args, process.stdin.isTTY ? null : process.stdin)) {
-        uploadResult = await callServe(url, packet.args, overrideEnv, identity, false, packet.upload);
-        if (uploadResult.status !== 0) break;
+        result = await callServe(url, packet.args, overrideEnv, identity, false, packet.upload);
+        if (result.status !== 0) break;
       }
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${UPLOAD_USAGE}`);
@@ -2757,23 +2864,15 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     try {
       // The files are read here and go over the upload path (mode drop); several share one batch.
       for await (const packet of dropParts(args)) {
-        uploadResult = await callServe(url, packet.args, overrideEnv, identity, false, packet.upload);
-        if (uploadResult.status !== 0) break;
+        result = await callServe(url, packet.args, overrideEnv, identity, false, packet.upload);
+        if (result.status !== 0) break;
       }
     } catch (err) {
       console.error(`[rech] ${err instanceof Error ? err.message : String(err)}\n${DROP_USAGE}`);
       process.exit(2);
     }
   }
-  const served = uploadResult ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret, opts.foreground);
-  // The daemon already masks the value; this is a second line of defence for an older daemon.
-  // Then any secret-shaped string (API keys, tokens) in page text, unless RECH_REDACT=0.
-  const scrub = (s: string) => {
-    if (!s) return s;
-    if (secret) s = s.replaceAll(secret, SECRET_MASK);
-    if (process.env.RECH_REDACT === "0") return s;
-    try { return redact(s).text; } catch { return s; } // missing rules must not swallow output
-  };
+  const served = result ?? await callServe(url, args, overrideEnv, identity, false, undefined, secret, opts.foreground);
   const { files, existingSession } = served;
   const status = served.status;
   let stdout = scrub(served.stdout ?? ""), stderr = scrub(served.stderr ?? "");
@@ -2798,7 +2897,6 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     console.error(hint);
     process.exit(status || 1);
   }
-  const missingSession = /^(?:the )?browser '[^'\r\n]*' is not open\b/im;
   if (!opts.verbatim && status !== 0 && (missingSession.test(stdout) || missingSession.test(stderr))) {
     // The daemon prefixes the session name it gives playwright-cli. Reuse the client's selectors.
     const hintArg = (value: string, placeholder: string) => {
@@ -2837,6 +2935,12 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     }
     process.stderr.write(stderr);
   }
+  const lost = await writeOutput(url, identity.dataDir, stdout, files);
+  process.exit(lost && !status && wantsFile(args) ? 1 : status);
+}
+
+/** Write the reply and return whether any of its downloads failed. */
+async function writeOutput(url: string, dataDir: string, stdout: string, files?: string[]): Promise<boolean> {
   // Wait for the write: process.exit() below would otherwise cut a pipe off at its buffer
   // (128 KiB), e.g. a large run-code result read through `| jq`. A reader that stops early
   // (`| head`) closes the pipe: that is EPIPE, not an error. Any other failure ends the
@@ -2860,10 +2964,10 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
     const miss = (line: string) => { console.error(`[rech] ${line}`); lost = true; };
     // This machine cannot save it: a file in the way, a directory where a file goes, a full disk.
     const cannotSave = (what: string, e: unknown) => miss(`cannot save ${what}: ${(e as NodeJS.ErrnoException)?.code ?? String(e)}`);
-    const dlDir = join(identity.dataDir, "output");
+    const dlDir = join(dataDir, "output");
     let hasFolder = false;
     try {
-      await ensureProjectDir(identity.dataDir);
+      await ensureProjectDir(dataDir);
       mkdirSync(dlDir, { recursive: true });
       hasFolder = true;
     } catch (e) { cannotSave(`the downloads into ${dlDir}`, e); }
@@ -2881,10 +2985,9 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       try { await Bun.write(dest, got.body); } catch (e) { cannotSave(dest, e); continue; }
       console.error(`[rech] downloaded: ${dest}`);
     }
-    if (lost && !status && wantsFile(args)) process.exit(1);
+    return lost;
   }
-
-  process.exit(status);
+  return false;
 }
 
 /** Swap the client-side fill-secret args for the wire form and read the value (or TOTP code). */
@@ -6198,17 +6301,20 @@ export function preferManagementListener(url: string, config: { listeners: Liste
   return next.toString();
 }
 
-/** Audio must never turn a restricted link into management access. */
-export function isAudioInvocation(args: string[]): boolean {
-  const separator = rechSeparatorIndex(args);
-  if (separator !== -1) return args[separator + 1] === "audio";
+function afterBrowserOptions(args: string[]): string[] {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--profile" || arg === "--on") { i++; continue; }
     if (arg.startsWith("--profile=") || arg.startsWith("--on=") || /^--isolated?(=|$)/.test(arg) || arg === "--isolate" || arg.startsWith("--isolate=") || arg.startsWith("-s=")) continue;
-    return arg === "audio";
+    return args.slice(i);
   }
-  return false;
+  return [];
+}
+
+/** Audio must never turn a restricted link into management access. */
+export function isAudioInvocation(args: string[]): boolean {
+  const separator = rechSeparatorIndex(args);
+  return (separator === -1 ? afterBrowserOptions(args)[0] : args[separator + 1]) === "audio";
 }
 
 export async function transportUrl(url: string, options: { preserveListener?: boolean } = {}): Promise<string> {
@@ -6658,6 +6764,7 @@ const HELP_EPILOGUE = `Browser commands (sent to this project's Chrome session):
   rech open|goto|tab-new|tab-select … [--fg | --bg]
                      put the tab in front (--fg) or leave what you look at alone (--bg). At a terminal,
                      open and the tab commands default to --fg; scripts, agents and other machines to --bg
+  rech wake [--focus] <url>  reuse a matching tab in this session or open one, in the background unless --focus
   rech focus [index]     bring this session's tab to the front, whoever opened it
   rech close [--keep-tabs]   end this session; its tabs close with it unless --keep-tabs
   rech fill-secret <ref> --from-env VAR | --totp-from-env VAR [--env-file f] [--allow-domain '*.example.com']
@@ -6962,7 +7069,8 @@ export function rechCli(argv: string[], handlers: RechHandlers) {
 export async function runRechromeCli(args = process.argv.slice(2)) {
   const cmd = args[0]?.toLowerCase();
 
-  const usage = pasteHelp(args);
+  const browserArgs = afterBrowserOptions(args);
+  const usage = browserArgs[0] === "wake" && browserArgs.some(a => a === "--help" || a === "-h") ? WAKE_USAGE : pasteHelp(args);
   if (usage) {
     console.log(usage);
     envWatcher?.close();

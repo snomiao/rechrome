@@ -1132,6 +1132,10 @@ pub fn browser_command(argv: &[String], cwd: &str, home: &str, root: &Path) -> S
     if env.vars.keys().any(|k| gate::proxy_variable(k)) || env.from_files.iter().any(|k| gate::bun_variable(k) || k == "FORCE_COLOR" || (cfg!(windows) && k.eq_ignore_ascii_case("FORCE_COLOR"))) || std::env::var_os("PATH").is_none() {
         return Err(Stop::HandBack);
     }
+    // Wake looks up the session before choosing a command. Its help works offline, too.
+    if argv.iter().any(|arg| arg == "wake") {
+        return Err(Stop::HandBack);
+    }
     // Paste help is local, even on a machine with no configured daemon.
     let mut options = argv.iter().map(String::as_str).take_while(|&arg| arg != "--");
     if options.find(|arg| !arg.starts_with("-s=")) == Some("paste")
