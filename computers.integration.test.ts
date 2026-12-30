@@ -666,6 +666,12 @@ test("rech chooses only after `rech computer on`, only for programs, and the ses
   const audit = readFileSync(join(lap.root, ".rechrome", "audit.jsonl"), "utf8");
   for (const said of ['"on"', '"off"', "policy first", "speed 2", "no new sessions", "this computer, speed 0.5"]) expect(audit).toContain(said);
 
+  // wake asks for focus later, but that choice already keeps its new session here.
+  const woken = await lap.rech(["-s=visible", "wake", "--focus", url]);
+  expect(woken.code).toBe(0);
+  expect(lap.ran("open").some(r => r.session.endsWith("-visible"))).toBe(true);
+  expect(desk.ran("open").some(r => r.session.endsWith("-visible"))).toBe(false);
+
   // --- its Chrome doesn't answer: one open is lost, not one after the other ---
   await writeFile(join(desk.root, "timeout"), "");
   const lost = await lap.rech(["-s=lost", "open", url]);

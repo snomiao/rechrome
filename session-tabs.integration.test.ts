@@ -891,6 +891,15 @@ test("wake applies normal URL restrictions and never replaces a session opened d
   expect(h.tabsOf(session)).toEqual(["https://first.test/"]);
 }, 30_000);
 
+test("two concurrent local wake calls start only one browser process", async () => {
+  const h = await startHost({}, { modern: true, profiles: "*" });
+  const wake = () => h.rech("-s=together", "wake", "https://same.test/");
+  const results = await Promise.all([wake(), wake()]);
+  expect(results.map(r => r.code)).toEqual([0, 0]);
+  expect(h.cli().filter(l => l.cmd === "open")).toHaveLength(1);
+  expect(h.tabsOf(h.lastSession())).toEqual(["https://same.test/"]);
+}, 30_000);
+
 test("wake resumes lost tabs without navigating any of them", async () => {
   const h = await startHost({}, { modern: true, profiles: "*" });
   const first = "https://first.test/", second = "https://second.test/";

@@ -1783,7 +1783,7 @@ export async function serve() {
       let typedValues: string[] = [];
       let busySession: string | undefined; // counted in sessionBusy until this command is answered
       let guard: PageGuard | undefined; // not for the local management link
-      let endTurn: (() => void) | undefined; // of a share's command (takeTurn)
+      let endTurn: (() => void) | undefined; // a share's command or a local open (takeTurn)
       let guardedArgs: string[] = [], guardedFolder = "";
       let sessionEnded = false; // a `close`: don't track the session after it
       let placedHere: Here | undefined; // with other computers: this one was chosen
@@ -2009,6 +2009,11 @@ export async function serve() {
         guard = await guardPage({ socketRoot: tmpSocketRoot(), session: namespacedSession, cwd: runWorkDir }, filteredArgs);
         if (guard.refusal) return refused(guard.refusal);
         filteredArgs.splice(0, filteredArgs.length, ...guardEval(filteredArgs));
+      } else if (filteredArgs[0] === "open") {
+        // The CLI stops an existing process on startup. Keep the session check
+        // and startup together, even if two local clients wake it at once.
+        try { endTurn = await takeTurn(namespacedSession, filteredArgs); }
+        catch (error) { return Response.json({ status: 1, stdout: "", stderr: `[rech] ${error instanceof Error ? error.message : String(error)}\n`, files: [] }); }
       }
 
       // fill-secret: the value arrives in body.secret, never in args; it is handed to the live
@@ -2667,7 +2672,7 @@ export async function serve() {
         status,
         stdout: rebrand(stdout),
         stderr: rebrand(stderr),
-        ...(startOnly && !tookBack && status === 0 ? { startedAtUrl: true } : {}),
+        ...(startOnly && tookBack === 0 && status === 0 ? { startedAtUrl: true } : {}),
         // Normalize any platform separators to "/" so relative paths are portable across
         // a cross-OS daemon↔client (e.g. Windows daemon serving a Linux container client).
         files: [...outputFiles].map((p) => (outputPrefix + p).replaceAll("\\", "/")),

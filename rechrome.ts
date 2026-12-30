@@ -2239,7 +2239,7 @@ async function callServe(
   upload?: UploadPayload,
   secret?: string,
   foreground = false,
-  initialUrl?: string,
+  wake?: { url: string; focus: boolean },
 ): Promise<{ status: number; stdout: string; stderr: string; files?: string[]; existingSession?: boolean; startedAtUrl?: boolean; secretOut?: string; audioOut?: unknown; audioStream?: unknown; notReplayed?: boolean; computer?: string; advice?: string }> {
   const { key, host, port, protocol, extensionId, extensionToken, profileDirectory, userDataDir, loadExtension } = parseUrl(url);
   // Reuse the caller's identity when provided — computing it shells out to `git` several times,
@@ -2253,7 +2253,10 @@ async function callServe(
   if (effectiveProfile) identity.profile = effectiveProfile;
   const isLocal = await isLocalDaemon(url);
   // Whether it is a person, who has to see the page, only this side knows (`comesToFront`).
-  const balance = isUnsaid && isLocal && !foreground && commandWordFirst(splitSessionArgs(args).args)[0] === "open";
+  // wake --focus brings the tab forward after confirmation, but the same
+  // foreground placement rule applies when choosing where the session starts.
+  const initialUrl = wake?.url;
+  const balance = isUnsaid && isLocal && !foreground && !wake?.focus && commandWordFirst(splitSessionArgs(args).args)[0] === "open";
   const env = isLocal
     ? { ...(await getClientEnv({ extensionId, extensionToken, profileDirectory: effectiveProfile, userDataDir, loadExtension })), ...overrideEnv }
     : { ...remoteClientEnv(url, effectiveProfile), ...overrideEnv };
@@ -2714,7 +2717,7 @@ async function run(url: string, args: string[], overrideEnv?: Record<string, str
       process.exit(2);
     }
     const send = (...command: string[]) => callServe(url, [...edit.options, ...command], overrideEnv, identity,
-      false, undefined, undefined, false, command[0] === "open" ? wake.url : undefined);
+      false, undefined, undefined, false, command[0] === "open" ? wake : undefined);
     result = await wakeInSession(wake, send, async (reply, full) => {
       // Even tab-list can hand over a pending download. Collect it now, before
       // another command can time out or lose the connection.
