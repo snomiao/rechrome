@@ -626,6 +626,13 @@ native("r5: stdout's reader gone after 5 bytes of 300 KB, with a download", ["sc
   setup: ["node gen-big.mjs > <ROOT>/big-stub.json"],
   after: OUT,
 });
+// The large write above can get either EPIPE or ENOTCONN on macOS.
+// Exercise the latter on every run, including the file and request checks.
+native("r5: stdout gets ENOTCONN on macOS, with a download", ["screenshot"], {
+  skip: { linux: "macOS socket behavior", win32: "macOS socket behavior" },
+  env: { ...shotStub().env, PARITY_UNCONNECTED_STDOUT: "1" },
+  after: OUT,
+});
 // 2. This machine cannot save a download: rechrome.ts names the failure's code, and
 // exits 1 when the file was the point of the command; the binary says the same.
 native("r5: a directory where a click's snapshot goes: the click is done, the next file is saved", ["click", "e1"], { ...snapshotOf({ status: 200, raw: "yml" }), setup: ["mkdir -p .rechrome/output/page.yml"], ...saved });

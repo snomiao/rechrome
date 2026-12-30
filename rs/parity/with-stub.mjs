@@ -61,6 +61,7 @@
 //                        with <bytes> bytes, read late (the filler is dropped)
 //   PARITY_STDOUT_GONE   <bytes>: the command's stdout is a pipe whose reader
 //                        reads that many bytes (0: none) and then goes away
+//   PARITY_UNCONNECTED_STDOUT  use an unconnected Unix socket as stdout
 //   PARITY_IDLE_MS       the stub closes a connection that has sent nothing
 //                        for this long, as the daemon (Bun.serve, 10 s) does
 //   PARITY_SLOW_GIT      <ms>: every git command the command runs waits this
@@ -211,6 +212,10 @@ const cwd = process.env.PARITY_CD ? path.resolve(process.env.PARITY_CD) : proces
 if (nonblock) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-stdout.py"), ...argv];
 if (fsize) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "fsize.py"), fsize, ...argv];
 if (nonblockFull) argv = ["python3", "-I", path.join(path.dirname(new URL(import.meta.url).pathname), "nonblock-full.py"), ...nonblockFull.split(":"), ...argv];
+if (env.PARITY_UNCONNECTED_STDOUT) {
+  delete env.PARITY_UNCONNECTED_STDOUT;
+  argv = ["python3", "-I", path.join(import.meta.dirname, "unconnected-stdout.py"), ...argv];
+}
 /** The file `name` in the directories of PATH, as a shell finds it. */
 function which(name, searchPath = env.PATH ?? "") {
   for (const dir of searchPath.split(path.delimiter)) {
